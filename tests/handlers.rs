@@ -381,8 +381,10 @@ fn builtins_are_reserved_only_when_used() {
     }
     #[derive(ts_rs::TS, serde::Serialize)]
     struct UsesCustom {
+        /// A mention of Array<number> in documentation isn't a type reference.
         #[ts(rename = "Array<string>")]
         custom: Array<u32>,
+        other: Array<String>,
     }
 
     #[handler(query)]
@@ -430,6 +432,44 @@ fn builtins_are_reserved_only_when_used() {
             .to_string()
             .contains("Record")
     );
+}
+
+#[test]
+fn inline_builtins_cannot_hide_behind_a_named_field() {
+    #[derive(ts_rs::TS, serde::Serialize)]
+    struct Array<T> {
+        item: T,
+    }
+    #[derive(ts_rs::TS, serde::Serialize)]
+    struct Mixed {
+        custom: Array<u32>,
+        #[ts(inline)]
+        list: Vec<u32>,
+    }
+    #[derive(ts_rs::TS, serde::Serialize)]
+    struct Record;
+    #[derive(ts_rs::TS, serde::Serialize)]
+    struct Empty {}
+    #[derive(ts_rs::TS, serde::Serialize)]
+    struct MixedRecord {
+        custom: Record,
+        #[ts(inline)]
+        empty: Empty,
+    }
+
+    for (name, library) in [
+        ("Array", Router::<()>::new().with_type::<Mixed>()),
+        ("Record", Router::new().with_type::<MixedRecord>()),
+    ] {
+        let codegen = Router::new().nest("lib", library).as_codegen();
+        let error = codegen.generate_type(TypeScript::new()).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        let message = error.to_string();
+        assert!(
+            message.contains(name) && message.contains("built-in"),
+            "{message}"
+        );
+    }
 }
 
 #[test]

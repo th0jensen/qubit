@@ -51,18 +51,20 @@ impl TypeVisitor for DependentTypes {
             // Pass the type to the backend, if it's a user type.
             if T::output_path().is_some() {
                 let declaration = CodegenType::from_type_with_definition::<T::WithoutGenerics>();
-                // Inline fields and empty objects have no visitor entry of their own.
-                // A named dependency, however, can legitimately be a user's Array<T>.
-                for (name, reference) in [("Array", "Array<"), ("Record", "Record<symbol, never>")]
-                {
-                    if !self.builtins.contains(name)
-                        && references_builtin(&declaration.1, reference)
-                        && !T::WithoutGenerics::dependencies(&Config::default())
-                            .iter()
-                            .any(|dep| dep.ts_name == name)
-                    {
-                        self.builtins.insert(name);
+                // Inline fields have no visitor entry. Each distinct named dependency
+                // can explain only one use, never every Array in the declaration.
+                let arrays = count_references(&declaration.1, "Array<");
+                if arrays > 0 && !self.builtins.contains("Array") {
+                    let mut named = NamedArrays::default();
+                    T::WithoutGenerics::visit_dependencies(&mut named);
+                    if arrays > named.0.len() {
+                        self.builtins.insert("Array");
                     }
+                }
+                // ts-rs emits this exact helper for an empty object, even alongside
+                // an unrelated user type named Record.
+                if count_references(&declaration.1, "Record<symbol, never>") > 0 {
+                    self.builtins.insert("Record");
                 }
                 self.definitions.insert(type_id_no_generics, declaration);
             } else if type_id_no_generics == TypeId::of::<Vec<ts_rs::Dummy>>()
@@ -86,16 +88,28 @@ impl TypeVisitor for DependentTypes {
     }
 }
 
-// Match a type reference, not a suffix like MyArray<T> or a quoted property/variant.
-fn references_builtin(text: &str, reference: &str) -> bool {
-    if !text.contains(reference) {
-        return false;
+#[derive(Default)]
+struct NamedArrays(BTreeSet<TypeId>);
+
+impl TypeVisitor for NamedArrays {
+    fn visit<T: TS + 'static + ?Sized>(&mut self) {
+        if T::output_path().is_some() && T::name(&Config::default()).starts_with("Array<") {
+            self.0.insert(TypeId::of::<T>());
+        }
     }
-    let mut chars = text.char_indices();
+}
+
+// Count type references, not suffixes like MyArray<T>, quoted names or field docs.
+fn count_references(text: &str, reference: &str) -> usize {
+    if !text.contains(reference) {
+        return 0;
+    }
+    let mut count = 0;
+    let mut chars = text.char_indices().peekable();
     let mut in_identifier = false;
     while let Some((index, ch)) = chars.next() {
         if !in_identifier && text[index..].starts_with(reference) {
-            return true;
+            count += 1;
         }
         in_identifier = ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.');
         if matches!(ch, '"' | '\'' | '`') {
@@ -106,9 +120,15 @@ fn references_builtin(text: &str, reference: &str) -> bool {
                     break;
                 }
             }
+        } else if ch == '/' && chars.next_if(|(_, c)| *c == '*').is_some() {
+            while let Some((_, c)) = chars.next() {
+                if c == '*' && chars.next_if(|(_, c)| *c == '/').is_some() {
+                    break;
+                }
+            }
         }
     }
-    false
+    count
 }
 
 #[cfg(test)]

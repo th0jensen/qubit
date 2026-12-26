@@ -140,7 +140,10 @@ emit one declaration. If distinct types share a TypeScript name, rename one with
 `#[ts(rename = "OtherName")]`. Use `TypeScript::new().with_router_name("Api")` to
 avoid a conflict with the default `QubitServer` name. Generation also rejects names that
 would shadow a built-in the bindings use, such as `Array` for a `Vec<T>` result or
-`Record` for an empty object. Rename the conflicting export before regenerating.
+`Record` for an empty object. A custom `Array<T>` field and an inline vector can both
+appear as `Array<number>`. Because `ts-rs` deduplicates identical field dependencies,
+generation also rejects repeated uses it cannot distinguish from this collision.
+Rename the conflicting export before regenerating.
 
 `router.as_codegen().write_type("generated/api/bindings.ts", qubit::TypeScript::new())`
 creates missing directories. It compares the final bytes after formatting and leaves the file
