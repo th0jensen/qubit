@@ -1,5 +1,5 @@
 import type { Transport } from ".";
-import type { RpcResponse } from "../jsonrpc";
+import type { RpcRequest, RpcResponse } from "../jsonrpc";
 import { type SocketOptions, create_promise_manager, create_socket, create_subscription_manager } from "../util";
 
 export function ws(host: string, socket_options?: SocketOptions) {
@@ -20,13 +20,31 @@ export function ws(host: string, socket_options?: SocketOptions) {
     socket_options,
   );
 
-  const send_request = async (id: string | number, payload: string): Promise<RpcResponse<any>> => {
+  const send_request = async (
+    id: string | number,
+    payload: RpcRequest,
+    signal?: AbortSignal,
+  ): Promise<RpcResponse<any>> => {
     if (closed) throw closed;
-    // Send the data to the socket
-    socket.send(payload);
-
-    // Return a promise to wait for the request
-    return requests.wait_for(id);
+    signal?.throwIfAborted();
+    const result = requests.wait_for(id);
+    const abort = () => {
+      socket.discard(id);
+      requests.reject(id, signal?.reason);
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    try {
+      const data = JSON.stringify(payload);
+      // A custom toJSON can synchronously abort or close the transport.
+      if (!closed && !signal?.aborted) socket.send(id, data);
+    } catch (error) {
+      requests.reject(id, error);
+    }
+    try {
+      return await result;
+    } finally {
+      signal?.removeEventListener("abort", abort);
+    }
   };
 
   return {
@@ -37,8 +55,8 @@ export function ws(host: string, socket_options?: SocketOptions) {
       subscriptions.clear();
       socket.close();
     },
-    query: (id, payload) => send_request(id, JSON.stringify(payload)),
-    mutate: (id, payload) => send_request(id, JSON.stringify(payload)),
+    query: send_request,
+    mutate: send_request,
     subscribe: (id, on_data) => {
       if (closed) throw closed;
       if (on_data) {

@@ -16,11 +16,11 @@ export type Transport = {
   /**
    * Make a request that is a query, meaning that it is safe to be cached.
    */
-  query: (id: string | number, payload: RpcRequest) => Promise<RpcResponse<unknown> | null>;
+  query: (id: string | number, payload: RpcRequest, signal?: AbortSignal) => Promise<RpcResponse<unknown> | null>;
   /**
    * Make a request that is a mutation, meaning that it should not be cached.
    */
-  mutate: (id: string | number, payload: RpcRequest) => Promise<RpcResponse<unknown> | null>;
+  mutate: (id: string | number, payload: RpcRequest, signal?: AbortSignal) => Promise<RpcResponse<unknown> | null>;
   /**
    * Start a subscription, calling `on_data` for every message from the server. An unsubscribe
    * method must be returned, which must terminate the subscription when called.

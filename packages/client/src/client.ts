@@ -1,5 +1,6 @@
+import { take_signal } from "./call_options";
 import type { StreamHandler, StreamHandlers } from "./handler/subscription";
-import { type RpcRequest, type RpcResponse, create_payload } from "./jsonrpc";
+import { create_payload } from "./jsonrpc";
 import { type Handlers, type Plugins, create_path_builder } from "./path_builder";
 import type { Transport } from "./transport";
 
@@ -66,13 +67,14 @@ export function build_client<Server, TPlugins extends Plugins>(
 
   async function send(
     method: string[],
-    sender: (id: string | number, payload: RpcRequest) => Promise<RpcResponse<unknown> | null>,
+    sender: Transport["query"],
     args: unknown,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     const id = next_id++;
 
     const payload = create_payload(id, method.join("."), args);
-    const response = await sender(id, payload);
+    const response = await sender(id, payload, signal);
 
     if (response === null) {
       throw new Error("malformed response from the API");
@@ -88,10 +90,10 @@ export function build_client<Server, TPlugins extends Plugins>(
   return create_path_builder({
     ...(plugins ?? {}),
     query: (method, ...args: unknown[]) => {
-      return send(method, client.query, args);
+      return send(method, client.query, args, take_signal(args));
     },
     mutate: async (method, ...args: unknown[]) => {
-      return send(method, client.mutate, args);
+      return send(method, client.mutate, args, take_signal(args));
     },
     subscribe: (method, ...args: unknown[]) => {
       const { on_data, on_error, on_end } = get_handlers(args.pop() as StreamHandler<unknown>);

@@ -1,0 +1,31 @@
+# Cancel a query or mutation
+
+Pass `with_signal(signal)` **after the RPC arguments**. It also works as the only argument to a zero-argument procedure. Existing calls without a signal work as before.
+
+```ts
+import { build_client, with_signal, ws } from "@qubit-rs/client";
+import type { QubitServer } from "./bindings";
+
+const transport = ws("wss://example.com/rpc");
+const api = build_client<QubitServer>(transport);
+
+const search = new AbortController();
+const results = api.search.query("coffee", with_signal(search.signal));
+search.abort(); // e.g. the search box changed
+try {
+  await results;
+} catch (error) {
+  if (!search.signal.aborted) throw error;
+}
+
+// The same form works for mutations: api.save.mutate(draft, with_signal(signal)).
+transport.close(); // when the owner is finished with the whole transport
+```
+
+Only the tagged option carries cancellation. An ordinary argument such as `{ signal: "green" }` remains RPC data. No binding regeneration or Rust change is required for bindings that import the client's `Query` and `Mutation` types.
+
+- `http` forwards the signal to `fetch` for GET and POST. A custom fetch must honor `RequestInit.signal`.
+- `ws` drops an aborted request from the send queue. If it already sent the request, it rejects the local promise and ignores the late reply. Other requests and subscriptions keep their socket.
+- `multi` uses HTTP for queries and mutations. It combines the call signal with the transport's lifetime using `AbortSignal.any`. `transport.close()` still aborts all its pending fetches and permanently closes its socket.
+
+An already-aborted signal prevents dispatch. A default abort rejects with `AbortError`. Cancellation ends the client's wait; once a request has been sent, **the server may still execute it**, including mutation side effects. Cancel a subscription with its returned unsubscribe function. To shut down the whole `ws` or `multi` transport and stop retries, call `close()` on the transport you passed to `build_client`.

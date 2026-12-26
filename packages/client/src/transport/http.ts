@@ -9,7 +9,8 @@ export function http(host: string, http_options?: HttpOptions) {
   const fetch_impl = http_options?.fetch || fetch;
 
   return {
-    query: async (_id, payload) => {
+    query: async (_id, payload, signal?: AbortSignal) => {
+      signal?.throwIfAborted();
       // Create a temporary URL with a fallback host to appease the URL constructor
       const temp_url = new URL(host, "http://example.com");
 
@@ -22,15 +23,18 @@ export function http(host: string, http_options?: HttpOptions) {
       const res = await fetch_impl(url, {
         method: "GET",
         mode: "cors",
+        signal,
       });
 
       const body = await res.json();
 
       return parse_response(body);
     },
-    mutate: async (_id, payload) => {
+    mutate: async (_id, payload, signal?: AbortSignal) => {
+      signal?.throwIfAborted();
       const res = await fetch_impl(host, {
         method: "POST",
+        signal,
         mode: "cors",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),

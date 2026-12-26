@@ -7,7 +7,7 @@ import type { RpcResponse } from "../jsonrpc";
 export function create_promise_manager() {
   const promises = new Map<
     string | number,
-    { resolve: (response: RpcResponse<unknown>) => void; reject: (error: Error) => void }
+    { resolve: (response: RpcResponse<unknown>) => void; reject: (reason: unknown) => void }
   >();
 
   return {
@@ -25,6 +25,10 @@ export function create_promise_manager() {
         promises.delete(response.id);
         handler.resolve(response);
       }
+    },
+    reject: (id: string | number, reason: unknown) => {
+      promises.get(id)?.reject(reason);
+      promises.delete(id);
     },
     reject_all: (error: Error) => {
       for (const pending of promises.values()) pending.reject(error);

@@ -14,7 +14,7 @@ export function create_socket(
   let next_timeout = 0.5;
 
   /** Queue of requests that were made before the socket was opened. */
-  let queue: string[] = [];
+  const queue = new Map<string | number, string>();
 
   // TODO: Type this
   const WS: any = options?.WebSocket || WebSocket;
@@ -32,11 +32,11 @@ export function create_socket(
       next_timeout = 0.5; // Reset timeout
 
       // Run through the items in the queue and send them off
-      for (const payload of queue) {
+      for (const payload of queue.values()) {
         current.send(payload);
       }
 
-      queue = [];
+      queue.clear();
     });
 
     current.addEventListener("message", (e) => {
@@ -72,15 +72,16 @@ export function create_socket(
   return {
     close: () => {
       clearTimeout(retry);
-      queue = [];
+      queue.clear();
       const current = socket;
       socket = undefined;
       current?.close();
     },
-    send: (payload: string) => {
+    discard: (id: string | number) => queue.delete(id),
+    send: (id: string | number, payload: string) => {
       if (!socket || !socket_open) {
         // Queue the request up for when the socket opens
-        queue.push(payload);
+        queue.set(id, payload);
       } else {
         socket.send(payload);
       }

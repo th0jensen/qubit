@@ -14,7 +14,8 @@ export function multi(host: string, options?: MultiOptions) {
   const http_client = http(host, {
     fetch: (input, init) => {
       lifetime.signal.throwIfAborted();
-      return fetch_impl(input, { ...init, signal: lifetime.signal });
+      const signal = init?.signal ? AbortSignal.any([lifetime.signal, init.signal]) : lifetime.signal;
+      return fetch_impl(input, { ...init, signal });
     },
   });
   const ws_client = ws(host, options?.ws);
@@ -24,12 +25,8 @@ export function multi(host: string, options?: MultiOptions) {
       lifetime.abort(new Error("Transport is closed"));
       ws_client.close();
     },
-    query: (id, payload) => {
-      return http_client.query(id, payload);
-    },
-    mutate: (id, payload) => {
-      return http_client.mutate(id, payload);
-    },
+    query: http_client.query,
+    mutate: http_client.mutate,
     subscribe: (id, on_data) => {
       return ws_client.subscribe(id, on_data);
     },

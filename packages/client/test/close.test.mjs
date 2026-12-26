@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import test from 'node:test';
-import { build_client, multi, ws } from '../dist/index.js';
+import { build_client, multi, with_signal, ws } from '../dist/index.js';
 
 function sockets(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -97,3 +98,35 @@ test('multi.close aborts its HTTP work, closes its socket and refuses new work',
   assert.equal(fixture.instances.length, 1);
   assert.equal(fixture.instances[0].closes, 1);
 });
+
+for (const queued of [true, false]) {
+  test(`canceling a ${queued ? 'queued' : 'sent'} ws mutation leaves the concurrent query intact`, async (t) => {
+    const fixture = sockets(t);
+    const transport = ws('ws://example.test', fixture);
+    const api = build_client(transport);
+    const [peer] = fixture.instances;
+    if (!queued) peer.dispatchEvent(new Event('open'));
+    await assert.rejects(api.lookup.query(with_signal(AbortSignal.abort())), { name: 'AbortError' });
+    const controller = new AbortController();
+    const live = new AbortController();
+    const drop = api.save.mutate('old', with_signal(controller.signal));
+    const keep = api.lookup.query({ signal: 'green' }, with_signal(live.signal));
+    const reason = new Error('superseded');
+    controller.abort(reason);
+    await assert.rejects(drop, e => e === reason);
+    if (queued) peer.dispatchEvent(new Event('open'));
+    assert.deepEqual(peer.sent.map(p => p.params), queued ? [[{ signal: 'green' }]] : [['old'], [{ signal: 'green' }]]);
+    if (!queued) peer.message({ id: peer.sent[0].id, result: 'late' });
+    peer.message({ id: peer.sent.at(-1).id, result: 'current' });
+    assert.equal(await keep, 'current');
+    assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+    assert.equal(getEventListeners(live.signal, 'abort').length, 0);
+    assert.equal(peer.closes, 0);
+    const pending = api.lookup.query(with_signal(live.signal));
+    transport.close();
+    await assert.rejects(pending, /closed/i);
+    assert.equal(getEventListeners(live.signal, 'abort').length, 0);
+    t.mock.timers.tick(60_000);
+    assert.equal(fixture.instances.length, 1);
+  });
+}
