@@ -29,7 +29,10 @@ type HandlerInput<F> = (F, &'static HandlerMeta);
 /// Actual information stored for each handler added to the router. Each [`RpcModule`] will have
 /// its own handler representation, used to type-erase the actual handler.
 struct Handler<Ctx> {
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg(any(
+        feature = "openrpc",
+        not(all(target_arch = "wasm32", target_os = "unknown"))
+    ))]
     kind: crate::reflection::handler::HandlerKind,
     rpc: <RpcModule<Ctx> as RouterModule<Ctx>>::Handler,
     codegen: <CodegenModule as RouterModule<Ctx>>::Handler,
@@ -81,8 +84,15 @@ where
 
         // Insert the handler.
         let mut entry = Handler {
-            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-            kind: handler_meta.kind,
+            #[cfg(any(
+                feature = "openrpc",
+                not(all(target_arch = "wasm32", target_os = "unknown"))
+            ))]
+            kind: if MReturn::IS_STREAM {
+                crate::reflection::handler::HandlerKind::Subscription
+            } else {
+                handler_meta.kind
+            },
             codegen: <CodegenModule as RouterModule<Ctx>>::Handler::from_handler(
                 handler.clone(),
                 handler_meta,

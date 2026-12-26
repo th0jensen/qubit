@@ -62,7 +62,12 @@ async fn plain_http_preserves_large_json_integers() {
 
 #[tokio::test]
 async fn plain_routes_enforce_the_wire_contract() {
+    #[qubit::handler(query)]
+    async fn sequence() -> impl futures::Stream<Item = i32> {
+        futures::stream::iter([22])
+    }
     let router = Router::new()
+        .handler(sequence)
         .handler(subtract)
         .handler(ticks)
         .nest("catalog", Router::new().handler(lookup));
@@ -117,6 +122,10 @@ async fn plain_routes_enforce_the_wire_contract() {
         assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(res.headers()[header::ALLOW], allowed);
     }
+    assert_eq!(
+        send("GET", "/rpc/sequence", "").await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
     for path in ["/rpc/lookup", "/rpc/ticks", "/rpc/ticks_unsub"] {
         assert_eq!(
             send("POST", path, "[]").await.unwrap().status(),

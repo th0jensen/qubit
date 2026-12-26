@@ -50,7 +50,7 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                     "{name}: register with openrpc_handler to export its schema"
                 ))
             })?;
-            if method.meta.kind == HandlerKind::Subscription {
+            if handler.kind == HandlerKind::Subscription {
                 return Err(io::Error::other(format!(
                     "{name}: OpenRPC subscription export is unsupported"
                 )));

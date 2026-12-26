@@ -50,7 +50,8 @@ mod tests {
 
     #[test]
     fn refuses_incomplete_or_misleading_documents() {
-        #[qubit::handler(subscription)]
+        // A query annotation does not make a stream's subscription ID a unary result.
+        #[qubit::handler(query)]
         fn changes() -> impl futures::Stream<Item = u32> {
             futures::stream::empty()
         }
