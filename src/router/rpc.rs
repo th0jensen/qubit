@@ -10,23 +10,43 @@ use crate::{
 /// Integration between [`Router`] and [`JsonRpseeModule`].
 ///
 /// [`Router`]: crate::Router
-pub struct RpcModule<Ctx>(JsonRpseeModule<Ctx>);
+pub struct RpcModule<Ctx> {
+    module: JsonRpseeModule<Ctx>,
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    max_connections: usize,
+}
 
 impl<Ctx> RpcModule<Ctx> {
     /// Create a new instance.
     pub(crate) fn new(ctx: Ctx) -> Self {
-        Self(JsonRpseeModule::new(ctx))
+        Self {
+            module: JsonRpseeModule::new(ctx),
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            max_connections: 100,
+        }
     }
 
     /// Consume this module, and expose the underlying [`JsonRpseeModule`].
     /// Raw jsonrpsee transports bypass Qubit's decoder: send `params: []` for zero arguments.
     pub fn into_module(self) -> JsonRpseeModule<Ctx> {
-        self.0
+        self.module
     }
 }
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 impl<Ctx> RpcModule<Ctx> {
+    /// Limit concurrent HTTP requests and open WebSockets across all clones of
+    /// the service returned by [`Self::into_service`] (default: 100).
+    /// Excess requests receive HTTP 429. Zero rejects all requests.
+    ///
+    /// # Panics
+    /// Panics if `max` exceeds [`tokio::sync::Semaphore::MAX_PERMITS`].
+    pub fn with_max_connections(mut self, max: usize) -> Self {
+        assert!(max <= tokio::sync::Semaphore::MAX_PERMITS);
+        self.max_connections = max;
+        self
+    }
+
     /// Consume this module, and produce a [`tower::Service`].
     pub fn into_service(
         self,
@@ -43,9 +63,9 @@ impl<Ctx> RpcModule<Ctx> {
             Arc,
             atomic::{AtomicUsize, Ordering},
         };
-        let methods = jsonrpsee::Methods::from(self.into_module());
+        let methods = jsonrpsee::Methods::from(self.module);
         let (stop, server_handle) = jsonrpsee::server::stop_channel();
-        let connections = jsonrpsee::server::ConnectionGuard::new(100);
+        let connections = jsonrpsee::server::ConnectionGuard::new(self.max_connections);
         let next_id = Arc::new(AtomicUsize::new(0));
         let service = tower::service_fn(move |req| {
             crate::dispatch::native::serve(
@@ -97,7 +117,7 @@ impl<Ctx> RouterModule<Ctx> for RpcModule<Ctx> {
     type Handler = Handler<Ctx>;
 
     fn visit_handler(&mut self, path: &[&str], handler: &Self::Handler) {
-        (handler.0)(&mut self.0, path.join("."));
+        (handler.0)(&mut self.module, path.join("."));
     }
 }
 

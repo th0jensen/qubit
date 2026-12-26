@@ -2,6 +2,60 @@ use qubit::Router;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 #[tokio::test]
+async fn websocket_holds_a_shared_connection_slot_until_disconnect() {
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use std::time::Duration;
+    use tokio_util::compat::TokioAsyncReadCompatExt;
+    use tower::ServiceExt;
+
+    let (service, _handle) = Router::new()
+        .as_rpc(())
+        .with_max_connections(1)
+        .into_service();
+    let app = axum::Router::new().fallback_service(service);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(axum::serve(listener, app.clone()).into_future());
+    let socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let host = addr.to_string();
+    let mut client = soketto::handshake::Client::new(socket.compat(), &host, "/");
+    assert!(matches!(
+        client.handshake().await.unwrap(),
+        soketto::handshake::ServerResponse::Accepted { .. }
+    ));
+
+    let probe = || {
+        app.clone().oneshot(
+            Request::post("/")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"missing"}"#))
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        probe().await.unwrap().status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    drop(client);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let status = probe().await.unwrap().status();
+            if status != StatusCode::TOO_MANY_REQUESTS {
+                assert_eq!(status, StatusCode::OK);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    server.abort();
+}
+
+#[tokio::test]
 async fn stopped_waits_for_the_final_websocket_to_drain() {
     use std::{sync::Arc, time::Duration};
     use tokio::{sync::Notify, time::timeout};
