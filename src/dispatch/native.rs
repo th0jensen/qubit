@@ -1,0 +1,218 @@
+use std::{collections::HashMap, convert::Infallible, sync::Arc};
+
+use axum::body::Body;
+use futures::{
+    StreamExt,
+    io::{BufReader, BufWriter},
+};
+use http::{Method, Request};
+use hyper_util::rt::TokioIo;
+use jsonrpsee::{
+    BatchResponseBuilder, BoundedSubscriptions, ConnectionId, MethodResponse, MethodSink, Methods,
+    core::{
+        TEN_MB_SIZE_BYTES as LIMIT,
+        http_helpers::{HttpError, read_body},
+    },
+    server::{
+        ConnectionGuard, HttpBody, HttpResponse, StopHandle,
+        http::{content_type_is_json, response},
+    },
+    types::{ErrorCode, Id, Notification, error::reject_too_big_request},
+};
+use serde_json::value::RawValue;
+use tokio_util::compat::TokioAsyncReadCompatExt;
+
+use super::Dispatch;
+
+impl Dispatch {
+    async fn message(&self, data: &[u8]) -> MethodResponse {
+        let entry = async |data: &[u8], batch: bool| {
+            if batch && !data.starts_with(b"{") {
+                MethodResponse::error(Id::Null, ErrorCode::InvalidRequest)
+            } else if let Ok(call) = serde_json::from_slice(data) {
+                self.call(call).await
+            } else if serde_json::from_slice::<Notification<Option<&RawValue>>>(data).is_ok() {
+                MethodResponse::notification()
+            } else {
+                let (id, code) = jsonrpsee::prepare_error(data);
+                MethodResponse::error(
+                    id,
+                    if batch {
+                        ErrorCode::InvalidRequest
+                    } else {
+                        code
+                    },
+                )
+            }
+        };
+        match data
+            .iter()
+            .take(128)
+            .find(|byte| !byte.is_ascii_whitespace())
+        {
+            Some(b'{') => entry(data, false).await,
+            Some(b'[') => {
+                let Ok(entries) = serde_json::from_slice::<Vec<&RawValue>>(data) else {
+                    return MethodResponse::error(Id::Null, ErrorCode::ParseError);
+                };
+                let mut batch = BatchResponseBuilder::new_with_limit(self.response_limit);
+                let empty = entries.is_empty();
+                for raw in entries {
+                    let reply = entry(raw.get().as_bytes(), true).await;
+                    if !reply.is_notification()
+                        && let Err(error) = batch.append(reply)
+                    {
+                        return error;
+                    }
+                }
+                if !empty && batch.is_empty() {
+                    MethodResponse::notification()
+                } else {
+                    MethodResponse::from_batch(batch.finish())
+                }
+            }
+            _ => MethodResponse::error(Id::Null, ErrorCode::ParseError),
+        }
+    }
+}
+
+pub(crate) async fn serve(
+    mut req: Request<Body>,
+    methods: Methods,
+    guard: ConnectionGuard,
+    conn: ConnectionId,
+    stop: StopHandle,
+) -> Result<HttpResponse, Infallible> {
+    let Some(permit) = guard.try_acquire() else {
+        return Ok(response::too_many_requests());
+    };
+    req.extensions_mut().insert(guard);
+    req.extensions_mut().insert(conn);
+    let mut dispatch = Dispatch {
+        methods,
+        conn,
+        extensions: req.extensions().clone(),
+        response_limit: LIMIT as usize,
+        subscriptions: None,
+    };
+    if soketto::handshake::http::is_upgrade_request(&req) {
+        let mut handshake = soketto::handshake::http::Server::new();
+        let reply = match handshake.receive_request(&req) {
+            Ok(reply) => reply,
+            Err(e) => {
+                return Ok(HttpResponse::new(HttpBody::from(format!(
+                    "WS upgrade handshake failed: {e}"
+                ))));
+            }
+        };
+        tokio::spawn(async move {
+            let _permit = permit;
+            let Ok(io) = hyper::upgrade::on(req).await else {
+                return;
+            };
+            let mut builder =
+                handshake.into_builder(BufReader::new(BufWriter::new(TokioIo::new(io).compat())));
+            builder.set_max_message_size(LIMIT as usize);
+            let (mut sender, receiver) = builder.finish();
+            let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
+            let sink = MethodSink::new(tx);
+            dispatch.subscriptions = Some((sink.clone(), BoundedSubscriptions::new(1024)));
+            let dispatch = Arc::new(dispatch);
+            // Track accepted calls separately from open subscription sinks. On shutdown
+            // they may still have replies to send, even after we stop reading new requests.
+            let (pending, mut finished) = tokio::sync::mpsc::channel::<()>(1);
+            // Keep an in-progress frame read alive when switching to shutdown mode.
+            let messages = futures::stream::unfold(receiver, |mut receiver| async move {
+                let mut data = Vec::new();
+                let result = receiver.receive_data(&mut data).await.map(|_| data);
+                Some((result, receiver))
+            });
+            tokio::pin!(messages);
+            let reader = &mut messages;
+            let read = async move {
+                while let Some(message) = reader.next().await {
+                    let data = match message {
+                        Ok(data) => data,
+                        Err(soketto::connection::Error::MessageTooLarge { .. }) => {
+                            if sink
+                                .send_error(Id::Null, reject_too_big_request(LIMIT))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                            continue;
+                        }
+                        _ => break,
+                    };
+                    let dispatch = dispatch.clone();
+                    let sink = sink.clone();
+                    let pending = pending.clone();
+                    tokio::spawn(async move {
+                        let _pending = pending;
+                        let reply = dispatch.message(&data).await;
+                        // The subscription callback has already sent its own handshake.
+                        if reply.is_method_call() || reply.is_batch() {
+                            let success = reply.is_success();
+                            let (json, notify, _) = reply.into_parts();
+                            if sink.send(json).await.is_ok()
+                                && let Some(n) = notify
+                            {
+                                n.notify(success);
+                            }
+                        }
+                    });
+                }
+            };
+            {
+                let write = async {
+                    loop {
+                        let msg = tokio::select! {
+                            msg = rx.recv() => msg,
+                            _ = finished.recv(), if !rx.is_closed() => { rx.close(); continue; }
+                        };
+                        let Some(msg) = msg else {
+                            break;
+                        };
+                        if sender.send_text(msg.get()).await.is_err()
+                            || sender.flush().await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                };
+                tokio::pin!(write);
+                let stopped = tokio::select! { _ = read => false, _ = &mut write => false, _ = stop.shutdown() => true };
+                if stopped {
+                    let disconnected = async { while let Some(Ok(_)) = messages.next().await {} };
+                    tokio::select! { _ = disconnected => (), _ = write => () }
+                }
+            }
+            drop(rx);
+            let _ = sender.close().await;
+        });
+        return Ok(reply.map(|()| HttpBody::empty()));
+    }
+    if req.method() == Method::GET {
+        if let Some(body) = req
+            .uri()
+            .query()
+            .and_then(|q| serde_qs::from_str::<HashMap<String, String>>(q).ok())
+            .and_then(|mut q| q.remove("input"))
+            .map(|input| urlencoding::decode(&input).unwrap_or_default().into_owned())
+        {
+            *req.body_mut() = Body::from(body);
+        }
+    } else if req.method() != Method::POST {
+        return Ok(response::method_not_allowed());
+    } else if !content_type_is_json(&req) {
+        return Ok(response::unsupported_content_type());
+    }
+    let (parts, body) = req.into_parts();
+    Ok(match read_body(&parts.headers, body, LIMIT).await {
+        Ok((bytes, _)) => response::from_method_response(dispatch.message(&bytes).await),
+        Err(HttpError::TooLarge) => response::too_large(LIMIT),
+        Err(HttpError::Malformed) => response::malformed(),
+        Err(HttpError::Stream(_)) => response::internal_error(),
+    })
+}

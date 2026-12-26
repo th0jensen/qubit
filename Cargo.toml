@@ -37,6 +37,9 @@ schemars = { version = "1.2", optional = true }
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
 axum = "0.8"
 hyper = { version = "1.6", features = ["server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+soketto = { version = "0.8", features = ["http"] }
+tokio-util = { version = "0.7", features = ["compat"] }
 jsonrpsee = { version = "0.25", features = ["server"] }
 tokio = { version = "1.44", features = ["rt", "rt-multi-thread"] }
 tower = { version = "0.5", features = ["util"] }

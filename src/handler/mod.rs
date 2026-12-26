@@ -104,11 +104,7 @@ macro_rules! impl_handlers {
     //
     // This can be reverted once the following PR lands: https://github.com/serde-rs/json/pull/869
     (parse_impl $params:ident -> []) => {
-        if $params.as_str().is_none() {
-            Ok(())
-        } else {
-            $params.parse::<[(); 0]>().map(|_| ())
-        }
+        $params.parse::<[(); 0]>().map(|_| ())
     };
     (parse_impl $params:ident -> [$($param_tys:ident,)*]) => {
         $params.parse::<Self::Params>()

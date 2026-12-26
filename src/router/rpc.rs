@@ -19,6 +19,7 @@ impl<Ctx> RpcModule<Ctx> {
     }
 
     /// Consume this module, and expose the underlying [`JsonRpseeModule`].
+    /// Raw jsonrpsee transports bypass Qubit's decoder: send `params: []` for zero arguments.
     pub fn into_module(self) -> JsonRpseeModule<Ctx> {
         self.0
     }
@@ -38,65 +39,23 @@ impl<Ctx> RpcModule<Ctx> {
         > + Clone,
         jsonrpsee::server::ServerHandle,
     ) {
-        use futures::FutureExt;
-        use http::{HeaderValue, Method, Request, header};
-        use jsonrpsee::server::{Server, stop_channel, ws::is_upgrade_request};
-        use std::{collections::HashMap, convert::Infallible};
-        use tower::{Service, ServiceBuilder, service_fn};
-        let module = self.into_module();
-        let (stop_handle, server_handle) = stop_channel();
-
-        let mut tower_service = Server::builder()
-            .set_http_middleware(ServiceBuilder::new().map_request(|mut req: Request<_>| {
-                // Check if this is a GET request, and if it is convert it to a regular POST.
-                if matches!(req.method(), &Method::GET) && !is_upgrade_request(&req) {
-                    // Change this request into a regular POST request, and indicate that it should
-                    // be a query.
-                    *req.method_mut() = Method::POST;
-
-                    // Update the headers.
-                    let headers = req.headers_mut();
-                    headers.insert(
-                        header::CONTENT_TYPE,
-                        HeaderValue::from_static("application/json"),
-                    );
-                    headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
-
-                    // Convert the `input` field of the query string into the request body.
-                    if let Some(body) = req
-                        // Extract the query string.
-                        .uri()
-                        .query()
-                        // Parse the query string.
-                        .and_then(|query| serde_qs::from_str::<HashMap<String, String>>(query).ok())
-                        // Take out the input.
-                        .and_then(|mut query| query.remove("input"))
-                        // URL decode the input.
-                        .map(|input| urlencoding::decode(&input).unwrap_or_default().to_string())
-                    {
-                        // TODO: Replace `axum` with something else.
-                        *req.body_mut() = axum::body::Body::from(body);
-                    }
-                };
-
-                req
-            }))
-            .to_service_builder()
-            .build(module, stop_handle);
-
-        let service = service_fn(move |req| {
-            let call = tower_service.call(req);
-
-            async move {
-                match call.await {
-                    Ok(response) => Ok::<_, Infallible>(response),
-                    // TODO: This should probably be an internal error
-                    Err(_) => unreachable!(),
-                }
-            }
-            .boxed()
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let methods = jsonrpsee::Methods::from(self.into_module());
+        let (stop, server_handle) = jsonrpsee::server::stop_channel();
+        let connections = jsonrpsee::server::ConnectionGuard::new(100);
+        let next_id = Arc::new(AtomicUsize::new(0));
+        let service = tower::service_fn(move |req| {
+            crate::dispatch::native::serve(
+                req,
+                methods.clone(),
+                connections.clone(),
+                jsonrpsee::ConnectionId(next_id.fetch_add(1, Ordering::Relaxed)),
+                stop.clone(),
+            )
         });
-
         (service, server_handle)
     }
 }
@@ -120,7 +79,17 @@ impl<Ctx: Send + Sync + 'static> RpcModule<Ctx> {
         for name in streaming {
             module.remove_method(name);
         }
-        crate::UnaryRpc(module.into())
+        let conn = jsonrpsee::ConnectionId(0);
+        let mut extensions = module.extensions().clone();
+        extensions.insert(conn);
+        crate::UnaryRpc(crate::dispatch::Dispatch {
+            methods: module.into(),
+            conn,
+            extensions,
+            response_limit: usize::MAX,
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            subscriptions: None,
+        })
     }
 }
 

@@ -1,4 +1,5 @@
 mod codegen;
+mod dispatch;
 mod error;
 mod handler;
 mod reflection;

@@ -45,7 +45,7 @@ fn ping() -> bool {
 }
 
 #[tokio::test]
-async fn omitted_params_are_valid_only_for_zero_arguments() {
+async fn raw_jsonrpsee_module_requires_explicit_empty_params() {
     use serde_json::{Value, json};
     let module = Router::new()
         .handler(ping)
@@ -53,7 +53,8 @@ async fn omitted_params_are_valid_only_for_zero_arguments() {
         .as_rpc(())
         .into_module();
     for (method, params, valid) in [
-        ("api.ping", None, true),
+        ("api.ping", None, false),
+        ("api.ping", Some(Value::Null), false),
         ("api.ping", Some(json!([])), true),
         ("api.ping", Some(json!([1])), false),
         ("lookup", None, false),
