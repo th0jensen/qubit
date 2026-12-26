@@ -9,7 +9,7 @@ use axum::{
 use http::{Method, StatusCode, header::ALLOW};
 use jsonrpsee::{core::server::MethodsError, types::ErrorObjectOwned};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::value::RawValue;
 
 use super::Router;
 use crate::{ErrorCode, reflection::handler::HandlerKind};
@@ -58,7 +58,7 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                             .into_response();
                     }
                     methods.extensions_mut().extend(req.extensions().clone());
-                    let args: Vec<Value> = if verb == Method::GET {
+                    let args: Vec<Box<RawValue>> = if verb == Method::GET {
                         match Query::<QueryArgs>::try_from_uri(req.uri())
                             .ok()
                             .and_then(|query| {
@@ -81,7 +81,7 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                             }
                         }
                     };
-                    match methods.call::<_, Value>(name, args).await {
+                    match methods.call::<_, Box<RawValue>>(name, args).await {
                         Ok(value) => Json(value).into_response(),
                         Err(MethodsError::JsonRpc(e)) => {
                             let status = if e.code() == ErrorCode::InvalidParams.code() {

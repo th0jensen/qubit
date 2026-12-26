@@ -30,6 +30,37 @@ fn ticks() -> impl futures::Stream<Item = u32> {
 }
 
 #[tokio::test]
+async fn plain_http_preserves_large_json_integers() {
+    #[qubit::handler(query)]
+    fn large() -> u128 {
+        18446744073709551617
+    }
+    #[qubit::handler(mutation)]
+    fn echo(_ctx: (), n: u128) -> u128 {
+        n
+    }
+
+    let app = Router::new().handler(large).handler(echo).as_plain_http(());
+    for (method, path, body) in [
+        ("GET", "/large", ""),
+        ("POST", "/echo", "[18446744073709551617]"),
+    ] {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            to_bytes(res.into_body(), 1024).await.unwrap().as_ref(),
+            b"18446744073709551617"
+        );
+    }
+}
+
+#[tokio::test]
 async fn plain_routes_enforce_the_wire_contract() {
     let router = Router::new()
         .handler(subtract)
