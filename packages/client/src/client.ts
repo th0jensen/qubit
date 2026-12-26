@@ -129,7 +129,12 @@ export function build_client<Server, TPlugins extends Plugins>(
           // Subscribe to incoming requests
           const remove = client.subscribe(subscription_id, (data) => {
             if (ended) return;
-            if (typeof data === "object" && "close_stream" in data && data.close_stream === subscription_id) {
+            if (
+              data !== null &&
+              typeof data === "object" &&
+              "close_stream" in data &&
+              data.close_stream === subscription_id
+            ) {
               // Prepare to start closing the subscription
               required_count = data.count;
               if (data.error) terminal_error = subscription_error(data.error);

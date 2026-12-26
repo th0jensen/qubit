@@ -149,12 +149,12 @@ for (const manual of [false, true]) {
     const notify = result => peer.message({ params: { subscription: 'sub', result } });
     notify(1);
     if (!manual) notify({ close_stream: 'sub', count: 2 });
-    notify(2);
+    notify(null);
     await new Promise(setImmediate);
     stop();
     stop();
     await new Promise(setImmediate);
-    assert.deepEqual(events, [1, 2, 'end']);
+    assert.deepEqual(events, [1, null, 'end']);
     assert.deepEqual(peer.sent.map(p => p.method), manual ? ['countdown', 'countdown_unsub'] : ['countdown']);
   });
 }
