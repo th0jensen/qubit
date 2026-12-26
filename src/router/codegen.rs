@@ -1,5 +1,5 @@
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File},
     path::Path,
 };
 
@@ -38,20 +38,28 @@ impl CodegenModule {
 
     /// Generate the TypeScript for this router, and write it to the provided path.
     ///
-    /// If a file at the path doesn't exist it will be created. If it does exist, it will be
-    /// overwritten. If the directory doesn't exist, an error will be returned.
+    /// Creates missing parent directories. The TypeScript backend leaves an existing file
+    /// untouched when its contents already match the final, optionally formatted output.
     pub fn write_type(
         &self,
         output_path: impl AsRef<Path>,
         backend: impl Backend<File>,
     ) -> std::io::Result<()> {
-        backend.validate(&self.0)?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(output_path)?;
-        self.0.generate(&mut file, backend)
+        let path = output_path.as_ref();
+        let bytes = backend.file_bytes(&self.0)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if let Some(bytes) = bytes {
+            match fs::read(path) {
+                Ok(existing) if existing == bytes => return Ok(()),
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+                _ => {}
+            }
+            fs::write(path, bytes)
+        } else {
+            self.0.generate(&mut File::create(path)?, backend)
+        }
     }
 }
 

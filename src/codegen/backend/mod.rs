@@ -26,7 +26,12 @@ pub trait Backend<W: Write> {
     /// Produce the type backend.
     fn get_type_backend(&self) -> &Self::TypeBackend;
 
-    /// Check the input before opening a file or emitting any stages. May run more than once.
+    /// Return final bytes for comparison before writing, or stream directly to a file.
+    fn file_bytes(&self, _codegen: &Codegen) -> std::io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    /// Check the input before emitting any stages.
     fn validate(&self, _codegen: &Codegen) -> std::io::Result<()> {
         Ok(())
     }

@@ -100,6 +100,12 @@ impl<W: Write> Backend<W> for TypeScript {
         self
     }
 
+    fn file_bytes(&self, codegen: &Codegen) -> io::Result<Option<Vec<u8>>> {
+        let mut bytes = Vec::new();
+        self.generate(codegen, &mut bytes)?;
+        Ok(Some(bytes))
+    }
+
     fn validate(&self, codegen: &Codegen) -> io::Result<()> {
         let mut names = BTreeMap::new();
         let mut register = |name, source| {

@@ -130,6 +130,12 @@ The `crate` attribute tells the generated code where to find `ts_rs`. The existi
 `#[qubit::ts]` shorthand sets this path for you. If you already depend on a
 compatible `ts-rs`, `#[derive(ts_rs::TS)]` still works.
 
+## TypeScript bindings (checkout)
+
+`router.as_codegen().write_type("generated/api/bindings.ts", qubit::TypeScript::new())`
+creates missing directories. It compares the final bytes after formatting and leaves the file
+and its modification time unchanged when the output matches.
+
 ## Plain HTTP for queries and mutations (checkout)
 
 Mount `axum::Router::new().nest("/plain", router.as_plain_http(ctx))` and use

@@ -53,11 +53,29 @@ fn typescript_formatting_matches_for_files_and_strings() {
     let codegen = Router::<()>::new().handler(item).as_codegen();
     let backend = || TypeScript::new().without_preamble().with_router_name("Api");
     let output = codegen.generate_type(backend()).unwrap();
-    let path = std::env::temp_dir().join(format!("qubit-bindings-{}.ts", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("qubit-bindings-{}", std::process::id()));
+    let path = dir.join("nested/bindings.ts");
     codegen.write_type(&path, backend()).unwrap();
     let file = std::fs::read_to_string(&path).unwrap();
-    std::fs::remove_file(path).unwrap();
     assert_eq!(file, output);
+    // A fixed timestamp catches even a rewrite within the same filesystem clock tick.
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    codegen.write_type(&path, backend()).unwrap();
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        std::time::UNIX_EPOCH
+    );
+    codegen.write_type(&path, TypeScript::new()).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        codegen.generate_type(TypeScript::new()).unwrap()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
     let expected = if cfg!(feature = "ts-format") {
         "export type Item = { id: number; name: string };\n\
          export type Api = { item: Query<[], Item> };\n"
