@@ -92,7 +92,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: cargo test --workspace --locked --features 'openrpc workers'
-      - name: Generate a foreign client with distinct request and response types
+      - name: Check OpenRPC request and response types in generated Rust source only
         run: |
           cargo run --locked --features openrpc --example openrpc > "$RUNNER_TEMP/inventory.json"
           npx --yes @open-rpc/generator@2.1.1 generate -t client -l rust -d "$RUNNER_TEMP/inventory.json" -o "$RUNNER_TEMP/generated"

@@ -147,6 +147,12 @@ use positional parameters. Export fails for subscriptions and for methods
 without schemas rather than producing a partial document. TypeScript generation
 and regular `.handler(...)` registration do not require schema derives.
 
+CI runs `@open-rpc/generator@2.1.1` on the inventory document and checks the
+generated Rust source for distinct request and response types and field names.
+It does not compile the generated crate or call the server. The generator
+copies the example's API version `1.0` into `Cargo.toml`, where Cargo requires
+a patch number. The generator also leaves `src/lib.rs` empty.
+
 ## Cargo Features
 
 | Feature            | Description                                                                                                                               |
