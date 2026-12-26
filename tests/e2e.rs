@@ -39,3 +39,105 @@ async fn nested_query_preserves_compound_types() {
         "{types}"
     );
 }
+
+fn check_page(id: i32) -> qubit::QubitResult<()> {
+    match id {
+        404 => Err(qubit::QubitError::Public("Page not found".into())),
+        503 => Err(std::io::Error::other("private database diagnostic"))?,
+        _ => Ok(()),
+    }
+}
+
+#[qubit::handler(query)]
+fn read_page(_ctx: (), id: i32) -> qubit::QubitResult<Page<String>> {
+    check_page(id)?;
+    Ok(Page {
+        item: "book".into(),
+    })
+}
+
+#[qubit::handler(mutation)]
+async fn save_page(_ctx: (), id: i32) -> qubit::QubitResult<bool> {
+    check_page(id)?;
+    Ok(true)
+}
+
+#[qubit::handler(query)]
+fn legacy(_ctx: (), found: bool) -> Result<u32, String> {
+    found.then_some(42).ok_or_else(|| "missing".into())
+}
+
+fn page_router() -> Router<()> {
+    Router::new()
+        .handler(read_page)
+        .handler(save_page)
+        .handler(legacy)
+}
+
+#[tokio::test]
+async fn only_opted_in_errors_leave_the_result_envelope() {
+    use serde_json::{Value, json};
+
+    let router = page_router();
+    let module = router.as_rpc(()).into_module();
+    for (method, arg, mut expected) in [
+        ("read_page", json!(1), json!({"result": {"item": "book"}})),
+        (
+            "read_page",
+            json!(404),
+            json!({"error": {"code": -32000, "message": "Page not found"}}),
+        ),
+        ("save_page", json!(1), json!({"result": true})),
+        (
+            "save_page",
+            json!(503),
+            json!({"error": {"code": -32603, "message": "Internal error"}}),
+        ),
+        ("legacy", json!(true), json!({"result": {"Ok": 42}})),
+        (
+            "legacy",
+            json!(false),
+            json!({"result": {"Err": "missing"}}),
+        ),
+    ] {
+        let request = json!({"jsonrpc":"2.0", "id":7, "method":method, "params":[arg]});
+        let (raw, _) = module
+            .raw_json_request(&request.to_string(), 1)
+            .await
+            .unwrap();
+        expected["id"] = json!(7);
+        expected["jsonrpc"] = json!("2.0");
+        assert_eq!(serde_json::from_str::<Value>(raw.get()).unwrap(), expected);
+    }
+
+    let types = router
+        .as_codegen()
+        .generate_type(TypeScript::new().without_preamble())
+        .unwrap();
+    for expected in [
+        "read_page: Query<[id: number], Page<string>>",
+        "export type Page<T>",
+        "save_page: Mutation<[id: number], boolean>",
+        "legacy: Query<[found: boolean], { Ok : number } | { Err : string }>",
+    ] {
+        assert!(types.contains(expected), "{types}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires Bun: cargo test --test e2e typescript_client_errors -- --ignored"]
+async fn typescript_client_errors() {
+    let (rpc, _handle) = page_router().as_rpc(()).into_service();
+    let app = axum::Router::new().nest_service("/rpc", rpc);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let host = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let status = std::process::Command::new("bun")
+        .args(["tests/rpc-errors.mjs", &format!("http://{host}/rpc")])
+        .status()
+        .unwrap();
+    server.abort();
+    assert!(status.success());
+}

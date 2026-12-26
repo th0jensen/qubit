@@ -14,6 +14,7 @@ use ts_rs::TS;
 
 use std::pin::pin;
 
+use self::response::UnaryResponse;
 use self::{ctx::FromRequestExtensions, response::ResponseValue, ts::TsTypeTuple};
 
 /// A handler suitable for use with Qubit.
@@ -150,16 +151,18 @@ pub trait RegisterableHandler<
 
 /// Register any handler that directly returns a [`ResponseValue`]. This will generally be the
 /// simplest of handlers, without any streaming or futures.
-impl<Ctx, T, MSig, MValue> RegisterableHandler<Ctx, MSig, MValue, marker::MResponse<MValue>> for T
+impl<Ctx, T, MSig, MValue, Mode> RegisterableHandler<Ctx, MSig, MValue, marker::MResponse<Mode>>
+    for T
 where
     Ctx: 'static + Clone + Send + Sync,
     MValue: marker::ResponseMarker,
+    Mode: marker::ResponseMarker,
     T: QubitHandler<Ctx, MSig>,
-    T::Return: ResponseValue<MValue>,
+    T::Return: UnaryResponse<MValue, Mode>,
 {
     /// The response is whatever is returned from the handler (plus any additional processing from
     /// [`ResponseValue::transform`]).
-    type Response = T::Return;
+    type Response = <T::Return as UnaryResponse<MValue, Mode>>::Success;
 
     /// These handlers will be registered using [`RpcModule::register_blocking_method`], so that
     /// the handler can be run on a new thread without blocking the server.
@@ -181,7 +184,7 @@ where
                                 }
                             };
                         match handler.prepare_call(ctx, params) {
-                            Ok(call) => ResponsePayload::success(call().transform()),
+                            Ok(call) => call().into_payload(),
                             Err(err) => ResponsePayload::error(err),
                         }
                     }
@@ -193,17 +196,18 @@ where
 
 /// Register any handler that returns a [`Future`] which outputs a [`ResponseValue`]. This
 /// implementation covers `async` handlers.
-impl<Ctx, T, MSig, MValue>
-    RegisterableHandler<Ctx, MSig, MValue, marker::MFuture<marker::MResponse<MValue>>> for T
+impl<Ctx, T, MSig, MValue, Mode>
+    RegisterableHandler<Ctx, MSig, MValue, marker::MFuture<marker::MResponse<Mode>>> for T
 where
     Ctx: 'static + Clone + Send + Sync,
     MValue: marker::ResponseMarker,
+    Mode: marker::ResponseMarker,
     T: QubitHandler<Ctx, MSig>,
     T::Return: Future + Send,
-    <T::Return as Future>::Output: ResponseValue<MValue>,
+    <T::Return as Future>::Output: UnaryResponse<MValue, Mode>,
 {
     /// The response will be the `await`ed value of the returned future.
-    type Response = <T::Return as Future>::Output;
+    type Response = <<T::Return as Future>::Output as UnaryResponse<MValue, Mode>>::Success;
 
     /// These handlers will be registered using [`RpcModule::register_async_method`].
     fn register(self, module: &mut RpcModule<Ctx>, method_name: String) {
@@ -224,7 +228,7 @@ where
                                 }
                             };
                         match f.prepare_call(ctx, params) {
-                            Ok(call) => ResponsePayload::success(call().await.transform()),
+                            Ok(call) => call().await.into_payload(),
                             Err(err) => ResponsePayload::error(err),
                         }
                     }
