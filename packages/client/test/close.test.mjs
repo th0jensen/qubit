@@ -166,6 +166,44 @@ for (const manual of [false, true]) {
   });
 }
 
+test('multi sets up and tears down subscriptions on their own connection', async (t) => {
+  const fixture = sockets(t);
+  const http = [];
+  const transport = multi('http://example.test', { ws: fixture, http: { fetch: async (...args) => {
+    http.push(args);
+    return Response.json({ jsonrpc: '2.0', id: 0, result: true });
+  } } });
+  const api = build_client(transport);
+  const seen = [];
+  async function watch(peer, label) {
+    const stop = api.watch.subscribe(label, { on_data: v => seen.push([label, v]) });
+    assert.equal(peer.sent.at(-1)?.method, 'watch');
+    peer.message({ id: peer.sent.at(-1).id, result: 7 });
+    peer.message({ params: { subscription: 7, result: 'item' } });
+    await new Promise(setImmediate);
+    return stop;
+  }
+  const [first] = fixture.instances;
+  first.dispatchEvent(new Event('open'));
+  const old = await watch(first, 'first');
+  first.dispatchEvent(new Event('close'));
+  t.mock.timers.tick(500);
+  const second = fixture.instances[1];
+  second.dispatchEvent(new Event('open'));
+  const current = await watch(second, 'second');
+  old();
+  await new Promise(setImmediate);
+  second.message({ params: { subscription: 7, result: 'still live' } });
+  current();
+  await new Promise(setImmediate);
+  assert.deepEqual(second.sent.map(p => [p.method, ...p.params]), [['watch', 'second'], ['watch_unsub', 7]]);
+  assert.deepEqual(seen, [['first', 'item'], ['second', 'item'], ['second', 'still live']]);
+  assert.equal(await api.watch_unsub.query(7), true); // A unary name alone never selects WS.
+  assert.equal(await api.watch.mutate('plain'), true);
+  assert.deepEqual(http.map(([, init]) => init.method), ['GET', 'POST']);
+  transport.close();
+});
+
 test('multi.close aborts its HTTP work, closes its socket and refuses new work', async (t) => {
   const fixture = sockets(t);
   const calls = [];

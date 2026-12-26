@@ -27,8 +27,7 @@ export function multi(host: string, options?: MultiOptions) {
     },
     query: http_client.query,
     mutate: http_client.mutate,
-    subscribe: (id, on_data) => {
-      return ws_client.subscribe(id, on_data);
-    },
+    subscribe: ws_client.subscribe,
+    for_subscription: ws_client.for_subscription,
   } satisfies Transport;
 }

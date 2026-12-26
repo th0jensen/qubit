@@ -3,7 +3,7 @@ import type { RpcRequest, RpcResponse } from "../jsonrpc";
 import { type SocketOptions, create_promise_manager, create_socket, create_subscription_manager } from "../util";
 
 export function ws(host: string, socket_options?: SocketOptions) {
-  const subscriptions = create_subscription_manager();
+  let subscriptions = create_subscription_manager();
   const requests = create_promise_manager();
   let next_wire_id = 0;
   let closed: Error | undefined;
@@ -18,7 +18,11 @@ export function ws(host: string, socket_options?: SocketOptions) {
         requests.resolve(message);
       }
     },
-    (queued) => requests.reject_all(new Error("WebSocket disconnected before a reply was received"), queued),
+    (queued) => {
+      subscriptions.clear();
+      subscriptions = create_subscription_manager();
+      requests.reject_all(new Error("WebSocket disconnected before a reply was received"), queued);
+    },
     socket_options,
   );
 
@@ -51,6 +55,13 @@ export function ws(host: string, socket_options?: SocketOptions) {
     }
   };
 
+  const subscribe = (id: string | number, on_data?: (value: any) => void) => {
+    if (closed) throw closed;
+    const owner = subscriptions;
+    if (on_data) owner.register(id, on_data);
+    return () => owner.remove(id);
+  };
+
   return {
     close: () => {
       if (closed) return;
@@ -61,17 +72,20 @@ export function ws(host: string, socket_options?: SocketOptions) {
     },
     query: send_request,
     mutate: send_request,
-    subscribe: (id, on_data) => {
-      if (closed) throw closed;
-      if (on_data) {
-        // Subscribe to the events
-        subscriptions.register(id, on_data);
-      }
-
-      // Return an unsubscribe handler
-      return () => {
-        // Remove the subscription
-        subscriptions.remove(id);
+    subscribe,
+    for_subscription: () => {
+      let owner: WebSocket | undefined;
+      return {
+        mutate: send_request,
+        subscribe: (id, on_data) => {
+          owner = socket.connection();
+          return subscribe(id, on_data);
+        },
+        query: (id, payload) => {
+          // Subscription IDs belong to the connection that acknowledged setup.
+          if (!owner || owner !== socket.connection()) return Promise.reject(new Error("WebSocket disconnected"));
+          return send_request(id, payload);
+        },
       };
     },
   } satisfies Transport;

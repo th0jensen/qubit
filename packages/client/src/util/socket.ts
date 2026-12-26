@@ -71,7 +71,13 @@ export function create_socket(
 
   new_socket();
 
+  function connection() {
+    if (!socket_open || !socket || socket.readyState >= 2) return undefined;
+    return socket;
+  }
+
   return {
+    connection,
     close: () => {
       clearTimeout(retry);
       queue.clear();
@@ -81,11 +87,12 @@ export function create_socket(
     },
     discard: (id: string | number) => queue.delete(id),
     send: (id: string | number, payload: string) => {
-      if (!socket || !socket_open || socket.readyState >= 2) {
+      const current = connection();
+      if (!current) {
         // Queue the request up for when the socket opens
         queue.set(id, payload);
       } else {
-        socket.send(payload);
+        current.send(payload);
       }
     },
   };

@@ -111,7 +111,8 @@ export function build_client<Server, TPlugins extends Plugins>(
     },
     subscribe: (method, ...args: unknown[]) => {
       const { on_data, on_error, on_end } = get_handlers(args.pop() as StreamHandler<unknown>);
-      const setup = send(method, client.mutate, args)
+      const stream = client.for_subscription?.() ?? client;
+      const setup = send(method, stream.mutate, args)
         .then((subscription_id) => {
           let count = 0;
           let required_count: number | null = null;
@@ -122,12 +123,12 @@ export function build_client<Server, TPlugins extends Plugins>(
             throw new Error("cannot subscribe to subscription");
           }
 
-          if (!client.subscribe) {
+          if (!stream.subscribe) {
             throw new Error("client does not support subscriptions");
           }
 
           // Subscribe to incoming requests
-          const remove = client.subscribe(subscription_id, (data) => {
+          const remove = stream.subscribe(subscription_id, (data) => {
             if (ended) return;
             if (
               data !== null &&
@@ -158,7 +159,7 @@ export function build_client<Server, TPlugins extends Plugins>(
             if (required_count === null) {
               // Manual stop ends the stream locally. A failed remote cleanup cannot end it again.
               const unsubscribe_method = [...method.slice(0, -1), `${method.at(-1)}_unsub`];
-              send(unsubscribe_method, client.query, [subscription_id]).catch(() => {});
+              send(unsubscribe_method, stream.query, [subscription_id]).catch(() => {});
             }
             if (terminal_error) on_error(terminal_error);
             else on_end();

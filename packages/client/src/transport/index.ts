@@ -12,6 +12,8 @@ export type ClientBuilder<Server> = (host: string) => Server;
  * Interface required for a transport.
  */
 export type Transport = {
+  /** Select the setup, notification and teardown operations for one subscription. */
+  for_subscription?: () => Pick<Transport, "mutate" | "subscribe" | "query">;
   /** Permanently close this transport and release its resources, if it owns any. */
   close?: () => void;
   /**

@@ -27,6 +27,6 @@ Only the tagged option carries cancellation. An ordinary argument such as `{ sig
 - `http` forwards the signal to `fetch` for GET and POST. A custom fetch must honor `RequestInit.signal`.
 - `ws` drops an aborted request from the send queue. If it already sent the request, it rejects the local promise and ignores the late reply. Other requests and subscriptions keep their socket.
 - If the socket disconnects unexpectedly, calls already sent reject because their outcome is unknown. Only unsent calls wait for reconnect; the client never replays a sent mutation.
-- `multi` uses HTTP for queries and mutations. It combines the call signal with the transport's lifetime using `AbortSignal.any`. `transport.close()` still aborts all its pending fetches and permanently closes its socket.
+- `multi` uses HTTP for queries and mutations. Subscription setup, notifications and manual unsubscribe use the same WebSocket. A reconnect does not restore a lost subscription; subscribe again if needed. HTTP calls combine the call signal with the transport's lifetime using `AbortSignal.any`. `transport.close()` aborts pending fetches and permanently closes the socket.
 
 An already-aborted signal prevents dispatch. A default abort rejects with `AbortError`. Cancellation ends the client's wait; once a request has been sent, **the server may still execute it**, including mutation side effects. Cancel a subscription with its returned unsubscribe function. To shut down the whole `ws` or `multi` transport and stop retries, call `close()` on the transport you passed to `build_client`.
