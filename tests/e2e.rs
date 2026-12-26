@@ -6,6 +6,39 @@ struct Page<T> {
     item: T,
 }
 
+#[cfg(feature = "workers")]
+#[tokio::test]
+async fn unary_dispatch_excludes_both_stream_methods() {
+    use serde_json::{Value, json};
+
+    #[qubit::handler(subscription)]
+    fn updates() -> impl futures::Stream<Item = u32> {
+        futures::stream::iter([1])
+    }
+
+    let module = Router::new()
+        .handler(qubit::worker_handler!(updates))
+        .handler(qubit::worker_handler!(cool_handler))
+        .as_rpc(())
+        .into_unary();
+
+    for method in ["updates", "updates_unsub", "cool_handler"] {
+        let request = json!({"jsonrpc":"2.0", "id":"req", "method":method, "params":[]});
+        let reply: Value = serde_json::from_str(&module.call(&request.to_string()).await).unwrap();
+        assert_eq!(reply["id"], "req");
+        if method == "cool_handler" {
+            assert_eq!(reply["result"], 123);
+        } else {
+            assert_eq!(reply["error"]["code"], -32601);
+        }
+    }
+}
+
+#[qubit::handler(query)]
+fn cool_handler() -> u32 {
+    123
+}
+
 #[qubit::handler(query)]
 fn lookup(_ctx: (), page: Option<Page<String>>) -> (Option<Page<String>>, bool) {
     let found = page.is_some();

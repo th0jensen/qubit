@@ -19,31 +19,38 @@ description = "Seamless RPC for Rust & TypeScript"
 exclude = ["./client", "./example"]
 
 [dependencies]
-axum = "0.8"
 futures = "0.3.31"
 http = "1.3"
-hyper = { version = "1.6", features = ["server"] }
-jsonrpsee = { version = "0.25", features = ["server"] }
+jsonrpsee = { version = "0.25", features = ["server-core", "jsonrpsee-types"] }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.140"
-tokio = { version = "1.44", features = ["rt", "rt-multi-thread"] }
-tower = { version = "0.5", features = ["util"] }
 ts-rs = { version = "12.0.1", features = [
   "serde-compat",
 ], default-features = false }
 qubit-macros = { version = "1.0.0-beta.1", path = "./crates/qubit-macros" }
 trait-variant = "0.1.2"
-serde_qs = "0.13.0"
-urlencoding = "2.1.3"
 derive_more = { version = "2.0.1", features = ["deref"] }
-linkme = "0.3.33"
-lazy_static = "1.5.0"
 thiserror = "2.0.12"
 tracing = "0.1"
 schemars = { version = "1.2", optional = true }
 
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+axum = "0.8"
+hyper = { version = "1.6", features = ["server"] }
+jsonrpsee = { version = "0.25", features = ["server"] }
+tokio = { version = "1.44", features = ["rt", "rt-multi-thread"] }
+tower = { version = "0.5", features = ["util"] }
+serde_qs = "0.13.0"
+urlencoding = "2.1.3"
+linkme = "0.3.33"
+lazy_static = "1.5.0"
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.3", features = ["wasm_js"] }
+
 [features]
 openrpc = ["dep:schemars"]
+workers = []
 ts-format = ["ts-rs/format"]
 ts-serde-json = ["ts-rs/serde-json-impl"]
 ts-chrono = ["ts-rs/chrono-impl"]

@@ -15,7 +15,7 @@ pub(super) struct Method {
 impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
     /// Register an RPC handler and retain schema generation for its wire types.
     /// Contexts do not need to implement `JsonSchema`.
-    pub fn openrpc_handler<F, MSig, MValue, MReturn>(self, handler: F) -> Self
+    pub fn openrpc_handler<F, MSig, MValue, MReturn>(self, handler: HandlerInput<F>) -> Self
     where
         F: RegisterableHandler<Ctx, MSig, MValue, MReturn>,
         F::Ctx: FromRequestExtensions<Ctx>,

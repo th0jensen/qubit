@@ -125,6 +125,8 @@ a mutation already sent.
 
 Checkout all the examples in the [`examples`](./examples) directory.
 
+The [Workers example](./examples/workers) runs unary HTTP queries and mutations in local `workerd` and generates TypeScript bindings on the host.
+
 ### OpenRPC export (prototype)
 
 Run `cargo run --locked --features openrpc --example openrpc` to print the
@@ -140,6 +142,7 @@ and regular `.handler(...)` registration do not require schema derives.
 
 | Feature            | Description                                                                                                                               |
 |--------------------|-------------------------------------------------------------------------------------------------------------------------------------------|
+| `workers`          | Enable unary dispatch for Workers (`wasm32-unknown-unknown`). Native HTTP and WebSocket support stays enabled on native targets. |
 | `ts-format`        | Format generated TypeScript types. *Note:* This adds a lot of dependencies.                                                               |
 | `ts-serde-json`    | Add TypeScript support for `serde_json`.                                                                                                  |
 | `ts-chrono`        | Add TypeScript support for `chrono`.                                                                                                      |

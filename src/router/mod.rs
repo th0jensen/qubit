@@ -4,6 +4,7 @@
 mod codegen;
 #[cfg(feature = "openrpc")]
 mod openrpc;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod plain_http;
 mod rpc;
 
@@ -20,9 +21,15 @@ pub struct Router<Ctx> {
     handlers: Graph<String, Handler<Ctx>>,
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+type HandlerInput<F> = F;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+type HandlerInput<F> = (F, &'static HandlerMeta);
+
 /// Actual information stored for each handler added to the router. Each [`RpcModule`] will have
 /// its own handler representation, used to type-erase the actual handler.
 struct Handler<Ctx> {
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     kind: crate::reflection::handler::HandlerKind,
     rpc: <RpcModule<Ctx> as RouterModule<Ctx>>::Handler,
     codegen: <CodegenModule as RouterModule<Ctx>>::Handler,
@@ -44,7 +51,7 @@ where
     /// Register the provided handler to this router.
     pub fn handler<F, MSig, MValue: marker::ResponseMarker, MReturn: marker::HandlerReturnMarker>(
         self,
-        handler: F,
+        handler: HandlerInput<F>,
     ) -> Self
     where
         F: RegisterableHandler<Ctx, MSig, MValue, MReturn>,
@@ -55,14 +62,17 @@ where
 
     fn register<F, MSig, MValue: marker::ResponseMarker, MReturn: marker::HandlerReturnMarker>(
         mut self,
-        handler: F,
+        handler: HandlerInput<F>,
         configure: impl FnOnce(&mut Handler<Ctx>, &'static HandlerMeta),
     ) -> Self
     where
         F: RegisterableHandler<Ctx, MSig, MValue, MReturn>,
         F::Ctx: FromRequestExtensions<Ctx>,
     {
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         let handler_meta = HandlerMeta::of(&handler);
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        let (handler, handler_meta) = handler;
 
         // Insert a prefix corresponding with the handler's name.
         let prefix = self
@@ -71,6 +81,7 @@ where
 
         // Insert the handler.
         let mut entry = Handler {
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             kind: handler_meta.kind,
             codegen: <CodegenModule as RouterModule<Ctx>>::Handler::from_handler(
                 handler.clone(),

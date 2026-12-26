@@ -1,13 +1,4 @@
-use std::{collections::HashMap, convert::Infallible};
-
-use axum::response::IntoResponse;
-use futures::FutureExt;
-use http::{HeaderValue, Method, Request, header};
-use jsonrpsee::{
-    RpcModule as JsonRpseeModule,
-    server::{Server, ServerHandle, stop_channel, ws::is_upgrade_request},
-};
-use tower::{Service, ServiceBuilder, service_fn};
+use jsonrpsee::RpcModule as JsonRpseeModule;
 
 use crate::{
     FromRequestExtensions, RegisterableHandler,
@@ -31,19 +22,27 @@ impl<Ctx> RpcModule<Ctx> {
     pub fn into_module(self) -> JsonRpseeModule<Ctx> {
         self.0
     }
+}
 
-    /// Consume this module, and produce a [`Service`].
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+impl<Ctx> RpcModule<Ctx> {
+    /// Consume this module, and produce a [`tower::Service`].
     pub fn into_service(
         self,
     ) -> (
-        impl Service<
-            Request<axum::body::Body>,
-            Error = Infallible,
+        impl tower::Service<
+            http::Request<axum::body::Body>,
+            Error = std::convert::Infallible,
             Future = impl Send,
-            Response = impl IntoResponse,
+            Response = impl axum::response::IntoResponse,
         > + Clone,
-        ServerHandle,
+        jsonrpsee::server::ServerHandle,
     ) {
+        use futures::FutureExt;
+        use http::{HeaderValue, Method, Request, header};
+        use jsonrpsee::server::{Server, stop_channel, ws::is_upgrade_request};
+        use std::{collections::HashMap, convert::Infallible};
+        use tower::{Service, ServiceBuilder, service_fn};
         let module = self.into_module();
         let (stop_handle, server_handle) = stop_channel();
 
@@ -99,6 +98,29 @@ impl<Ctx> RpcModule<Ctx> {
         });
 
         (service, server_handle)
+    }
+}
+
+#[cfg(feature = "workers")]
+impl<Ctx: Send + Sync + 'static> RpcModule<Ctx> {
+    /// Keep only actual unary callbacks, including when a stream was annotated as a query.
+    /// Build once per isolate, before serving fetch events.
+    pub fn into_unary(self) -> crate::UnaryRpc {
+        use jsonrpsee::MethodCallback;
+        let mut module = self.into_module();
+        let streaming: Vec<_> = module
+            .method_names()
+            .filter(|name| {
+                matches!(
+                    module.method(name),
+                    Some(MethodCallback::Subscription(_) | MethodCallback::Unsubscription(_))
+                )
+            })
+            .collect();
+        for name in streaming {
+            module.remove_method(name);
+        }
+        crate::UnaryRpc(module.into())
     }
 }
 
