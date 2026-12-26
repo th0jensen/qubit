@@ -37,7 +37,7 @@ impl<Ctx> RpcModule<Ctx> {
             Future = impl Send,
             Response = impl axum::response::IntoResponse,
         > + Clone,
-        jsonrpsee::server::ServerHandle,
+        crate::ServerHandle,
     ) {
         use std::sync::{
             Arc,

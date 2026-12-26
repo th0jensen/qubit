@@ -46,6 +46,8 @@ pub use self::{
 };
 
 pub use jsonrpsee::Extensions;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub use jsonrpsee::server::ServerHandle;
 
 #[doc(hidden)]
 #[path = "./private.rs"]
