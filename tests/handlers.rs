@@ -283,6 +283,43 @@ fn extra_types_are_sorted_and_shared_with_handlers() {
 }
 
 #[test]
+fn nested_routers_carry_extra_types_into_each_export() {
+    #[derive(ts_rs::TS)]
+    struct Parent;
+    #[derive(ts_rs::TS, serde::Serialize)]
+    struct Child;
+    #[derive(ts_rs::TS, serde::Serialize)]
+    struct Library(Vec<Child>);
+    #[derive(ts_rs::TS)]
+    struct Local;
+
+    let library = Router::new().with_type::<Library>();
+    let router = Router::<()>::new()
+        .with_type::<Parent>()
+        .nest("api", Router::new().nest("library", library))
+        .nest("other", Router::new().with_type::<Child>());
+    let output = router
+        .as_codegen()
+        .with_type::<Local>()
+        .with_type::<Child>()
+        .generate_type(TypeScript::new())
+        .unwrap();
+    for name in ["Parent", "Library", "Child", "Local"] {
+        assert_eq!(
+            output.matches(&format!("export type {name} =")).count(),
+            1,
+            "{output}"
+        );
+    }
+    let next = router
+        .as_codegen()
+        .generate_type(TypeScript::new())
+        .unwrap();
+    assert!(next.contains("export type Library =") && !next.contains("Local"));
+    assert_eq!(router.as_rpc(()).into_module().method_names().count(), 0);
+}
+
+#[test]
 fn conflicting_types_leave_existing_bindings_intact() {
     mod actual {
         #[derive(Clone, ts_rs::TS, serde::Serialize)]
@@ -319,6 +356,12 @@ fn conflicting_types_leave_existing_bindings_intact() {
         .generate_type(TypeScript::new().with_router_name("User"))
         .unwrap_err();
     assert!(error.to_string().contains("User") && error.to_string().contains("router"));
+    let nested = router.nest("library", Router::new().with_type::<other::User>());
+    let error = nested
+        .as_codegen()
+        .generate_type(TypeScript::new())
+        .unwrap_err();
+    assert_eq!(error.to_string(), message);
 }
 
 #[test]

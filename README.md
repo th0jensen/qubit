@@ -132,6 +132,14 @@ compatible `ts-rs`, `#[derive(ts_rs::TS)]` still works.
 
 ## TypeScript bindings (checkout)
 
+Use `Router::new().with_type::<MyType>()` in a library to include a `ts_rs::TS` type and
+its dependencies without adding an RPC method. Nested routers carry these exports into the
+parent, including when a separate binary or Worker generates the bindings. For a single
+export, use `router.as_codegen().with_type::<MyType>()` instead. Repeated registrations
+emit one declaration. If distinct types share a TypeScript name, rename one with
+`#[ts(rename = "OtherName")]`. Use `TypeScript::new().with_router_name("Api")` to
+avoid a conflict with the default `QubitServer` name.
+
 `router.as_codegen().write_type("generated/api/bindings.ts", qubit::TypeScript::new())`
 creates missing directories. It compares the final bytes after formatting and leaves the file
 and its modification time unchanged when the output matches.

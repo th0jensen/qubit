@@ -19,6 +19,7 @@ use crate::{
 /// Qubit router, which will contain all handlers.
 pub struct Router<Ctx> {
     handlers: Graph<String, Handler<Ctx>>,
+    extra_types: Vec<fn(CodegenModule) -> CodegenModule>,
 }
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -49,7 +50,15 @@ where
     pub fn new() -> Self {
         Self {
             handlers: Graph::new(),
+            extra_types: Vec::new(),
         }
+    }
+
+    /// Include `T` and its dependencies whenever this router generates bindings, even
+    /// when nested in another router. This does not register an RPC method.
+    pub fn with_type<T: ts_rs::TS + 'static + ?Sized>(mut self) -> Self {
+        self.extra_types.push(CodegenModule::with_type::<T>);
+        self
     }
 
     /// Register the provided handler to this router.
@@ -116,6 +125,7 @@ where
     pub fn nest(mut self, prefix: impl ToString, other: Self) -> Self {
         let prefix = self.handlers.insert_prefix(None, prefix.to_string());
         self.handlers.nest(prefix, other.handlers);
+        self.extra_types.extend(other.extra_types);
 
         self
     }
@@ -128,7 +138,11 @@ where
     /// Build a [`CodegenModule`] From this router. This is required to generate types for the
     /// server.
     pub fn as_codegen(&self) -> CodegenModule {
-        self.as_module(CodegenModule::new(), |handler| &handler.codegen)
+        let mut module = self.as_module(CodegenModule::new(), |handler| &handler.codegen);
+        for register in &self.extra_types {
+            module = register(module);
+        }
+        module
     }
 
     /// Helper to convert this router into the provided [`RouterModule`].
