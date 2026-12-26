@@ -215,6 +215,85 @@ async fn typed_mutations_validate_integers_before_writing() {
 }
 
 #[tokio::test]
+#[cfg(target_pointer_width = "64")]
+async fn normalized_numbers_use_the_rust_destination_type() {
+    use std::{
+        collections::BTreeMap,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+    static WRITES: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    struct Small {
+        size: usize,
+    }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    struct Big {
+        size: u64,
+    }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    #[serde(tag = "kind")]
+    enum Selection {
+        Local(Small),
+        Global(Big),
+    }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    struct Bucket {
+        sizes: BTreeMap<String, usize>,
+        size: f64,
+        ids: BTreeMap<String, u128>,
+    }
+    #[qubit::handler(mutation)]
+    fn store(
+        _ctx: (),
+        map: BTreeMap<String, usize>,
+        bucket: Bucket,
+        selection: Selection,
+    ) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        let selected = match selection {
+            Selection::Local(v) => v.size as u64,
+            Selection::Global(v) => v.size,
+        };
+        format!(
+            "{}:{}:{}:{}:{selected}",
+            map["a"], bucket.sizes["b"], bucket.size, bucket.ids["c"]
+        )
+    }
+    let app = Router::new().handler(store).as_plain_http(());
+    for (a, b, kind, size, valid) in [
+        (1u64 << 53, 7, "Local", 8, false),
+        (7, 1u64 << 53, "Local", 8, false),
+        (7, 8, "Local", 1 << 53, false),
+        (7, 8, "Local", (1 << 53) - 1, true),
+        (7, 8, "Global", u64::MAX, true),
+    ] {
+        let before = WRITES.load(Ordering::SeqCst);
+        let body = format!(
+            r#"[{{"a":{a}}},{{"sizes":{{"b":{b}}},"size":9007199254740992,"ids":{{"c":{}}}}},{{"size":{size},"kind":"{kind}"}}]"#,
+            u128::MAX
+        );
+        let req = Request::post("/store")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/vnd.qubit.tagged+json")
+            .body(Body::from(body))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let body: Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 1024).await.unwrap()).unwrap();
+        assert_eq!(WRITES.load(Ordering::SeqCst) - before, usize::from(valid));
+        if valid {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, format!("s7:8:9007199254740992:{}:{size}", u128::MAX));
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(body["code"], -32602);
+        }
+    }
+}
+
+#[tokio::test]
 async fn typed_record_checks_follow_wrappers_and_ignore_nested_keys() {
     #[derive(Clone, serde::Serialize, ts_rs::TS)]
     struct Conflict {
@@ -235,6 +314,22 @@ async fn typed_record_checks_follow_wrappers_and_ignore_nested_keys() {
         id: u64,
         #[ts(inline)]
         child: Inner,
+    }
+    #[derive(Clone, serde::Serialize, ts_rs::TS)]
+    struct Flat {
+        #[ts(type = "number")]
+        bad: u64,
+        other: u64,
+        #[serde(flatten)]
+        child: Inner,
+    }
+    #[qubit::handler(query)]
+    fn flat() -> Flat {
+        Flat {
+            bad: 7,
+            other: 11,
+            child: outer().child,
+        }
     }
     #[qubit::handler(query)]
     fn boxed() -> Box<Conflict> {
@@ -257,9 +352,10 @@ async fn typed_record_checks_follow_wrappers_and_ignore_nested_keys() {
     let app = Router::new()
         .handler(boxed)
         .handler(wrapped)
+        .handler(flat)
         .handler(outer)
         .as_plain_http(());
-    for path in ["/boxed", "/wrapped", "/outer"] {
+    for path in ["/boxed", "/wrapped", "/flat", "/outer"] {
         let req = Request::get(path)
             .header(header::ACCEPT, "application/vnd.qubit.tagged+json")
             .body(Body::empty())

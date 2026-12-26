@@ -37,13 +37,13 @@ impl Arguments {
         args
     }
 
-    fn accepts(&self, args: &[Box<RawValue>]) -> bool {
+    fn prepare(&self, args: &mut [Box<RawValue>]) -> bool {
         self.params.len() == args.len()
             && self
                 .params
                 .iter()
                 .zip(args)
-                .all(|(&id, value)| self.bindings.accepts(id, value))
+                .all(|(&id, value)| self.bindings.prepare(id, value).is_some())
     }
 }
 
@@ -122,7 +122,7 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                     if wide {
                         methods.extensions_mut().insert(WideIntegers);
                     }
-                    let args: Vec<Box<RawValue>> = if verb == Method::GET {
+                    let mut args: Vec<Box<RawValue>> = if verb == Method::GET {
                         match Query::<QueryArgs>::try_from_uri(req.uri())
                             .ok()
                             .and_then(|query| {
@@ -145,7 +145,7 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                             }
                         }
                     };
-                    if wide && !arguments.accepts(&args) {
+                    if wide && !arguments.prepare(&mut args) {
                         return error(StatusCode::BAD_REQUEST, ErrorCode::InvalidParams);
                     }
                     match methods.call::<_, Box<RawValue>>(name, args).await {

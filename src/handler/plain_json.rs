@@ -169,7 +169,7 @@ fn record_fields(body: &str) -> impl Iterator<Item = (&str, &str)> {
         };
         let name = members(field, ':').next()?;
         let ty = field[name.len()..].trim_start().strip_prefix(':')?.trim();
-        Some((name.trim_end_matches('?').trim_matches('"'), ty))
+        Some((name.trim_end_matches('?'), ty))
     })
 }
 
@@ -214,82 +214,126 @@ impl TypeVisitor for Bindings {
 }
 
 impl Bindings {
-    pub(crate) fn accepts(&self, id: TypeId, raw: &RawValue) -> bool {
-        if id == TypeId::of::<f64>() || id == TypeId::of::<f32>() {
-            return true;
+    pub(crate) fn prepare(&self, id: TypeId, raw: &mut Box<RawValue>) -> Option<()> {
+        // The binding `number` loses the distinction between usize and f64.
+        // Restore the client's float token after JSON normalization and let
+        // the real Rust Deserialize impl decide. Never round-trip through Value:
+        // even an unrelated u128 in this argument must keep its original digits.
+        let text = raw.get();
+        let mut floats = Vec::new();
+        self.numeric_tokens(vec![&self.types[&id]], text, &mut floats, 0)?;
+        if !floats.is_empty() {
+            // Each borrowed RawValue is a disjoint slice of this argument.
+            // Map iteration need not follow source order.
+            floats.sort_unstable_by_key(|s| s.as_ptr());
+            let mut out = String::with_capacity(text.len() + 2 * floats.len());
+            let mut start = 0;
+            for token in floats {
+                let end = token.as_ptr() as usize - text.as_ptr() as usize + token.len();
+                out.push_str(&text[start..end]);
+                out.push_str("e0");
+                start = end;
+            }
+            out.push_str(&text[start..]);
+            *raw = RawValue::from_string(out).ok()?;
         }
-        // Inspect a copy only. The RPC decoder still receives the exact token,
-        // including u128 digits which Value may otherwise round.
-        serde_json::from_str(raw.get()).is_ok_and(|value| self.check(&self.types[&id], &value, 0))
+        Some(())
     }
 
-    fn check(&self, binding: &str, value: &serde_json::Value, depth: usize) -> bool {
-        use serde_json::Value;
+    // Walk the JSON, not the declaration. An unknown container must not let
+    // unsafe digits through just because its spelling wasn't recognized.
+    fn numeric_tokens<'a, 'v>(
+        &'a self,
+        mut types: Vec<&'a str>,
+        text: &'v str,
+        floats: &mut Vec<&'v str>,
+        depth: usize,
+    ) -> Option<()> {
         if depth > 128 {
-            return false;
+            return None;
         }
-        let mut number = false;
-        let mut wide = false;
-        let mut variants = members(binding, '|').peekable();
-        let mut union = false;
-        while let Some(member) = variants.next() {
-            union |= variants.peek().is_some();
-            if let Some(body) = self.aliases.get(member) {
-                if !self.check(body, value, depth + 1) {
-                    return false;
-                }
+        let mut seen = HashSet::new();
+        let mut variants = Vec::new();
+        while let Some(ty) = types.pop() {
+            if !seen.insert(ty) {
                 continue;
             }
-            match value {
-                Value::Number(_) => {
-                    number |= member == "number";
-                    wide |= matches!(member, WIDE | "bigint");
+            for member in members(ty, '|') {
+                if let Some(body) = self.aliases.get(member) {
+                    types.push(body);
+                } else {
+                    variants.push(member);
                 }
-                Value::Object(obj) if member.starts_with('{') => {
-                    // Ignore variants ruled out by their literal discriminant.
-                    if union
-                        && record_fields(member).any(|(key, ty)| {
-                            ty.starts_with('"')
-                                && serde_json::from_str::<String>(ty).is_ok_and(|tag| {
-                                    obj.get(key).and_then(Value::as_str) != Some(&tag)
-                                })
-                        })
-                    {
-                        continue;
-                    }
-                    if !record_fields(member)
-                        .all(|(key, ty)| obj.get(key).is_none_or(|v| self.check(ty, v, depth + 1)))
-                    {
-                        return false;
-                    }
-                }
-                Value::Array(items) => {
-                    if let Some(ty) = member
-                        .strip_prefix("Array<")
-                        .and_then(|s| s.strip_suffix('>'))
-                    {
-                        if !items.iter().all(|v| self.check(ty, v, depth + 1)) {
-                            return false;
-                        }
-                    } else if let Some(tuple) =
-                        member.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
-                        && !members(tuple, ',')
-                            .zip(items)
-                            .all(|(ty, v)| self.check(ty, v, depth + 1))
-                    {
-                        return false;
-                    }
-                }
-                _ => {}
             }
         }
-        // Both 7 and 7n arrive as 7. Never let Serde select a numeric
-        // variant by order. Explicit floating-point tokens remain floats.
-        !number
-            || (!wide
-                && value.as_number().is_some_and(|n| {
-                    n.is_f64() || n.as_i64().is_some_and(|i| i.unsigned_abs() < 1 << 53)
-                }))
+        match text.as_bytes()[0] {
+            b'{' => {
+                let obj: HashMap<String, &RawValue> = serde_json::from_str(text).ok()?;
+                let mut fields = Vec::new();
+                for variant in variants {
+                    // Internally tagged newtypes intersect a tag with the
+                    // named payload. Select the entire row before its fields.
+                    let mut row = Vec::new();
+                    for part in members(variant, '&') {
+                        let body = self.aliases.get(part).map_or(part, String::as_str);
+                        row.extend(record_fields(body));
+                    }
+                    if row.iter().any(|(key, ty)| {
+                        ty.starts_with('"')
+                            && serde_json::from_str::<String>(ty).is_ok_and(|tag| {
+                                obj.get(key.trim_matches('"'))
+                                    .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
+                                    != Some(tag)
+                            })
+                    }) {
+                        continue;
+                    }
+                    fields.extend(row);
+                }
+                for (key, value) in obj {
+                    let child = fields
+                        .iter()
+                        .filter_map(|&(name, ty)| {
+                            (name.trim_matches('"') == key || name.starts_with('[')).then_some(ty)
+                        })
+                        .collect();
+                    self.numeric_tokens(child, value.get(), floats, depth + 1)?;
+                }
+            }
+            b'[' => {
+                let items: Vec<&RawValue> = serde_json::from_str(text).ok()?;
+                for (index, item) in items.into_iter().enumerate() {
+                    let child = variants
+                        .iter()
+                        .filter_map(|ty| {
+                            if let Some(inner) =
+                                ty.strip_prefix("Array<").and_then(|s| s.strip_suffix('>'))
+                            {
+                                return Some(inner);
+                            }
+                            members(ty.strip_prefix('[')?.strip_suffix(']')?, ',').nth(index)
+                        })
+                        .collect();
+                    self.numeric_tokens(child, item.get(), floats, depth + 1)?;
+                }
+            }
+            b'-' | b'0'..=b'9' => {
+                let wide = variants.contains(&WIDE);
+                if (wide || variants.contains(&"bigint")) && variants.contains(&"number") {
+                    return None;
+                }
+                if !wide
+                    && !text.contains(['.', 'e', 'E'])
+                    && !text
+                        .parse::<i64>()
+                        .is_ok_and(|i| i.unsigned_abs() < 1 << 53)
+                {
+                    floats.push(text);
+                }
+            }
+            _ => {}
+        }
+        Some(())
     }
 
     fn record(&self, id: TypeId) -> Option<&str> {
@@ -436,11 +480,15 @@ impl<'a, S: Serializer> Serializer for FieldSerializer<'a, S> {
     );
     compound!(
         SerializeSeq: serialize_seq(len: Option<usize>), SerializeTuple: serialize_tuple(len: usize),
-        SerializeMap: serialize_map(len: Option<usize>),
         SerializeTupleStruct: serialize_tuple_struct(name: &'static str, len: usize),
         SerializeTupleVariant: serialize_tuple_variant(name: &'static str, index: u32, variant: &'static str, len: usize),
         SerializeStructVariant: serialize_struct_variant(name: &'static str, index: u32, variant: &'static str, len: usize),
     );
+
+    type SerializeMap = FieldSerializer<'a, S::SerializeMap>;
+    fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+        Ok(FieldSerializer(self.0.serialize_map(len)?, self.1, self.2))
+    }
 
     type SerializeStruct = FieldSerializer<'a, S::SerializeStruct>;
     fn serialize_struct(
@@ -496,15 +544,8 @@ fields!(SerializeTupleStruct, serialize_field);
 fields!(SerializeTupleVariant, serialize_field);
 fields!(SerializeStructVariant, serialize_field, key);
 
-impl<S: SerializeStruct> SerializeStruct for FieldSerializer<'_, S> {
-    type Ok = S::Ok;
-    type Error = S::Error;
-
-    fn serialize_field<T: ?Sized + Serialize>(
-        &mut self,
-        key: &'static str,
-        value: &T,
-    ) -> Result<(), Self::Error> {
+impl<S> FieldSerializer<'_, S> {
+    fn check_field<T: ?Sized, E: Error>(&self, key: &str) -> Result<(), E> {
         let id = typeid::of::<T>();
         if [
             TypeId::of::<u64>(),
@@ -514,10 +555,24 @@ impl<S: SerializeStruct> SerializeStruct for FieldSerializer<'_, S> {
         ]
         .contains(&id)
             && let Some(body) = self.1.record(self.2)
-            && record_fields(body).any(|(name, ty)| name == key && ty == "number")
+            && record_fields(body).any(|(name, ty)| name.trim_matches('"') == key && ty == "number")
         {
-            return Err(S::Error::custom("wide integer declared as number"));
+            return Err(E::custom("wide integer declared as number"));
         }
+        Ok(())
+    }
+}
+
+impl<S: SerializeStruct> SerializeStruct for FieldSerializer<'_, S> {
+    type Ok = S::Ok;
+    type Error = S::Error;
+
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        self.check_field::<T, S::Error>(key)?;
         self.0.serialize_field(key, &Typed(value, self.1))
     }
 
@@ -526,9 +581,25 @@ impl<S: SerializeStruct> SerializeStruct for FieldSerializer<'_, S> {
     }
 }
 
-impl<S: SerializeMap> SerializeMap for Typed<'_, S> {
+impl<S: SerializeMap> SerializeMap for FieldSerializer<'_, S> {
     type Ok = S::Ok;
     type Error = S::Error;
+    // Serde derives serialize even the non-flattened fields via serialize_entry
+    // when a sibling is flattened. Ordinary maps have no record declaration.
+    fn serialize_entry<K: ?Sized + Serialize, V: ?Sized + Serialize>(
+        &mut self,
+        key: &K,
+        value: &V,
+    ) -> Result<(), Self::Error> {
+        if self.1.record(self.2).is_some()
+            && let serde_json::Value::String(name) =
+                serde_json::to_value(key).map_err(S::Error::custom)?
+        {
+            self.check_field::<V, S::Error>(&name)?;
+            return self.0.serialize_entry(&name, &Typed(value, self.1));
+        }
+        self.0.serialize_entry(key, &Typed(value, self.1))
+    }
     fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), Self::Error> {
         self.0.serialize_key(key)
     }
