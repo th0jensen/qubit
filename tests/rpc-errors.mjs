@@ -64,6 +64,21 @@ test("plain HTTP round-trips wide integer arguments and results through the buil
   assert.equal(await raw.text(), '{"item":[[7,7,7],[0,18446744073709551615,18446744073709551617]]}');
 });
 
+test("a sibling cannot turn a number override into a bigint", async () => {
+  const base = `${process.env.QUBIT_TEST_ORIGIN}/plain`;
+  const api = build_client(plain_http(base));
+  await assert.rejects(api.override_row.query(), { code: -32603 });
+  assert.deepEqual(await (await fetch(`${base}/override_row`)).json(), { ordinary: 8, id: 7 });
+});
+
+test("named rows keep their widths in tagged and untagged unions", async () => {
+  const api = build_client(plain_http(`${process.env.QUBIT_TEST_ORIGIN}/plain`));
+  for (const id of [7n, 9007199254740993n, 18446744073709551615n]) {
+    const row = { id, size: 7 };
+    assert.deepEqual(await api.named_rows.query(id), [row, ["a", row], [{ kind: "Local", id: 7 }, { kind: "Row", ...row }]]);
+  }
+});
+
 test("boxed and transparent wide integers follow their bindings", async () => {
   const api = build_client(plain_http(`${process.env.QUBIT_TEST_ORIGIN}/plain`));
   const n = 9007199254740993n;

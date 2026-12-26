@@ -280,6 +280,46 @@ async fn typescript_client_errors() {
     }
     #[qubit::ts]
     #[derive(Clone, serde::Serialize)]
+    struct Override {
+        ordinary: u64,
+        #[ts(type = "number")]
+        id: u64,
+    }
+    #[qubit::handler(query)]
+    fn override_row() -> Override {
+        Override { ordinary: 8, id: 7 }
+    }
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    struct Payload {
+        id: u64,
+        size: usize,
+    }
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    #[serde(untagged)]
+    enum Named {
+        Label(String),
+        Row(Payload),
+    }
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    #[serde(tag = "kind")]
+    enum Tagged {
+        Row(Payload),
+        Local { id: usize },
+    }
+    #[qubit::handler(query)]
+    fn named_rows(_ctx: (), id: u64) -> (Payload, Vec<Named>, Vec<Tagged>) {
+        let row = Payload { id, size: 7 };
+        (
+            row.clone(),
+            vec![Named::Label("a".into()), Named::Row(row.clone())],
+            vec![Tagged::Local { id: 7 }, Tagged::Row(row)],
+        )
+    }
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
     #[serde(transparent)]
     struct Id(u64);
     #[qubit::ts]
@@ -460,6 +500,8 @@ async fn typescript_client_errors() {
         .handler(widths)
         .handler(sizes)
         .handler(store_sizes)
+        .handler(override_row)
+        .handler(named_rows)
         .handler(echo_u64)
         .handler(echo_mixed);
     let bindings = router

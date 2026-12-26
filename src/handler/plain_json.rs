@@ -1,7 +1,7 @@
 //! Tag string values, never keys, so JSON normalization preserves wide integers.
 use std::{
     any::TypeId,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{self, Write},
 };
 
@@ -117,6 +117,7 @@ const WIDE: &str = "\0wide";
 struct Bindings {
     types: HashMap<TypeId, String>,
     aliases: HashMap<String, String>,
+    records: HashSet<TypeId>,
 }
 
 impl TypeVisitor for Bindings {
@@ -131,6 +132,12 @@ impl TypeVisitor for Bindings {
         self.types.insert(TypeId::of::<&T>(), name.clone());
         if T::output_path().is_some() {
             let body = T::inline(&cfg);
+            // Serde can erase an enum's active payload type. Its declaration
+            // cannot be used as the field list of any one variant.
+            if !T::IS_ENUM && body.starts_with("{ ") {
+                self.records.insert(id);
+                self.records.insert(TypeId::of::<&T>());
+            }
             self.aliases
                 .entry(name)
                 .and_modify(|previous| {
@@ -265,10 +272,22 @@ impl<'a, S: Serializer> Serializer for FieldSerializer<'a, S> {
         SerializeSeq: serialize_seq(len: Option<usize>), SerializeTuple: serialize_tuple(len: usize),
         SerializeMap: serialize_map(len: Option<usize>),
         SerializeTupleStruct: serialize_tuple_struct(name: &'static str, len: usize),
-        SerializeStruct: serialize_struct(name: &'static str, len: usize),
         SerializeTupleVariant: serialize_tuple_variant(name: &'static str, index: u32, variant: &'static str, len: usize),
         SerializeStructVariant: serialize_struct_variant(name: &'static str, index: u32, variant: &'static str, len: usize),
     );
+
+    type SerializeStruct = FieldSerializer<'a, S::SerializeStruct>;
+    fn serialize_struct(
+        self,
+        name: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeStruct, Self::Error> {
+        Ok(FieldSerializer(
+            self.0.serialize_struct(name, len)?,
+            self.1,
+            self.2,
+        ))
+    }
 
     fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<Self::Ok, Self::Error> {
         self.0.serialize_some(&Typed(value, self.1))
@@ -309,8 +328,53 @@ fields!(SerializeSeq, serialize_element);
 fields!(SerializeTuple, serialize_element);
 fields!(SerializeTupleStruct, serialize_field);
 fields!(SerializeTupleVariant, serialize_field);
-fields!(SerializeStruct, serialize_field, key);
 fields!(SerializeStructVariant, serialize_field, key);
+
+impl<S: SerializeStruct> SerializeStruct for FieldSerializer<'_, S> {
+    type Ok = S::Ok;
+    type Error = S::Error;
+
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        let id = typeid::of::<T>();
+        if [
+            TypeId::of::<u64>(),
+            TypeId::of::<i64>(),
+            TypeId::of::<u128>(),
+            TypeId::of::<i128>(),
+        ]
+        .contains(&id)
+            && self.1.records.contains(&self.2)
+        {
+            // Check only this key's ts-rs declaration. The private marker
+            // cannot occur in a TypeScript string literal or documentation.
+            let body = &self.1.aliases[&self.1.types[&self.2]];
+            let declared = |ty: &str| {
+                [format!("{key}: {ty},"), format!("\"{key}\": {ty},")]
+                    .iter()
+                    .any(|field| {
+                        body.match_indices(field).any(|(i, _)| {
+                            let prefix = &body[..i];
+                            prefix == "{ " || prefix.ends_with(", ") || prefix.ends_with("*/\n")
+                        })
+                    })
+            };
+            // A nested inline record may contain the same key. Its marker
+            // cannot disprove an explicit conflict on the outer record.
+            if declared("number") && (body[1..].contains('{') || !declared(WIDE)) {
+                return Err(S::Error::custom("wide integer declared as number"));
+            }
+        }
+        self.0.serialize_field(key, &Typed(value, self.1))
+    }
+
+    fn end(self) -> Result<Self::Ok, Self::Error> {
+        self.0.end()
+    }
+}
 
 impl<S: SerializeMap> SerializeMap for Typed<'_, S> {
     type Ok = S::Ok;

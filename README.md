@@ -174,8 +174,10 @@ Typed plain HTTP excludes untagged unions of `number` and `bigint` arguments. Bo
 unsafe integral JavaScript numbers as floats so nested integer fields reject them too.
 Do not rely on the router to detect ambiguous signatures hidden inside custom types.
 
-If Serde erases the distinction between `number` and `bigint`, the tagged response fails
-instead of guessing. For example, an untagged enum with `u64` and `usize` variants serializes
+Use the default `bigint` binding for wide integer fields. Tagged replies reject a direct
+record field declared as `number` when Rust serializes a wide integer. Custom overrides
+inside enum payloads are unsupported: Serde may erase the active payload type. For
+example, an untagged enum with `u64` and `usize` variants serializes
 both through the same integer callback. Inline or overridden TypeScript fields can also hide
 the source of the integer. Only direct numeric fields can emit bare 64-bit numbers; wrappers
 around `usize` or `isize` may therefore fail too. The server rejects `usize` and `isize` values
