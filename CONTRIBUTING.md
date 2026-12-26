@@ -26,12 +26,12 @@ From the repository root, with stable Rust, Node.js 24 or newer, and pnpm instal
 ```sh
 pnpm install --frozen-lockfile
 pnpm --filter @qubit-rs/client test
-cargo test --locked --test websocket -- --include-ignored
+cargo test --locked --test e2e --test websocket -- --include-ignored
 ```
 
 The first test command builds the client and runs its transport tests. The second starts a Rust
-server on a free loopback port and checks that a rejected subscription delivers the RPC error,
-then a valid subscription and query succeed on the same socket. No separate server is needed.
+server on a free loopback port and checks unary errors over JSON-RPC and plain HTTP, then
+subscription rejection and recovery on one WebSocket. No separate server is needed.
 
 ## I have a question
 

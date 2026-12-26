@@ -158,17 +158,21 @@ async fn only_opted_in_errors_leave_the_result_envelope() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires Bun: cargo test --test e2e typescript_client_errors -- --ignored"]
+#[ignore = "requires Node.js 24+ and a built workspace client"]
 async fn typescript_client_errors() {
-    let (rpc, _handle) = page_router().as_rpc(()).into_service();
-    let app = axum::Router::new().nest_service("/rpc", rpc);
+    let router = page_router();
+    let (rpc, _handle) = router.as_rpc(()).into_service();
+    let app = axum::Router::new()
+        .nest_service("/rpc", rpc)
+        .nest("/plain", router.as_plain_http(()));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .unwrap();
     let host = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let status = std::process::Command::new("bun")
-        .args(["tests/rpc-errors.mjs", &format!("http://{host}/rpc")])
+    let status = std::process::Command::new("node")
+        .args(["--test", "--test-timeout=15000", "tests/rpc-errors.mjs"])
+        .env("QUBIT_TEST_ORIGIN", format!("http://{host}"))
         .status()
         .unwrap();
     server.abort();

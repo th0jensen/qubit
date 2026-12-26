@@ -48,9 +48,9 @@ jobs:
         if: ${{ matrix.dir == 'packages/client' }}
         run: pnpm test
         working-directory: packages/client
-      - name: Test the built client against the Rust WebSocket server
+      - name: Test the built client against the Rust HTTP and WebSocket servers
         if: ${{ matrix.dir == 'packages/client' }}
-        run: cargo test --locked --test websocket -- --include-ignored
+        run: cargo test --locked --test e2e --test websocket -- --include-ignored
 
   clippy:
     strategy:

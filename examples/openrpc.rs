@@ -17,11 +17,11 @@ struct Item {
 }
 
 #[qubit::handler(mutation, name = "add")]
-async fn increment(_ctx: (), mut batch: Batch, delta: u32) -> Batch {
+async fn increment(_ctx: (), mut batch: Batch, delta: u32) -> qubit::QubitResult<Batch> {
     for item in &mut batch.items {
         item.count += delta;
     }
-    batch
+    Ok(batch)
 }
 
 #[qubit::handler(query)]
