@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+echo 'Preparing the stable Rust toolchain'
+export PATH="$HOME/.cargo/bin:$PATH"
+if ! command -v rustup >/dev/null; then
+  time curl --compressed -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable
+fi
+time rustup component add --toolchain stable clippy rustfmt
+path_line='export PATH="$HOME/.cargo/bin:$PATH"'
+if ! grep -Fxq "$path_line" "$HOME/.bash_profile" 2>/dev/null; then
+  printf '\n%s\n' "$path_line" >> "$HOME/.bash_profile"
+fi
+
+echo 'Fetching locked Rust dependencies for this orb'
+host=$(rustc -vV | sed -n 's/^host: //p')
+for lock in Cargo.lock examples/*/Cargo.lock examples/*/*/Cargo.lock; do
+  time cargo fetch --locked --target "$host" --manifest-path "$(dirname "$lock")/Cargo.toml"
+done
+
+echo 'Installing the locked pnpm workspace'
+time CI=true pnpm install --frozen-lockfile
