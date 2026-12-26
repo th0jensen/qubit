@@ -41,7 +41,7 @@ fn main() {
         .unwrap();
     let mut client = Inventory::new(InventoryTransport {
         http: transport.handle(&std::env::args().nth(1).unwrap()).unwrap(),
-        document: serde_json::from_str(include_str!("inventory.json")).unwrap(),
+        document: serde_json::from_str(include_str!("../inventory.json")).unwrap(),
     });
     assert!(client.Ready().call().unwrap());
     let batch = InputBatch {

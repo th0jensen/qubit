@@ -9,10 +9,6 @@ publish = false
 [lib]
 path = "generated/client/rust/src/index.rs"
 
-[[bin]]
-name = "inventory-client"
-path = "main.rs"
-
 [dependencies]
 derive_builder = "0.20"
 jsonrpc-client-core = "0.5.0"
