@@ -62,11 +62,15 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
 
         // Serde can give the same Rust type different input and output shapes.
         // Keep two namespaces, with references rooted at the OpenRPC document.
-        let mut settings = SchemaSettings::draft07();
-        settings.definitions_path = "/components/schemas/Input/definitions".into();
-        let mut input = settings.clone().into_generator();
-        settings.definitions_path = "/components/schemas/Output/definitions".into();
-        let mut output = settings.for_serialize().into_generator();
+        let settings = SchemaSettings::draft07();
+        let mut input = settings
+            .clone()
+            .with_transform(ComponentRefs("Input"))
+            .into_generator();
+        let mut output = settings
+            .for_serialize()
+            .with_transform(ComponentRefs("Output"))
+            .into_generator();
         let mut methods = Vec::new();
         for (name, method) in entries {
             let tuple = schema(&mut input, method.params);
@@ -92,13 +96,36 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                 "result": {"name": "result", "schema": schema(&mut output, method.result)}
             }));
         }
+        let mut schemas = BTreeMap::new();
+        for (prefix, mut generator) in [("Input", input), ("Output", output)] {
+            for (name, mut schema) in generator.take_definitions(true) {
+                let name = format!("{prefix}{name}");
+                // Consumers use titles to name models after dereferencing the document.
+                if let Some(obj) = schema.as_object_mut() {
+                    obj.entry("title").or_insert_with(|| json!(name));
+                }
+                schemas.insert(name, schema);
+            }
+        }
         Ok(json!({
             "openrpc": "1.3.2", "info": {"title": title, "version": version}, "methods": methods,
-            "components": {"schemas": {
-                "Input": {"definitions": input.take_definitions(true)},
-                "Output": {"definitions": output.take_definitions(true)}
-            }}
+            "components": {"schemas": schemas}
         }))
+    }
+}
+
+#[derive(Clone)]
+struct ComponentRefs(&'static str);
+
+impl schemars::transform::Transform for ComponentRefs {
+    fn transform(&mut self, schema: &mut Schema) {
+        if let Some(Value::String(reference)) =
+            schema.as_object_mut().and_then(|obj| obj.get_mut("$ref"))
+            && let Some(name) = reference.strip_prefix("#/definitions/")
+        {
+            *reference = format!("#/components/schemas/{}{name}", self.0);
+        }
+        schemars::transform::transform_subschemas(self, schema);
     }
 }
 
