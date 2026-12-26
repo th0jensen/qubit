@@ -4,6 +4,11 @@ declare const search: Query<[filter: { signal: string }], number[]>;
 declare const save: Mutation<[], boolean>;
 declare const signal: AbortSignal;
 
+const mockQuery: Query<[name: string], number> = { query: async (name) => name.length };
+const mockMutation: Mutation<[name: string], number> = { mutate: async (name) => name.length };
+mockQuery.query("Ada", with_signal(signal)) satisfies Promise<number>;
+mockMutation.mutate("Ada") satisfies Promise<number>;
+
 const payload = { jsonrpc: "2.0" as const, id: 1, method: "ping", params: [] };
 http("/rpc").query(1, payload);
 multi("/rpc").mutate(1, payload);

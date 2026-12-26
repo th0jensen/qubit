@@ -1,7 +1,10 @@
 const signal_key = Symbol.for("@qubit-rs/client/call-signal");
 
 type SignalOption = { readonly [signal_key]: AbortSignal };
-export type CallArgs<Args extends unknown[]> = Args | [...Args, SignalOption];
+export type RpcCall<Args extends unknown[], Return> = {
+  (...args: [...Args, SignalOption]): Promise<Return>;
+  (...args: Args): Promise<Return>;
+};
 
 /** Add cancellation to one query or mutation without changing its RPC arguments. */
 export function with_signal(signal: AbortSignal): SignalOption {
