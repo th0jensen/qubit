@@ -61,6 +61,65 @@ async fn plain_http_preserves_large_json_integers() {
 }
 
 #[tokio::test]
+#[cfg(target_pointer_width = "64")]
+async fn typed_mutations_validate_integers_before_writing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static WRITES: AtomicUsize = AtomicUsize::new(0);
+
+    #[qubit::handler(mutation)]
+    fn write(_ctx: (), size: usize) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        size.to_string()
+    }
+    #[qubit::ts]
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Key {
+        Local(usize),
+        Global(u64),
+    }
+    #[qubit::handler(mutation)]
+    async fn assign(_ctx: (), key: Key) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        match key {
+            Key::Local(n) => format!("local {n}"),
+            Key::Global(n) => format!("global {n}"),
+        }
+    }
+    let router = Router::new().handler(write).handler(assign);
+    let app = router.as_plain_http(());
+    let send = |path, body, accept| {
+        app.clone().oneshot(
+            Request::post(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, accept)
+                .body(Body::from(body))
+                .unwrap(),
+        )
+    };
+    let typed = "application/vnd.qubit.tagged+json";
+    for (path, body) in [("/write", "[9007199254740992]"), ("/assign", "[7]")] {
+        let response = send(path, body, typed).await.unwrap();
+        assert_eq!(WRITES.load(Ordering::SeqCst), 0, "{path}");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let error: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap()).unwrap();
+        assert_eq!(error["code"], -32602);
+    }
+    for (path, body, accept) in [
+        ("/write", "[9007199254740991]", typed),
+        ("/write", "[9007199254740992]", "application/json"),
+        ("/assign", "[7]", "application/json"),
+    ] {
+        assert_eq!(
+            send(path, body, accept).await.unwrap().status(),
+            StatusCode::OK
+        );
+    }
+    assert_eq!(WRITES.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
 async fn plain_routes_enforce_the_wire_contract() {
     #[qubit::handler(query)]
     async fn sequence() -> impl futures::Stream<Item = i32> {

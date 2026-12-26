@@ -30,6 +30,8 @@ type HandlerInput<F> = (F, &'static HandlerMeta);
 /// its own handler representation, used to type-erase the actual handler.
 struct Handler<Ctx> {
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    plain_args: fn() -> plain_http::Arguments,
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     kind: crate::reflection::handler::HandlerKind,
     rpc: <RpcModule<Ctx> as RouterModule<Ctx>>::Handler,
     codegen: <CodegenModule as RouterModule<Ctx>>::Handler,
@@ -83,6 +85,8 @@ where
 
         // Insert the handler.
         let mut entry = Handler {
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            plain_args: plain_http::Arguments::of::<F::Params>,
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             kind: if MReturn::IS_STREAM {
                 crate::reflection::handler::HandlerKind::Subscription

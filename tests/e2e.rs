@@ -234,6 +234,10 @@ async fn typescript_client_errors() {
     fn sizes(_ctx: (), size: usize, offset: isize) -> (Vec<usize>, Vec<isize>) {
         (vec![size], vec![offset])
     }
+    #[qubit::handler(mutation)]
+    fn store_sizes(_ctx: (), values: Vec<usize>) -> String {
+        values[0].to_string()
+    }
     #[qubit::ts]
     #[derive(Clone, serde::Serialize)]
     #[serde(transparent)]
@@ -415,6 +419,7 @@ async fn typescript_client_errors() {
         .handler(collision)
         .handler(widths)
         .handler(sizes)
+        .handler(store_sizes)
         .handler(echo_u64)
         .handler(echo_mixed);
     let bindings = router

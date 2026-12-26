@@ -23,7 +23,14 @@ export function plain_http(base: string, options?: HttpOptions) {
     signal?.throwIfAborted();
     const path = payload.method.split(".").map(encodeURIComponent).join("/");
     const url = `${base.replace(/\/$/, "")}/${path}`;
-    const args = stringify(payload.params);
+    // Keep unsafe JS numbers on Serde's floating-point path, even inside
+    // objects. Integer parameters reject them; bigint still uses exact digits.
+    const args = stringify(payload.params, null, undefined, [
+      {
+        test: (value) => typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value),
+        stringify: (value) => (value as number).toExponential(),
+      },
+    ]);
     if (args === undefined) throw new TypeError("Plain HTTP arguments must be JSON serializable");
     const request = options?.fetch ?? fetch;
     const response =

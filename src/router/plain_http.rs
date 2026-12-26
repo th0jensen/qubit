@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{any::TypeId, collections::HashMap, sync::Arc};
 
 use axum::{
     Json,
@@ -13,12 +13,68 @@ use http::{
 use jsonrpsee::{core::server::MethodsError, types::ErrorObjectOwned};
 use serde::Deserialize;
 use serde_json::value::RawValue;
+use ts_rs::{TS, TypeVisitor};
 
 use super::Router;
-use crate::handler::plain_json::WideIntegers;
+use crate::handler::{plain_json::WideIntegers, ts::TsTypeTuple};
 use crate::{ErrorCode, reflection::handler::HandlerKind};
 
 const MEDIA_TYPE: &str = "application/vnd.qubit.tagged+json";
+
+#[derive(Clone, Default)]
+pub(super) struct Arguments(Vec<Argument>);
+
+#[derive(Clone)]
+enum Argument {
+    PointerInteger,
+    Ambiguous,
+    Other,
+}
+
+impl Arguments {
+    pub(super) fn of<P: TsTypeTuple>() -> Self {
+        let mut args = Self::default();
+        P::visit_tys(&mut args);
+        args
+    }
+
+    fn accepts(&self, args: &[Box<RawValue>]) -> bool {
+        self.0.len() == args.len()
+            && self.0.iter().zip(args).all(|(kind, value)| match kind {
+                Argument::PointerInteger => value
+                    .get()
+                    .parse::<i64>()
+                    .is_ok_and(|n| n.unsigned_abs() < 1 << 53),
+                Argument::Ambiguous => false,
+                Argument::Other => true,
+            })
+    }
+}
+
+impl TypeVisitor for Arguments {
+    fn visit<T: TS + ?Sized + 'static>(&mut self) {
+        let id = TypeId::of::<T>();
+        if id == TypeId::of::<usize>() || id == TypeId::of::<isize>() {
+            self.0.push(Argument::PointerInteger);
+            return;
+        }
+        // Both 7 and 7n arrive as the same JSON integer. Reject flat numeric
+        // unions rather than letting Serde choose the first matching variant.
+        if T::output_path().is_none() {
+            self.0.push(Argument::Other);
+            return;
+        }
+        let binding = T::inline(&ts_rs::Config::default());
+        let mut members = binding.split('|').map(str::trim);
+        self.0.push(
+            if members.clone().any(|s| s == "number") && members.any(|s| s == "bigint") {
+                Argument::Ambiguous
+            } else {
+                Argument::Other
+            },
+        );
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,18 +104,24 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
             let path: Vec<_> = path.into_iter().map(String::as_str).collect();
             let name = path.join(".");
             let literal = path.join("/");
+            let arguments = (handler.plain_args)();
             if literal.contains('.') {
                 // Clients receive a flattened RPC name and translate every dot to a slash.
                 let alias = literal.replace('.', "/");
                 assert!(
                     routes
-                        .insert(alias.clone(), (name.clone(), verb.clone()))
+                        .insert(
+                            alias.clone(),
+                            (name.clone(), verb.clone(), arguments.clone())
+                        )
                         .is_none(),
                     "ambiguous plain HTTP path: {alias}"
                 );
             }
             assert!(
-                routes.insert(literal.clone(), (name, verb)).is_none(),
+                routes
+                    .insert(literal.clone(), (name, verb, arguments))
+                    .is_none(),
                 "ambiguous plain HTTP path: {literal}"
             );
         }
@@ -70,7 +132,7 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                 let routes = routes.clone();
                 let mut methods = methods.clone();
                 async move {
-                    let Some((name, verb)) = routes.get(&path) else {
+                    let Some((name, verb, arguments)) = routes.get(&path) else {
                         return error(StatusCode::NOT_FOUND, ErrorCode::MethodNotFound);
                     };
                     if req.method() != verb {
@@ -105,6 +167,9 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                             }
                         }
                     };
+                    if wide && !arguments.accepts(&args) {
+                        return error(StatusCode::BAD_REQUEST, ErrorCode::InvalidParams);
+                    }
                     match methods.call::<_, Box<RawValue>>(name, args).await {
                         Ok(value) => {
                             let mime = if wide { MEDIA_TYPE } else { "application/json" };

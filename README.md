@@ -139,6 +139,13 @@ client rejects successful responses without the negotiated media type, including
 from older servers. A rejected mutation may already have run. Requests without this media
 type still receive ordinary JSON. JSON-RPC and WebSocket behavior is unchanged.
 
+Typed plain HTTP excludes untagged unions of `number` and `bigint` arguments. Both `7` and
+`7n` encode as `[7]`, so use a discriminator such as `{ kind: "Local", id: number }` versus
+`{ kind: "Global", id: bigint }`. The router rejects direct flat numeric unions and unsafe
+`usize` or `isize` parameters before dispatch with HTTP 400 (`-32602`). The client sends
+unsafe integral JavaScript numbers as floats so nested integer fields reject them too.
+Do not rely on the router to detect ambiguous signatures hidden inside custom types.
+
 If Serde erases the distinction between `number` and `bigint`, the tagged response fails
 instead of guessing. For example, an untagged enum with `u64` and `usize` variants serializes
 both through the same integer callback. Inline or overridden TypeScript fields can also hide

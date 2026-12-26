@@ -107,8 +107,10 @@ test("nested inline aliases reject mixed scalar kinds but keep signed and unsign
   if (process.arch === "x64" || process.arch === "arm64") {
     const max = Number.MAX_SAFE_INTEGER;
     assert.deepEqual(await api.sizes.query(max, -max), [[max], [-max]]);
-    await assert.rejects(api.sizes.query(max + 1, 0), { code: -32603 });
-    await assert.rejects(api.sizes.query(0, -max - 1), { code: -32603 });
+    assert.equal(await api.store_sizes.mutate([max]), String(max));
+    await assert.rejects(api.store_sizes.mutate([max + 1]), { code: -32602 });
+    await assert.rejects(api.sizes.query(max + 1, 0), { code: -32602 });
+    await assert.rejects(api.sizes.query(0, -max - 1), { code: -32602 });
   }
 });
 
