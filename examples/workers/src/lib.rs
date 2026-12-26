@@ -10,10 +10,18 @@ fn greet(_ctx: (), who: String) -> String {
     format!("Hi, {who}!")
 }
 
+#[handler(mutation)]
+fn increment() -> u32 {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    COUNT.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 pub fn router() -> Router<()> {
     Router::new()
         .nest("math", Router::new().handler(worker_handler!(difference)))
         .handler(worker_handler!(greet))
+        .handler(worker_handler!(increment))
 }
 
 #[cfg(target_arch = "wasm32")]

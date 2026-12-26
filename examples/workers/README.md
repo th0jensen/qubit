@@ -13,6 +13,16 @@ Wrangler runs `sh build.sh`, which builds the Worker and writes `bindings.ts` fr
 
 Point `http()` from `@qubit-rs/client` at the local `/rpc` endpoint. `api.math.subtract.query(51, 9)` returns `42` via GET; `api.greet.mutate("Ada")` returns `"Hi, Ada!"` via POST. The fetch handler accepts the client's URL-encoded `input` and JSON request body without any client changes.
 
+To reproduce the `worker-runtime` CI job locally, run the following from this directory with the tools above and Node.js 24. The test starts and disposes its own local `workerd`; it does not need a Cloudflare account.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm --filter @qubit-rs/client build
+sh build.sh
+cargo run --locked --example bindings | diff -u - bindings.ts
+pnpm test
+```
+
 ## Limits
 
 - Notifications (no `id`) run without a response. A batch executes in order and returns an array containing only call responses and invalid-request errors. A notification or notification-only batch returns HTTP 204 with an empty body. An explicit `"id": null` is a call and receives a reply.
