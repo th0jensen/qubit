@@ -25,6 +25,19 @@ fn router() -> Router<()> {
 }
 
 #[test]
+fn typescript_follows_callback_shapes() {
+    let output = router()
+        .as_codegen()
+        .generate_type(qubit::TypeScript::new())
+        .unwrap();
+    assert!(output.contains("ready: Query<[], boolean>"), "{output}");
+    assert!(
+        output.contains("updates: Subscription<[], Event>"),
+        "{output}"
+    );
+}
+
+#[test]
 fn group_registration_preserves_rpc_names() {
     let rpc = router().as_rpc(()).into_module();
     let mut names: Vec<_> = rpc.method_names().collect();

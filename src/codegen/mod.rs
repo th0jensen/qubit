@@ -149,7 +149,14 @@ impl HandlerCodegen {
         MReturn: marker::HandlerReturnMarker,
     {
         HandlerCodegen {
-            kind: meta.kind,
+            // The callback determines whether the client subscribes or makes a unary call.
+            kind: if MReturn::IS_STREAM {
+                HandlerKind::Subscription
+            } else if meta.kind == HandlerKind::Mutation {
+                HandlerKind::Mutation
+            } else {
+                HandlerKind::Query
+            },
             params: ParamVisitor::visit::<F::Params>(meta.param_names).unwrap(),
             return_ty: CodegenType::from_type::<<F::Response as ResponseValue<MValue>>::Value>(),
         }
