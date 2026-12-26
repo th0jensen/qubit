@@ -92,15 +92,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: cargo test --workspace --locked --features 'openrpc workers ts-format'
-      - name: Check OpenRPC request and response types in generated Rust source only
-        run: |
-          cargo run --locked --features openrpc --example openrpc > "$RUNNER_TEMP/inventory.json"
-          npx --yes @open-rpc/generator@2.1.1 generate -t client -l rust -d "$RUNNER_TEMP/inventory.json" -o "$RUNNER_TEMP/generated"
-          source="$RUNNER_TEMP/generated/client/rust/src/index.rs"
-          grep -F 'batch: InputBatch' "$source"
-          grep -F 'RpcRequest<OutputBatch>' "$source"
-          grep -F '"inputCount"' "$source"
-          grep -F '"totalCount"' "$source"
+      - name: Compile the generated Rust client and call Qubit over HTTP
+        run: bash scripts/check-openrpc-client.sh
       - name: Build the Worker example for Wasm
         run: |
           rustup target add wasm32-unknown-unknown

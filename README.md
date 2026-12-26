@@ -156,11 +156,17 @@ use positional parameters. Export fails for subscriptions and for methods
 without schemas rather than producing a partial document. TypeScript generation
 and regular `.handler(...)` registration do not require schema derives.
 
-CI runs `@open-rpc/generator@2.1.1` on the inventory document and checks the
-generated Rust source for distinct request and response types and field names.
-It does not compile the generated crate or call the server. The generator
-copies the example's API version `1.0` into `Cargo.toml`, where Cargo requires
-a patch number. The generator also leaves `src/lib.rs` empty.
+Run `bash scripts/check-openrpc-client.sh` with Cargo and npm to reproduce CI.
+It generates a Rust client with `@open-rpc/generator@2.1.1`, compiles it and
+calls `ready` and `inventory.add` on a local Qubit HTTP server. The client sends
+`InputBatch` items with `inputCount` and reads `OutputBatch` items with `totalCount`.
+
+The stock crate does not work as generated. The [consumer fixture](./tests/openrpc-client)
+compiles the unchanged `src/index.rs` with its own locked manifest because the
+generated package lacks a name and `derive_builder`, uses `1.0` as a Cargo version
+and leaves `src/lib.rs` empty. Its HTTP adapter replaces the Rust method names
+`Ready` and `InventoryAdd` with the document's wire names. The generated client
+handles parameters and results without field mapping.
 
 ## Cargo Features
 
