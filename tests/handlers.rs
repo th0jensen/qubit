@@ -69,6 +69,63 @@ fn typescript_formatting_matches_for_files_and_strings() {
 }
 
 #[test]
+fn typescript_preamble_options_are_independent() {
+    #[handler(query)]
+    fn lookup() {}
+
+    let codegen = Router::<()>::new().handler(lookup).as_codegen();
+    let default = codegen.generate_type(TypeScript::new()).unwrap();
+    assert!(default.starts_with("/* eslint-disable */\n// @ts-nocheck\n"));
+    let checked = codegen
+        .generate_type(TypeScript::new().without_ts_nocheck())
+        .unwrap();
+    assert_eq!(checked, default.replace("// @ts-nocheck\n", ""));
+    let custom = codegen
+        .generate_type(TypeScript::new().with_client_import("./my\"client"))
+        .unwrap();
+    let module = if cfg!(feature = "ts-format") {
+        r#"'./my"client'"#
+    } else {
+        r#""./my\"client""#
+    };
+    assert_eq!(custom, default.replace(r#""@qubit-rs/client""#, module));
+    let bare = codegen
+        .generate_type(
+            TypeScript::new()
+                .without_preamble()
+                .with_client_import("./client")
+                .without_ts_nocheck(),
+        )
+        .unwrap();
+    assert!(bare.starts_with("export type QubitServer"));
+    assert!(!bare.contains("import"));
+}
+
+#[cfg(feature = "ts-format")]
+#[test]
+fn dprint_options_compose() {
+    #[handler(query)]
+    fn lookup() {}
+
+    let codegen = Router::<()>::new().handler(lookup).as_codegen();
+    let backend = TypeScript::new()
+        .with_client_import("./rpc")
+        .with_format_config(|config| {
+            config.quote_style(ts_format::QuoteStyle::AlwaysSingle);
+        });
+    let output = codegen
+        .generate_type(backend.with_format_config(|config| {
+            config.line_width(40);
+        }))
+        .unwrap();
+    assert!(output.contains("from './rpc';"), "{output}");
+    assert!(
+        output.contains("export type QubitServer = {\n  lookup: Query<[], null>;\n};"),
+        "{output}"
+    );
+}
+
+#[test]
 fn empty_handler() {
     #[handler(query)]
     fn handler() {}

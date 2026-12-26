@@ -213,6 +213,39 @@ and leaves `src/lib.rs` empty. Its HTTP adapter replaces the Rust method names
 `Ready` and `InventoryAdd` with the document's wire names. The generated client
 handles parameters and results without field mapping.
 
+## TypeScript output
+
+Pass the same `TypeScript` options to `write_type()` or `generate_type()`.
+By default, Qubit emits `// @ts-nocheck` and imports the handler types it uses
+from `@qubit-rs/client`. To let TypeScript check your bindings while keeping
+the header and imports, use `without_ts_nocheck()`. Change the module path
+only if your client lives elsewhere or you re-export its types.
+
+```rust
+let backend = qubit::TypeScript::new()
+    .without_ts_nocheck()
+    .with_client_import("./rpc-client");
+let bindings = router.as_codegen().generate_type(backend)?;
+```
+
+`without_preamble()` still omits all comments in the header and all imports,
+regardless of builder order. In that case, supply the handler types yourself.
+
+Enable the `ts-format` Cargo feature to format the entire module with dprint's
+Deno preset. Override individual options with `with_format_config()`.
+Qubit re-exports dprint's configuration types under `qubit::ts_format`, so
+you don't need another dependency.
+
+```rust
+let backend = qubit::TypeScript::new()
+    .without_ts_nocheck()
+    .with_format_config(|config| {
+        config.quote_style(qubit::ts_format::QuoteStyle::AlwaysSingle)
+            .line_width(100);
+    });
+router.as_codegen().write_type("./bindings.ts", backend)?;
+```
+
 ## Cargo Features
 
 | Feature            | Description                                                                                                                               |

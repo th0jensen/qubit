@@ -3,6 +3,8 @@ use std::{
     io::{self, Write},
 };
 
+#[cfg(feature = "ts-format")]
+use super::ts_format::ConfigurationBuilder;
 use crate::{
     Codegen,
     codegen::{Backend, BackendStage, HandlerBackend, HandlerCodegen, QUBIT_HEADER, TypeBackend},
@@ -20,10 +22,11 @@ fn kind_name(kind: HandlerKind) -> &'static str {
 
 /// TypeScript implementation of Qubit type generation.
 pub struct TypeScript {
-    /// Whether to include extra items at beginning of generate types (Qubit imports, header
-    /// comment).
     include_preamble: bool,
-    /// Name of the router to generate.
+    include_ts_nocheck: bool,
+    client_import: String,
+    #[cfg(feature = "ts-format")]
+    format_config: ConfigurationBuilder,
     router_name: String,
 }
 
@@ -32,6 +35,14 @@ impl TypeScript {
     pub fn new() -> Self {
         Self {
             include_preamble: true,
+            include_ts_nocheck: true,
+            client_import: "@qubit-rs/client".to_string(),
+            #[cfg(feature = "ts-format")]
+            format_config: {
+                let mut config = ConfigurationBuilder::new();
+                config.deno();
+                config
+            },
             router_name: "QubitServer".to_string(),
         }
     }
@@ -42,7 +53,26 @@ impl TypeScript {
         self
     }
 
-    /// Set the inclusion of the preamble (Qubit imports, header comment).
+    /// Omit only `// @ts-nocheck`, keeping the header and client imports.
+    pub fn without_ts_nocheck(mut self) -> Self {
+        self.include_ts_nocheck = false;
+        self
+    }
+
+    /// Import handler types from this module instead of `@qubit-rs/client`.
+    pub fn with_client_import(mut self, path: impl Into<String>) -> Self {
+        self.client_import = path.into();
+        self
+    }
+
+    /// Customize dprint's Deno preset. Repeated calls build on earlier options.
+    #[cfg(feature = "ts-format")]
+    pub fn with_format_config(mut self, configure: impl FnOnce(&mut ConfigurationBuilder)) -> Self {
+        configure(&mut self.format_config);
+        self
+    }
+
+    /// Omit all header comments and imports, regardless of other preamble options.
     pub fn without_preamble(mut self) -> Self {
         self.include_preamble = false;
         self
@@ -82,9 +112,11 @@ impl<W: Write> Backend<W> for TypeScript {
             Ok(())
         };
         register(self.router_name.split('<').next().unwrap().trim(), "router")?;
+        let import_source;
         if self.include_preamble {
+            import_source = format!("{} import", self.client_import);
             for import in imports(Some(&codegen.tree)) {
-                register(import, "@qubit-rs/client import")?;
+                register(import, import_source.as_str())?;
             }
         }
         for (name, _, source) in codegen.dependent_types.definitions.values() {
@@ -95,9 +127,7 @@ impl<W: Write> Backend<W> for TypeScript {
 
     #[cfg(feature = "ts-format")]
     fn generate(&self, codegen: &Codegen, writer: &mut W) -> std::io::Result<()> {
-        use dprint_plugin_typescript::{
-            FormatTextOptions, configuration::ConfigurationBuilder, format_text,
-        };
+        use dprint_plugin_typescript::{FormatTextOptions, format_text};
 
         // ts-rs formats its own exports, but Qubit assembles declarations and the router itself.
         let mut bytes = Vec::new();
@@ -107,7 +137,7 @@ impl<W: Write> Backend<W> for TypeScript {
             path: "bindings.ts".as_ref(),
             extension: None,
             text: source.clone(),
-            config: &ConfigurationBuilder::new().deno().build(),
+            config: &self.format_config.build(),
             external_formatter: None,
         })
         .map_err(std::io::Error::other)?;
@@ -147,7 +177,9 @@ impl TypeScript {
     ) -> std::io::Result<()> {
         if self.include_preamble {
             writeln!(writer, "/* eslint-disable */")?;
-            writeln!(writer, "// @ts-nocheck")?;
+            if self.include_ts_nocheck {
+                writeln!(writer, "// @ts-nocheck")?;
+            }
 
             writeln!(writer, "/*")?;
             writeln!(writer, "{QUBIT_HEADER}")?;
@@ -155,10 +187,9 @@ impl TypeScript {
 
             let imports = imports(tree).collect::<Vec<_>>().join(", ");
             if !imports.is_empty() {
-                writeln!(
-                    writer,
-                    r#"import type {{ {imports} }} from "@qubit-rs/client";"#
-                )?;
+                write!(writer, "import type {{ {imports} }} from ")?;
+                serde_json::to_writer(&mut *writer, &self.client_import)?;
+                writeln!(writer, ";")?;
             }
         }
 

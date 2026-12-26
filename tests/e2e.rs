@@ -107,6 +107,46 @@ fn lookup(_ctx: (), page: Option<Page<String>>) -> (Option<Page<String>>, bool) 
     (page, found)
 }
 
+#[test]
+#[ignore = "requires TypeScript and a built workspace client"]
+fn strict_typescript_bindings() {
+    let router = Router::new()
+        .nest("catalog", Router::new().handler(lookup))
+        .handler(ping);
+    let backend = TypeScript::new()
+        .without_ts_nocheck()
+        .with_client_import("../packages/client/dist/index.js");
+    #[cfg(feature = "ts-format")]
+    let backend = backend.with_format_config(|config| {
+        config
+            .quote_style(qubit::ts_format::QuoteStyle::AlwaysSingle)
+            .line_width(60);
+    });
+    let path = format!("target/strict-bindings-{}.ts", std::process::id());
+    std::fs::create_dir_all("target").unwrap();
+    router.as_codegen().write_type(&path, backend).unwrap();
+    let output = std::fs::read_to_string(&path).unwrap();
+    assert!(!output.contains("@ts-nocheck"));
+    let status = std::process::Command::new("node")
+        .args([
+            "packages/client/node_modules/typescript/bin/tsc",
+            "--strict",
+            "--noEmit",
+            "--noUnusedLocals",
+            "--module",
+            "esnext",
+            "--moduleResolution",
+            "bundler",
+            "--target",
+            "es2022",
+            &path,
+        ])
+        .status()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(status.success(), "{output}");
+}
+
 #[tokio::test]
 async fn nested_query_preserves_compound_types() {
     let router = Router::new().nest("catalog", Router::new().handler(lookup));

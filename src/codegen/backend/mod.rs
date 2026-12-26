@@ -5,6 +5,9 @@ use std::io::Write;
 use crate::{Codegen, HandlerCodegen, reflection::ty::CodegenType};
 
 pub use self::typescript::TypeScript;
+/// dprint options for [`TypeScript::with_format_config`].
+#[cfg(feature = "ts-format")]
+pub use dprint_plugin_typescript::configuration as ts_format;
 
 /// Code generation backend implementation.
 pub trait Backend<W: Write> {
