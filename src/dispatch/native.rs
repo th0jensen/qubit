@@ -32,7 +32,7 @@ impl Dispatch {
             } else if let Ok(call) = serde_json::from_slice(data) {
                 self.call(call).await
             } else if serde_json::from_slice::<Notification<Option<&RawValue>>>(data).is_ok() {
-                MethodResponse::notification()
+                MethodResponse::notification().with_extensions(self.extensions.clone())
             } else {
                 let (id, code) = jsonrpsee::prepare_error(data);
                 MethodResponse::error(
@@ -182,7 +182,9 @@ pub(crate) async fn serve(
                     }
                 };
                 tokio::pin!(write);
-                let stopped = tokio::select! { _ = read => false, _ = &mut write => false, _ = stop.shutdown() => true };
+                // Keep the original receiver through socket close: ServerHandle::stopped()
+                // resolves when the last receiver drops, not when shutdown is requested.
+                let stopped = tokio::select! { _ = read => false, _ = &mut write => false, _ = stop.clone().shutdown() => true };
                 if stopped {
                     let disconnected = async { while let Some(Ok(_)) = messages.next().await {} };
                     tokio::select! { _ = disconnected => (), _ = write => () }

@@ -1,6 +1,68 @@
 use qubit::Router;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+#[tokio::test]
+async fn stopped_waits_for_the_final_websocket_to_drain() {
+    use std::{sync::Arc, time::Duration};
+    use tokio::{sync::Notify, time::timeout};
+    use tokio_util::compat::TokioAsyncReadCompatExt;
+
+    #[qubit::handler(query)]
+    async fn held(gate: Arc<(Notify, Notify)>) -> u32 {
+        gate.0.notify_one();
+        gate.1.notified().await;
+        31
+    }
+
+    timeout(Duration::from_secs(5), async {
+        let gate = Arc::new((Notify::new(), Notify::new()));
+        let (service, handle) = Router::new()
+            .handler(held)
+            .as_rpc(gate.clone())
+            .into_service();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(
+            axum::serve(listener, axum::Router::new().fallback_service(service)).into_future(),
+        );
+        let socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let host = addr.to_string();
+        let mut client = soketto::handshake::Client::new(socket.compat(), &host, "/");
+        assert!(matches!(
+            client.handshake().await.unwrap(),
+            soketto::handshake::ServerResponse::Accepted { .. }
+        ));
+        let (mut tx, mut rx) = client.into_builder().finish();
+        tx.send_text(r#"{"jsonrpc":"2.0","id":1,"method":"held"}"#)
+            .await
+            .unwrap();
+        tx.flush().await.unwrap();
+        gate.0.notified().await;
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+        handle.stop().unwrap();
+        assert!(
+            timeout(Duration::from_millis(100), handle.clone().stopped())
+                .await
+                .is_err()
+        );
+        gate.1.notify_one();
+        let mut reply = Vec::new();
+        rx.receive_data(&mut reply).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&reply).unwrap()["result"],
+            31
+        );
+        assert!(matches!(
+            rx.receive(&mut Vec::new()).await.unwrap(),
+            soketto::Incoming::Closed(_)
+        ));
+        handle.stopped().await;
+    })
+    .await
+    .unwrap();
+}
+
 #[qubit::handler(mutation)]
 fn increment() -> u32 {
     static CALLS: AtomicU32 = AtomicU32::new(0);

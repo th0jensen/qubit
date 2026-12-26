@@ -45,6 +45,34 @@ fn ping() -> bool {
 }
 
 #[tokio::test]
+async fn http_notification_ack_preserves_request_extensions() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    #[derive(Clone, Debug, PartialEq)]
+    struct Tag(u32);
+
+    let (service, _handle) = Router::new().handler(ping).as_rpc(()).into_service();
+    let request = Request::post("/")
+        .header("content-type", "application/json")
+        .extension(Tag(37))
+        .body(Body::from(r#"{"jsonrpc":"2.0","method":"api.ping"}"#))
+        .unwrap();
+    let reply = axum::Router::new()
+        .fallback_service(service)
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(reply.extensions().get::<Tag>(), Some(&Tag(37)));
+    assert_eq!(
+        axum::body::to_bytes(reply.into_body(), 1024)
+            .await
+            .unwrap()
+            .as_ref(),
+        b"null"
+    );
+}
+
+#[tokio::test]
 async fn raw_jsonrpsee_module_requires_explicit_empty_params() {
     use serde_json::{Value, json};
     let module = Router::new()
