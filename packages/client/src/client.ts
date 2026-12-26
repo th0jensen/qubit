@@ -4,8 +4,11 @@ import { create_payload } from "./jsonrpc";
 import { type Handlers, type Plugins, create_path_builder } from "./path_builder";
 import type { Transport } from "./transport";
 
-// Requests and late replies share a namespace for the lifetime of a transport.
-const next_request_id = new WeakMap<Transport, number>();
+// ESM and CommonJS clients can use the same transport, even when the transport is frozen.
+const ids_key = Symbol.for("@qubit-rs/client/transport-request-ids");
+const registry = globalThis as typeof globalThis & { [ids_key]?: WeakMap<Transport, number> };
+registry[ids_key] ??= new WeakMap();
+const next_request_id = registry[ids_key];
 
 /**
  * Destructure user handlers, and ensure that they all exist.

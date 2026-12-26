@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
 import test from 'node:test';
+import commonjs from '../dist/index.cjs';
 import { build_client, multi, with_signal, ws } from '../dist/index.js';
 
 function sockets(t) {
@@ -103,7 +104,7 @@ test('a recreated client ignores the canceled client’s late reply on their sha
   const first = build_client(transport).slow.query(123, with_signal(controller.signal));
   controller.abort();
   await assert.rejects(first, { name: 'AbortError' });
-  const second = build_client(transport).slow.query(456);
+  const second = commonjs.build_client(transport).slow.query(456);
   for (const { id, params } of peer.sent) peer.message({ id, result: params[0] });
   assert.equal(await second, 456);
   transport.close();
