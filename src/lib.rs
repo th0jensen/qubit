@@ -36,7 +36,25 @@ macro_rules! worker_handler {
     };
 }
 
-pub use qubit_macros::*;
+#[cfg(feature = "openrpc")]
+pub use qubit_macros::rpc_type;
+#[cfg(not(feature = "openrpc"))]
+pub use qubit_macros::ts as rpc_type;
+pub use qubit_macros::{handler, ts};
+
+/// Register a group of handlers on a new router. With `openrpc`, retain their
+/// schemas; without it, registration requires only the usual TypeScript types.
+#[cfg(feature = "openrpc")]
+#[macro_export]
+macro_rules! handlers {
+    ($($handler:expr),+ $(,)?) => { $crate::Router::new()$(.openrpc_handler($handler))+ };
+}
+
+#[cfg(not(feature = "openrpc"))]
+#[macro_export]
+macro_rules! handlers {
+    ($($handler:expr),+ $(,)?) => { $crate::Router::new()$(.handler($handler))+ };
+}
 
 pub use self::{
     codegen::*,

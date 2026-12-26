@@ -4,7 +4,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, generate::SchemaSettings};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::{handler::response::ResponseValue, reflection::handler::HandlerKind};
+use crate::handler::response::ResponseValue;
 
 pub(super) struct Method {
     meta: &'static HandlerMeta,
@@ -35,9 +35,25 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
         })
     }
 
-    /// Generate an OpenRPC 1.3.2 document. Fails if any method lacks a schema
-    /// or is a subscription: a stream item is not a subscribe call's result.
+    /// Generate a complete OpenRPC 1.3.2 document, or list the missing methods.
     pub fn openrpc(&self, title: &str, version: &str) -> io::Result<Value> {
+        let doc = self.openrpc_partial(title, version)?;
+        if let Some(missing) = doc.get("x-qubit-missing-methods") {
+            return Err(io::Error::other(format!(
+                "missing OpenRPC schemas for {missing}; register with handlers! or openrpc_handler"
+            )));
+        }
+        Ok(doc)
+    }
+
+    /// Export documented handlers and list every omitted RPC method in
+    /// `x-qubit-missing-methods`. Duplicate method names are still an error.
+    pub fn openrpc_partial(&self, title: &str, version: &str) -> io::Result<Value> {
+        enum Call {
+            Unary,
+            Subscribe,
+            Unsubscribe,
+        }
         let mut entries = BTreeMap::new();
         for (path, handler) in self.handlers.iter() {
             let name = path
@@ -45,18 +61,21 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join(".");
-            let method = handler.openrpc.as_ref().ok_or_else(|| {
-                io::Error::other(format!(
-                    "{name}: register with openrpc_handler to export its schema"
-                ))
-            })?;
-            if handler.kind == HandlerKind::Subscription {
-                return Err(io::Error::other(format!(
-                    "{name}: OpenRPC subscription export is unsupported"
-                )));
-            }
-            if entries.insert(name.clone(), method).is_some() {
-                return Err(io::Error::other(format!("duplicate method: {name}")));
+            let mut insert = |name: String, call| {
+                if entries
+                    .insert(name.clone(), (call, handler.openrpc.as_ref()))
+                    .is_some()
+                {
+                    Err(io::Error::other(format!("duplicate method: {name}")))
+                } else {
+                    Ok(())
+                }
+            };
+            if handler.is_stream {
+                insert(format!("{name}_unsub"), Call::Unsubscribe)?;
+                insert(name, Call::Subscribe)?;
+            } else {
+                insert(name, Call::Unary)?;
             }
         }
 
@@ -72,7 +91,20 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
             .with_transform(ComponentRefs("Output"))
             .into_generator();
         let mut methods = Vec::new();
-        for (name, method) in entries {
+        let mut missing = Vec::new();
+        // Native dispatch uses jsonrpsee's RandomIntegerIdProvider (53 bits).
+        let id = json!({"type":"integer", "minimum":0, "maximum":9007199254740991_u64});
+        for (name, (call, method)) in entries {
+            let Some(method) = method else {
+                missing.push(name);
+                continue;
+            };
+            if matches!(call, Call::Unsubscribe) {
+                methods.push(json!({"name":name,"paramStructure":"by-position",
+                    "params":[{"name":"subscription","required":true,"schema":id}],
+                    "result":{"name":"removed","schema":{"type":"boolean"}},"x-qubit-transport":"websocket"}));
+                continue;
+            }
             let tuple = schema(&mut input, method.params);
             let items = tuple
                 .get("items")
@@ -91,10 +123,26 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                 .zip(items)
                 .map(|(name, schema)| json!({"name": name, "required": true, "schema": schema}))
                 .collect();
-            methods.push(json!({
+            let result = schema(&mut output, method.result);
+            let mut entry = json!({
                 "name": name, "paramStructure": "by-position", "params": params,
-                "result": {"name": "result", "schema": schema(&mut output, method.result)}
-            }));
+                "result": {"name": "result", "schema": result}
+            });
+            if matches!(call, Call::Subscribe) {
+                entry["result"] = json!({"name":"subscription", "schema":id});
+                entry["x-qubit-transport"] = json!("websocket");
+                entry["x-qubit-subscription"] = json!({
+                    "unsubscribe":format!("{name}_unsub"),
+                    "notification":format!("{name}_notif"),
+                    "paramsSchema":{"type":"object", "required":["subscription","result"], "properties":{
+                        "subscription":id, "result":{"anyOf":[result, {
+                            "type":"object", "required":["close_stream","count"],
+                            "properties":{"close_stream":id,"count":{"type":"integer","minimum":0}}
+                        }]}
+                    }}
+                });
+            }
+            methods.push(entry);
         }
         let mut schemas = BTreeMap::new();
         for (prefix, mut generator) in [("Input", input), ("Output", output)] {
@@ -107,10 +155,14 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                 schemas.insert(name, schema);
             }
         }
-        Ok(json!({
+        let mut doc = json!({
             "openrpc": "1.3.2", "info": {"title": title, "version": version}, "methods": methods,
             "components": {"schemas": schemas}
-        }))
+        });
+        if !missing.is_empty() {
+            doc["x-qubit-missing-methods"] = json!(missing);
+        }
+        Ok(doc)
     }
 }
 

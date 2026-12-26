@@ -149,12 +149,27 @@ The [Workers example](./examples/workers) serves unary HTTP calls, notifications
 
 Run `cargo run --locked --features openrpc --example openrpc` to print the
 [inventory example](./examples/openrpc.rs) as an OpenRPC 1.3.2 document. To
-export your own router, enable `openrpc`, derive `schemars::JsonSchema` (1.x)
-on custom wire types, register each method with `router.openrpc_handler(...)`,
-and serialize `router.openrpc(title, version)?` as JSON. Queries and mutations
-use positional parameters. Export fails for subscriptions and for methods
-without schemas rather than producing a partial document. TypeScript generation
-and regular `.handler(...)` registration do not require schema derives.
+export your own router, enable `openrpc` and serialize `router.openrpc(title, version)?`.
+Register groups with `qubit::handlers!(find, save)`; nest them like any other router.
+Use `#[qubit::rpc_type]` instead of `#[qubit::ts]` on custom wire types to derive
+TypeScript and JSON Schema without a direct schemars dependency. Keep your serde
+derives. Without `openrpc`, the same group and types require only TypeScript support.
+External types or custom serializers still need an accurate `JsonSchema` implementation
+or a schema override on the containing field. Context types never need a schema.
+
+Use `.handler(...)` for methods without schema metadata, or `.openrpc_handler(...)`
+to add one documented method. Strict export lists all missing names and fails.
+`openrpc_partial(title, version)?` instead exports the documented methods and lists
+every omission in `x-qubit-missing-methods`.
+
+The document describes Qubit's native JSON-RPC service. A WebSocket subscription
+returns a numeric ID; its `_unsub` method takes that ID and returns a boolean.
+The subscribe method's `x-qubit-subscription` extension names the server's `_notif`
+notification and describes its `params`: the subscription ID plus either a stream
+item or the terminal `{close_stream, count}` result. OpenRPC has no standard
+streaming contract; clients ignoring extensions see only the callable methods.
+Worker HTTP does not serve subscriptions, and a custom raw jsonrpsee server with
+a different ID provider needs its own ID schema.
 
 Run `bash scripts/check-openrpc-client.sh` with Cargo and npm to reproduce CI.
 It generates a Rust client with `@open-rpc/generator@2.1.1`, compiles it and

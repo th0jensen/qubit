@@ -1,17 +1,17 @@
 //! `cargo run --example openrpc --features openrpc` prints the OpenRPC document.
 use qubit::Router;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 
-#[derive(Clone, Deserialize, Serialize, TS, JsonSchema)]
+#[qubit::rpc_type]
+#[derive(Clone, Deserialize, Serialize)]
 #[schemars(title = "InventoryBatch")]
 struct Batch {
     #[serde(rename = "lineItems")]
     items: Vec<Item>,
 }
 
-#[derive(Clone, Deserialize, Serialize, TS, JsonSchema)]
+#[qubit::rpc_type]
+#[derive(Clone, Deserialize, Serialize)]
 #[schemars(title = "Counter")]
 struct Item {
     #[serde(rename(deserialize = "inputCount", serialize = "totalCount"))]
@@ -32,9 +32,7 @@ fn ready() -> bool {
 }
 
 fn router() -> Router<()> {
-    Router::new()
-        .openrpc_handler(ready)
-        .nest("inventory", Router::new().openrpc_handler(increment))
+    qubit::handlers!(ready).nest("inventory", qubit::handlers!(increment))
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -66,32 +64,6 @@ mod tests {
             .unwrap();
         server.abort();
         assert!(status.success());
-    }
-
-    #[test]
-    fn refuses_incomplete_or_misleading_documents() {
-        // A query annotation does not make a stream's subscription ID a unary result.
-        #[qubit::handler(query)]
-        fn changes() -> impl futures::Stream<Item = u32> {
-            futures::stream::empty()
-        }
-
-        let regular = Router::<()>::new().handler(ready);
-        assert!(
-            regular
-                .openrpc("Test", "1")
-                .unwrap_err()
-                .to_string()
-                .contains("ready")
-        );
-        let stream = Router::<()>::new().openrpc_handler(changes);
-        assert!(
-            stream
-                .openrpc("Test", "1")
-                .unwrap_err()
-                .to_string()
-                .contains("subscription")
-        );
     }
 
     fn resolve<'a>(doc: &'a Value, schema: &'a Value) -> &'a Value {

@@ -2,6 +2,8 @@
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use ::linkme;
+#[cfg(feature = "openrpc")]
+pub use ::schemars;
 pub use ::ts_rs;
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
