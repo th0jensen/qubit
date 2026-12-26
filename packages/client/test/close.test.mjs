@@ -40,7 +40,8 @@ for (const phase of ['connecting', 'open', 'backoff']) {
     peer.message({ id: 0, result: 'late' });
     t.mock.timers.tick(60_000);
 
-    await Promise.all([query, mutation, api.lookup.query()].map(p => assert.rejects(p, /closed/i)));
+    await assert.rejects(query, phase === 'backoff' ? /disconnected/i : /closed/i);
+    await Promise.all([mutation, api.lookup.query()].map(p => assert.rejects(p, /closed/i)));
     assert.equal(errors.length, 1);
     assert.match(errors[0].message, /closed/i);
     assert.throws(() => transport.subscribe('id', () => {}), /closed/i);
@@ -54,17 +55,23 @@ test('an unexpected disconnect reconnects and serves queued requests', async (t)
   const fixture = sockets(t);
   const transport = ws('ws://example.test', fixture);
   const [first] = fixture.instances;
+  const api = build_client(transport);
   first.dispatchEvent(new Event('open'));
+  const lost = assert.rejects(api.save.mutate(123), /disconnected/i);
   first.dispatchEvent(new Event('close'));
-  const reply = build_client(transport).lookup.query(42);
+  const reply = api.lookup.query(42);
+  // This connection attempt also fails, before the queued call can be sent.
   t.mock.timers.tick(500);
-  const second = fixture.instances[1];
+  fixture.instances[1].dispatchEvent(new Event('close'));
+  t.mock.timers.tick(1000);
+  const second = fixture.instances[2];
   second.dispatchEvent(new Event('open'));
-  assert.deepEqual(second.sent, [{ jsonrpc: '2.0', id: 0, method: 'lookup', params: [42] }]);
-  first.message({ id: 0, result: 'stale' });
-  second.message({ id: 0, result: 'fresh' });
+  assert.deepEqual(second.sent, [{ jsonrpc: '2.0', id: 1, method: 'lookup', params: [42] }]);
+  first.message({ id: 1, result: 'stale' });
+  second.message({ id: 1, result: 'fresh' });
   assert.equal(await reply, 'fresh');
   transport.close();
+  await lost;
 });
 
 test('a rejected subscription delivers an Error with the JSON-RPC rejection as its cause', async (t) => {

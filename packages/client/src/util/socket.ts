@@ -7,6 +7,7 @@ export type SocketOptions = {
 export function create_socket(
   host: string,
   on_message: (message: RpcResponse<unknown>) => void,
+  on_disconnect: (queued: ReadonlyMap<string | number, string>) => void,
   options?: SocketOptions,
 ) {
   /** Track whether the socket has been opened. */
@@ -53,6 +54,7 @@ export function create_socket(
       socket = undefined;
       // Start attempting to re-open the socket
       socket_open = false;
+      on_disconnect(queue);
 
       retry = setTimeout(() => {
         retry = undefined;
@@ -79,7 +81,7 @@ export function create_socket(
     },
     discard: (id: string | number) => queue.delete(id),
     send: (id: string | number, payload: string) => {
-      if (!socket || !socket_open) {
+      if (!socket || !socket_open || socket.readyState >= 2) {
         // Queue the request up for when the socket opens
         queue.set(id, payload);
       } else {

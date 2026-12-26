@@ -30,9 +30,12 @@ export function create_promise_manager() {
       promises.get(id)?.reject(reason);
       promises.delete(id);
     },
-    reject_all: (error: Error) => {
-      for (const pending of promises.values()) pending.reject(error);
-      promises.clear();
+    reject_all: (error: Error, except?: ReadonlyMap<string | number, unknown>) => {
+      for (const [id, pending] of promises) {
+        if (except?.has(id)) continue;
+        promises.delete(id);
+        pending.reject(error);
+      }
     },
   };
 }

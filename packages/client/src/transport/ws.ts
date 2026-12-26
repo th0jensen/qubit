@@ -18,6 +18,7 @@ export function ws(host: string, socket_options?: SocketOptions) {
         requests.resolve(message);
       }
     },
+    (queued) => requests.reject_all(new Error("WebSocket disconnected before a reply was received"), queued),
     socket_options,
   );
 
