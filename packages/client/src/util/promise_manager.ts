@@ -5,23 +5,30 @@ import type { RpcResponse } from "../jsonrpc";
  * same ID.
  */
 export function create_promise_manager() {
-  const promises: Record<string | number, (response: RpcResponse<unknown>) => void> = {};
+  const promises = new Map<
+    string | number,
+    { resolve: (response: RpcResponse<unknown>) => void; reject: (error: Error) => void }
+  >();
 
   return {
     /** Send some payload, for a given ID */
     wait_for: (id: string | number): Promise<RpcResponse<unknown>> => {
-      return new Promise((resolve) => {
-        promises[id] = resolve;
+      return new Promise((resolve, reject) => {
+        promises.set(id, { resolve, reject });
       });
     },
 
     /** Resolve a response based on an ID */
     resolve: (response: RpcResponse<unknown>) => {
-      const handler = promises[response.id];
+      const handler = promises.get(response.id);
       if (handler) {
-        delete promises[response.id];
-        handler(response);
+        promises.delete(response.id);
+        handler.resolve(response);
       }
+    },
+    reject_all: (error: Error) => {
+      for (const pending of promises.values()) pending.reject(error);
+      promises.clear();
     },
   };
 }

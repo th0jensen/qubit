@@ -4,21 +4,6 @@ import { type Handlers, type Plugins, create_path_builder } from "./path_builder
 import type { Transport } from "./transport";
 
 /**
- * Convert promise that resolves into a callback into a callback that can be called synchronously.
- */
-function sync_promise(implementation: () => Promise<() => void>): () => void {
-  // Run the implementation, save the promise
-  const callback_promise = implementation();
-
-  // Synchronously return a callback that will call the asynchronous callback
-  return () => {
-    callback_promise.then((callback) => {
-      callback();
-    });
-  };
-}
-
-/**
  * Destructure user handlers, and ensure that they all exist.
  */
 function get_handlers(handler: StreamHandler<unknown>): StreamHandlers<unknown> {
@@ -110,61 +95,56 @@ export function build_client<Server, TPlugins extends Plugins>(
     },
     subscribe: (method, ...args: unknown[]) => {
       const { on_data, on_error, on_end } = get_handlers(args.pop() as StreamHandler<unknown>);
-      const p = send(method, client.mutate, args);
+      const setup = send(method, client.mutate, args)
+        .then((subscription_id) => {
+          let count = 0;
+          let required_count: number | null = null;
 
-      const transport_unsubscribe = sync_promise(async () => {
-        // Get the response of the request
-        const subscription_id = await p;
+          // Result should be a subscription ID
+          if (typeof subscription_id !== "string" && typeof subscription_id !== "number") {
+            throw new Error("cannot subscribe to subscription");
+          }
 
-        let count = 0;
-        let required_count: number | null = null;
+          if (!client.subscribe) {
+            throw new Error("client does not support subscriptions");
+          }
 
-        // Result should be a subscription ID
-        if (typeof subscription_id !== "string" && typeof subscription_id !== "number") {
-          // TODO: Throw an error
-          on_error(new Error("cannot subscribe to subscription"));
-          return () => {};
-        }
+          // Subscribe to incoming requests
+          const remove = client.subscribe(subscription_id, (data) => {
+            if (typeof data === "object" && "close_stream" in data && data.close_stream === subscription_id) {
+              // Prepare to start closing the subscription
+              required_count = data.count;
+            } else {
+              // Keep a count of incoming messages
+              count += 1;
 
-        if (!client.subscribe) {
-          on_error(new Error("client does not support subscriptions"));
-          return () => {};
-        }
-
-        // Subscribe to incoming requests
-        return client.subscribe(subscription_id, (data) => {
-          if (typeof data === "object" && "close_stream" in data && data.close_stream === subscription_id) {
-            // Prepare to start closing the subscription
-            required_count = data.count;
-          } else {
-            // Keep a count of incoming messages
-            count += 1;
-
-            // Forward the response onto the user
-            if (on_data) {
-              on_data(data);
+              // Forward the response onto the user
+              if (on_data) {
+                on_data(data);
+              }
             }
-          }
 
-          if (count === required_count) {
-            // The expected amount of messages have been recieved, so it is safe to terminate the connection
-            unsubscribe();
-          }
+            if (count === required_count) {
+              // The expected amount of messages have been recieved, so it is safe to terminate the connection
+              unsubscribe();
+            }
+          });
+          return () => {
+            remove();
+            const unsubscribe_method = [...method.slice(0, -1), `${method.at(-1)}_unsub`];
+            send(unsubscribe_method, client.query, [subscription_id]).catch(on_error);
+            on_end();
+          };
+        })
+        .catch((error) => {
+          on_error(error);
         });
-      });
 
-      const unsubscribe = async () => {
-        // Send an unsubscribe message so the server knows we're not interested in the subscription
-        const unsubscribe_method = method.slice(0, -1);
-        const subscription_id = await p;
-        unsubscribe_method.push(`${method.at(-1)}_unsub`);
-        send(unsubscribe_method, client.query, [subscription_id]);
-
-        // Allow the transport to clean up
-        transport_unsubscribe();
-
-        // Notify the user
-        on_end();
+      let ended = false;
+      const unsubscribe = () => {
+        if (ended) return;
+        ended = true;
+        setup.then((cleanup) => cleanup?.());
       };
 
       return unsubscribe;

@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { build_client, multi, ws } from '../dist/index.js';
+
+function sockets(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const instances = [];
+  class WebSocket extends EventTarget {
+    sent = [];
+    closes = 0;
+    constructor() { super(); instances.push(this); }
+    send(data) { this.sent.push(JSON.parse(data)); }
+    close() { this.closes++; this.dispatchEvent(new Event('close')); }
+    message(fields) {
+      this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ jsonrpc: '2.0', ...fields }) }));
+    }
+  }
+  return { WebSocket, instances };
+}
+
+for (const phase of ['connecting', 'open', 'backoff']) {
+  test(`ws.close while ${phase} rejects outstanding work and never reconnects`, async (t) => {
+    const fixture = sockets(t);
+    const transport = ws('ws://example.test', fixture);
+    const api = build_client(transport);
+    const [peer] = fixture.instances;
+    if (phase !== 'connecting') peer.dispatchEvent(new Event('open'));
+    const query = api.lookup.query();
+    if (phase === 'backoff') peer.dispatchEvent(new Event('close'));
+    const mutation = api.save.mutate();
+    const errors = [];
+    const unsubscribe = api.events.subscribe({ on_error: e => errors.push(e) });
+
+    transport.close();
+    transport.close();
+    unsubscribe();
+    peer.dispatchEvent(new Event('open'));
+    peer.message({ id: 0, result: 'late' });
+    t.mock.timers.tick(60_000);
+
+    await Promise.all([query, mutation, api.lookup.query()].map(p => assert.rejects(p, /closed/i)));
+    assert.equal(errors.length, 1);
+    assert.match(errors[0].message, /closed/i);
+    assert.throws(() => transport.subscribe('id', () => {}), /closed/i);
+    assert.equal(peer.sent.length, { connecting: 0, open: 3, backoff: 1 }[phase]);
+    assert.equal(peer.closes, phase === 'backoff' ? 0 : 1);
+    assert.equal(fixture.instances.length, 1);
+  });
+}
+
+test('an unexpected disconnect reconnects and serves queued requests', async (t) => {
+  const fixture = sockets(t);
+  const transport = ws('ws://example.test', fixture);
+  const [first] = fixture.instances;
+  first.dispatchEvent(new Event('open'));
+  first.dispatchEvent(new Event('close'));
+  const reply = build_client(transport).lookup.query(42);
+  t.mock.timers.tick(500);
+  const second = fixture.instances[1];
+  second.dispatchEvent(new Event('open'));
+  assert.deepEqual(second.sent, [{ jsonrpc: '2.0', id: 0, method: 'lookup', params: [42] }]);
+  first.message({ id: 0, result: 'stale' });
+  second.message({ id: 0, result: 'fresh' });
+  assert.equal(await reply, 'fresh');
+  transport.close();
+});
+
+test('closing inside a subscriber stops buffered and later notifications', (t) => {
+  const fixture = sockets(t);
+  const transport = ws('ws://example.test', fixture);
+  const notify = result => fixture.instances[0].message({ params: { subscription: 'stream', result } });
+  notify(1);
+  notify(2);
+  const seen = [];
+  transport.subscribe('stream', value => { seen.push(value); transport.close(); });
+  notify(3);
+  assert.deepEqual(seen, [1]);
+});
+
+test('multi.close aborts its HTTP work, closes its socket and refuses new work', async (t) => {
+  const fixture = sockets(t);
+  const calls = [];
+  const fetch = (_, { signal, method }) => new Promise((_, reject) => {
+    calls.push(method);
+    signal.addEventListener('abort', () => reject(signal.reason));
+  });
+  const transport = multi('http://example.test', { ws: fixture, http: { fetch } });
+  const api = build_client(transport);
+  const get = api.lookup.query();
+  const post = api.save.mutate();
+  transport.close();
+  transport.close();
+  await Promise.all([get, post, api.save.mutate()].map(p => assert.rejects(p, /closed/i)));
+  assert.deepEqual(calls, ['GET', 'POST']);
+  assert.throws(() => transport.subscribe('new'), /closed/i);
+  t.mock.timers.tick(60_000);
+  assert.equal(fixture.instances.length, 1);
+  assert.equal(fixture.instances[0].closes, 1);
+});

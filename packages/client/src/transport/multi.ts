@@ -9,10 +9,21 @@ export type MultiOptions = {
  * Transport that combines both `http` for query and mutate, and `ws` for subscriptions.
  */
 export function multi(host: string, options?: MultiOptions) {
-  const http_client = http(host, options?.http);
+  const lifetime = new AbortController();
+  const fetch_impl = options?.http?.fetch ?? fetch;
+  const http_client = http(host, {
+    fetch: (input, init) => {
+      lifetime.signal.throwIfAborted();
+      return fetch_impl(input, { ...init, signal: lifetime.signal });
+    },
+  });
   const ws_client = ws(host, options?.ws);
 
   return {
+    close: () => {
+      lifetime.abort(new Error("Transport is closed"));
+      ws_client.close();
+    },
     query: (id, payload) => {
       return http_client.query(id, payload);
     },

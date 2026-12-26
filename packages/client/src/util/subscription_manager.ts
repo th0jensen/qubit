@@ -8,7 +8,7 @@ type Subscription = { queue: unknown[]; handler?: SubscriptionHandler };
  * registered, all previous messages will be replayed.
  */
 export function create_subscription_manager() {
-  const subscriptions: Record<string | number, Subscription> = {};
+  let subscriptions: Record<string | number, Subscription> = {};
 
   function get_subscription(id: string | number): Subscription {
     let subscription = subscriptions[id];
@@ -50,6 +50,7 @@ export function create_subscription_manager() {
 
       // Empty out anything that's currently in the queue
       for (const value of subscription.queue) {
+        if (subscriptions[id] !== subscription) break;
         handler(value);
       }
       subscription.queue = [];
@@ -58,6 +59,9 @@ export function create_subscription_manager() {
     /** Remove the given subscription. */
     remove: (id: string | number) => {
       delete subscriptions[id];
+    },
+    clear: () => {
+      subscriptions = {};
     },
   };
 }

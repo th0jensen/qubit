@@ -1,7 +1,5 @@
 import { type RpcResponse, parse_response } from "../jsonrpc";
 
-type Socket = { send: (payload: string) => void };
-
 export type SocketOptions = {
   WebSocket: unknown; // TODO: Work out how to properly type this
 };
@@ -10,7 +8,7 @@ export function create_socket(
   host: string,
   on_message: (message: RpcResponse<unknown>) => void,
   options?: SocketOptions,
-): Socket {
+) {
   /** Track whether the socket has been opened. */
   let socket_open = false;
   let next_timeout = 0.5;
@@ -21,24 +19,28 @@ export function create_socket(
   // TODO: Type this
   const WS: any = options?.WebSocket || WebSocket;
 
-  let socket: WebSocket;
+  let socket: WebSocket | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
 
   function new_socket() {
-    socket = new WS(host);
+    const current: WebSocket = new WS(host);
+    socket = current;
 
-    socket.addEventListener("open", () => {
+    current.addEventListener("open", () => {
+      if (current !== socket) return;
       socket_open = true;
       next_timeout = 0.5; // Reset timeout
 
       // Run through the items in the queue and send them off
       for (const payload of queue) {
-        socket.send(payload);
+        current.send(payload);
       }
 
       queue = [];
     });
 
-    socket.addEventListener("message", (e) => {
+    current.addEventListener("message", (e) => {
+      if (current !== socket) return;
       const message = parse_response(e.data);
 
       if (message) {
@@ -46,11 +48,14 @@ export function create_socket(
       }
     });
 
-    socket.addEventListener("close", () => {
+    current.addEventListener("close", () => {
+      if (current !== socket) return;
+      socket = undefined;
       // Start attempting to re-open the socket
       socket_open = false;
 
-      setTimeout(() => {
+      retry = setTimeout(() => {
+        retry = undefined;
         // Increase the timeout
         next_timeout *= 2;
 
@@ -65,8 +70,15 @@ export function create_socket(
   new_socket();
 
   return {
+    close: () => {
+      clearTimeout(retry);
+      queue = [];
+      const current = socket;
+      socket = undefined;
+      current?.close();
+    },
     send: (payload: string) => {
-      if (!socket_open) {
+      if (!socket || !socket_open) {
         // Queue the request up for when the socket opens
         queue.push(payload);
       } else {

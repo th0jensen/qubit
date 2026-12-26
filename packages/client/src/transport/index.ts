@@ -11,6 +11,8 @@ export type ClientBuilder<Server> = (host: string) => Server;
  * Interface required for a transport.
  */
 export type Transport = {
+  /** Permanently close this transport and release its resources, if it owns any. */
+  close?: () => void;
   /**
    * Make a request that is a query, meaning that it is safe to be cached.
    */

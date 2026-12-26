@@ -5,6 +5,7 @@ import { type SocketOptions, create_promise_manager, create_socket, create_subsc
 export function ws(host: string, socket_options?: SocketOptions) {
   const subscriptions = create_subscription_manager();
   const requests = create_promise_manager();
+  let closed: Error | undefined;
 
   // Create a WS client
   const socket = create_socket(
@@ -19,7 +20,8 @@ export function ws(host: string, socket_options?: SocketOptions) {
     socket_options,
   );
 
-  const send_request = (id: string | number, payload: string): Promise<RpcResponse<any>> => {
+  const send_request = async (id: string | number, payload: string): Promise<RpcResponse<any>> => {
+    if (closed) throw closed;
     // Send the data to the socket
     socket.send(payload);
 
@@ -28,9 +30,17 @@ export function ws(host: string, socket_options?: SocketOptions) {
   };
 
   return {
+    close: () => {
+      if (closed) return;
+      closed = new Error("Transport is closed");
+      requests.reject_all(closed);
+      subscriptions.clear();
+      socket.close();
+    },
     query: (id, payload) => send_request(id, JSON.stringify(payload)),
     mutate: (id, payload) => send_request(id, JSON.stringify(payload)),
     subscribe: (id, on_data) => {
+      if (closed) throw closed;
       if (on_data) {
         // Subscribe to the events
         subscriptions.register(id, on_data);

@@ -18,7 +18,8 @@
   "type": "module",
   "scripts": {
     "build": "tsup ./src/index.ts",
-    "check": "tsc"
+    "check": "tsc",
+    "test": "pnpm build && node --test test/*.test.mjs"
   },
   "files": [
     "dist"
