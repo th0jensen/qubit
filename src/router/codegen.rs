@@ -3,7 +3,7 @@ use std::{
     path::Path,
 };
 
-use ts_rs::TypeVisitor;
+use ts_rs::{TS, TypeVisitor};
 
 use crate::{
     FromRequestExtensions, RegisterableHandler,
@@ -22,6 +22,11 @@ impl CodegenModule {
     /// Create a new instance.
     pub(crate) fn new() -> Self {
         Self(Codegen::new())
+    }
+
+    /// Include `T` and its dependencies even when no handler references them.
+    pub fn with_type<T: TS + 'static + ?Sized>(self) -> Self {
+        Self(self.0.with_type::<T>())
     }
 
     /// Generate a type with the provided backend into a string.

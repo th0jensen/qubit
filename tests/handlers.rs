@@ -144,3 +144,31 @@ fn everything_subscription() {
 
     test_handler!(handler<Ctx>(other_name) = Subscription<[param_1: number, param_2: string], boolean>);
 }
+
+#[test]
+fn extra_types_are_sorted_and_shared_with_handlers() {
+    #[derive(Clone, ts_rs::TS, serde::Serialize)]
+    struct Zebra;
+    #[derive(ts_rs::TS, serde::Serialize)]
+    struct Middle;
+    #[derive(ts_rs::TS, serde::Serialize)]
+    struct Alpha(Vec<Middle>, Zebra);
+
+    #[handler(query)]
+    fn zebra() -> Zebra {
+        Zebra
+    }
+
+    let output = Router::<()>::new()
+        .handler(zebra)
+        .as_codegen()
+        .with_type::<Alpha>()
+        .with_type::<Alpha>()
+        .generate_type(TypeScript::new())
+        .unwrap();
+    let names: Vec<_> = output
+        .lines()
+        .filter_map(|line| line.strip_prefix("export type ")?.split_whitespace().next())
+        .collect();
+    assert_eq!(names, ["Alpha", "Middle", "Zebra", "QubitServer"]);
+}

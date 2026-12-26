@@ -5,6 +5,8 @@ mod reflection;
 
 use std::io::Write;
 
+use ts_rs::{TS, TypeVisitor};
+
 pub use self::backend::*;
 pub(crate) use self::reflection::*;
 
@@ -37,6 +39,12 @@ impl Codegen {
             dependent_types: DependentTypes::new(),
             tree: Node::new(),
         }
+    }
+
+    /// Include `T` and its dependencies even when no handler references them.
+    pub fn with_type<T: TS + 'static + ?Sized>(mut self) -> Self {
+        self.dependent_types.visit::<T>();
+        self
     }
 
     /// With the provided [`Backend`] generate the type, and write it to [`Write`].
