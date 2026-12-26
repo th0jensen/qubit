@@ -47,6 +47,16 @@ pub trait QubitHandler<Ctx, MSig>: 'static + Send + Sync + Clone {
     ) -> Result<impl FnOnce() -> Self::Return + Send, ErrorObjectOwned> {
         Ok(move || self.call(ctx, params))
     }
+
+    #[doc(hidden)]
+    fn prepare_unary(
+        &self,
+        ctx: Self::Ctx,
+        params: Params<'_>,
+        _typed_plain: bool,
+    ) -> Result<impl FnOnce() -> Self::Return + Send, ErrorObjectOwned> {
+        self.prepare_call(ctx, params)
+    }
 }
 
 macro_rules! impl_handlers {
@@ -79,8 +89,17 @@ macro_rules! impl_handlers {
                 #[allow(unused)] ctx: Self::Ctx,
                 params: Params<'_>,
             ) -> Result<impl FnOnce() -> Self::Return + Send, ErrorObjectOwned> {
+                <Self as QubitHandler<Ctx, (($($ctx, $($params,)*)?), R)>>::prepare_unary(self, ctx, params, false)
+            }
+
+            fn prepare_unary(
+                &self,
+                #[allow(unused)] ctx: Self::Ctx,
+                params: Params<'_>,
+                #[allow(unused)] typed_plain: bool,
+            ) -> Result<impl FnOnce() -> Self::Return + Send, ErrorObjectOwned> {
                 #[allow(non_snake_case)]
-                let ($($($params,)*)?) = impl_handlers!(parse_impl params -> [$($($params,)*)?])?;
+                let ($($($params,)*)?) = impl_handlers!(parse_impl params typed_plain -> [$($($params,)*)?])?;
 
                 Ok(move || self($(ctx, $($params,)*)?))
             }
@@ -105,12 +124,19 @@ macro_rules! impl_handlers {
     // Otherwise if the parameter does require parameters, they will be parsed as normal.
     //
     // This can be reverted once the following PR lands: https://github.com/serde-rs/json/pull/869
-    (parse_impl $params:ident -> []) => {
+    (parse_impl $params:ident $typed:ident -> []) => {
         $params.parse::<[(); 0]>().map(|_| ())
     };
-    (parse_impl $params:ident -> [$($param_tys:ident,)*]) => {
+    (parse_impl $params:ident $typed:ident -> [$($param_tys:ident,)*]) => {{
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        if $typed && let Some(value) = plain_json::buffered_floats(&$params) {
+            serde_json::from_value::<Self::Params>(value).map_err(|_| ErrorObjectOwned::from(jsonrpsee::types::ErrorCode::InvalidParams))
+        } else {
+            $params.parse::<Self::Params>()
+        }
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         $params.parse::<Self::Params>()
-    };
+    }};
 
     (count []) => { 0 };
     (count [$param:ident, $($params:ident,)*]) => {
@@ -186,7 +212,9 @@ where
                                     return ResponsePayload::error(e);
                                 }
                             };
-                        match handler.prepare_call(ctx, params) {
+                        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+                        let wide = false;
+                        match handler.prepare_unary(ctx, params, wide) {
                             Ok(call) => {
                                 let payload = call().into_payload();
                                 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -237,7 +265,9 @@ where
                                     return ResponsePayload::error(e);
                                 }
                             };
-                        match f.prepare_call(ctx, params) {
+                        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+                        let wide = false;
+                        match f.prepare_unary(ctx, params, wide) {
                             Ok(call) => {
                                 let payload = call().await.into_payload();
                                 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]

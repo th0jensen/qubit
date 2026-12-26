@@ -294,6 +294,127 @@ async fn normalized_numbers_use_the_rust_destination_type() {
 }
 
 #[tokio::test]
+#[cfg(target_pointer_width = "64")]
+async fn typed_intersections_preserve_the_selected_numeric_binding() {
+    use std::{
+        collections::BTreeMap,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+    static WRITES: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    struct Payload<T> {
+        id: T,
+    }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    struct Wrapped<T>(Payload<T>);
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    struct Alias<T>(Wrapped<T>);
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    #[serde(tag = "kind")]
+    enum Event {
+        Wide(Alias<u64>),
+        Local(Alias<usize>),
+        Float(Alias<f64>),
+    }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    struct Counters<T> {
+        id: u64,
+        #[serde(flatten)]
+        extra: BTreeMap<String, T>,
+    }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    struct Money {
+        #[ts(type = "bigint")]
+        id: u64,
+    }
+
+    #[qubit::handler(mutation)]
+    fn event(_ctx: (), item: Option<Event>) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        match item.unwrap() {
+            Event::Wide(Alias(Wrapped(v))) => v.id.to_string(),
+            Event::Local(Alias(Wrapped(v))) => v.id.to_string(),
+            Event::Float(Alias(Wrapped(v))) => v.id.to_string(),
+        }
+    }
+    #[qubit::handler(mutation)]
+    fn counters(
+        _ctx: (),
+        wide: Counters<u64>,
+        local: Counters<usize>,
+        floats: Counters<f64>,
+        money: Money,
+    ) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        format!(
+            "{}:{}:{}:{}:{}:{}:{}",
+            wide.id,
+            wide.extra["a"],
+            local.id,
+            local.extra["a"],
+            floats.id,
+            floats.extra["a"],
+            money.id
+        )
+    }
+    let app = Router::new()
+        .handler(event)
+        .handler(counters)
+        .as_plain_http(());
+    let check = async |path: &str, body: String, expected: Option<String>| {
+        let before = WRITES.load(Ordering::SeqCst);
+        let req = Request::post(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/vnd.qubit.tagged+json")
+            .body(Body::from(body))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let value: Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 1024).await.unwrap()).unwrap();
+        assert_eq!(
+            WRITES.load(Ordering::SeqCst) - before,
+            usize::from(expected.is_some()),
+            "{path}: {value}"
+        );
+        if let Some(expected) = expected {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(value, format!("s{expected}"));
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(value["code"], -32602);
+        }
+    };
+    for (kind, id, valid) in [
+        ("Wide", 7, true),
+        ("Wide", 9007199254740993, true),
+        ("Wide", u64::MAX, true),
+        ("Local", 9007199254740991, true),
+        ("Local", 9007199254740992, false),
+        ("Float", 9007199254740992, true),
+    ] {
+        check(
+            "/event",
+            format!(r#"[{{"id":{id},"kind":"{kind}"}}]"#),
+            valid.then(|| id.to_string()),
+        )
+        .await;
+    }
+    for (id, local) in [(9007199254740993, 8u64), (u64::MAX, 8), (7, 1 << 53)] {
+        let body = format!(
+            r#"[{{"id":7,"a":{id}}},{{"id":{id},"a":{local}}},{{"id":1,"a":9007199254740992}},{{"id":{id}}}]"#
+        );
+        check(
+            "/counters",
+            body,
+            (local == 8).then(|| format!("7:{id}:{id}:8:1:9007199254740992:{id}")),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn typed_record_checks_follow_wrappers_and_ignore_nested_keys() {
     #[derive(Clone, serde::Serialize, ts_rs::TS)]
     struct Conflict {
@@ -322,6 +443,23 @@ async fn typed_record_checks_follow_wrappers_and_ignore_nested_keys() {
         other: u64,
         #[serde(flatten)]
         child: Inner,
+    }
+    #[derive(Clone, serde::Serialize, ts_rs::TS)]
+    struct ConflictMap {
+        #[ts(type = "number")]
+        id: u64,
+        #[serde(flatten)]
+        extra: std::collections::BTreeMap<String, usize>,
+    }
+    #[qubit::handler(query)]
+    fn paired() -> (ConflictMap, u64) {
+        (
+            ConflictMap {
+                id: 7,
+                extra: [("other".into(), 123)].into(),
+            },
+            11,
+        )
     }
     #[qubit::handler(query)]
     fn flat() -> Flat {
@@ -353,9 +491,10 @@ async fn typed_record_checks_follow_wrappers_and_ignore_nested_keys() {
         .handler(boxed)
         .handler(wrapped)
         .handler(flat)
+        .handler(paired)
         .handler(outer)
         .as_plain_http(());
-    for path in ["/boxed", "/wrapped", "/flat", "/outer"] {
+    for path in ["/boxed", "/wrapped", "/flat", "/paired", "/outer"] {
         let req = Request::get(path)
             .header(header::ACCEPT, "application/vnd.qubit.tagged+json")
             .body(Body::empty())

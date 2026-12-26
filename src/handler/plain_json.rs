@@ -13,6 +13,30 @@ use ts_rs::{TS, TypeVisitor};
 #[derive(Clone)]
 pub(crate) struct WideIntegers;
 
+// With arbitrary_precision, serde_json presents decimal tokens to deserialize_any
+// as private maps. Serde buffers flattened fields and internally tagged payloads
+// via that entry point. Canonical Number values instead visit them as floats.
+pub(super) fn buffered_floats(params: &jsonrpsee::types::Params<'_>) -> Option<serde_json::Value> {
+    use serde_json::{Number, Value};
+    // Only use Value when it can also hold every integer in the request.
+    Number::from_u128(u128::MAX)?;
+    let mut value: Value = params.parse().ok()?;
+    let mut found = false;
+    let mut pending = vec![&mut value];
+    while let Some(item) = pending.pop() {
+        match item {
+            Value::Array(items) => pending.extend(items),
+            Value::Object(fields) => pending.extend(fields.values_mut()),
+            Value::Number(n) if n.is_f64() => {
+                *n = Number::from_f64(n.as_f64()?)?;
+                found = true;
+            }
+            _ => {}
+        }
+    }
+    found.then_some(value)
+}
+
 #[derive(Clone)]
 pub(crate) struct Reply<T>(T, bool);
 
@@ -142,13 +166,13 @@ fn members(mut text: &str, separator: char) -> impl Iterator<Item = &str> {
                         }
                     }
                 }
-                '{' | '[' | '(' | '<' => depth += 1,
-                '}' | ']' | ')' | '>' => depth = depth.saturating_sub(1),
                 _ if ch == separator && depth == 0 => {
                     let item = &text[..i];
                     text = &text[i + ch.len_utf8()..];
                     return Some(item.trim());
                 }
+                '{' | '[' | '(' | '<' => depth += 1,
+                '}' | ']' | ')' | '>' => depth = depth.saturating_sub(1),
                 _ => {}
             }
         }
@@ -214,11 +238,43 @@ impl TypeVisitor for Bindings {
 }
 
 impl Bindings {
+    // Expand whole aliases and grouped members at one precedence level.
+    // Keep intersections intact while selecting union variants, then resolve
+    // each selected record the same way for arguments and replies.
+    fn expand<'a>(&'a self, mut pending: Vec<&'a str>, separator: char) -> Vec<&'a str> {
+        let mut seen = HashSet::new();
+        let mut result = Vec::new();
+        while let Some(ty) = pending.pop() {
+            if !seen.insert(ty) {
+                continue;
+            }
+            for member in members(ty, separator) {
+                if let Some(body) = self.aliases.get(member) {
+                    pending.push(body);
+                } else if let Some(inner) =
+                    member.strip_prefix('(').and_then(|s| s.strip_suffix(')'))
+                    && members(inner, ')').next() == Some(inner.trim())
+                {
+                    pending.push(inner.trim());
+                } else {
+                    result.push(member);
+                }
+            }
+        }
+        result
+    }
+
+    fn fields<'a>(&'a self, binding: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.expand(vec![binding], '&')
+            .into_iter()
+            .flat_map(record_fields)
+    }
+
     pub(crate) fn prepare(&self, id: TypeId, raw: &mut Box<RawValue>) -> Option<()> {
         // The binding `number` loses the distinction between usize and f64.
         // Restore the client's float token after JSON normalization and let
-        // the real Rust Deserialize impl decide. Never round-trip through Value:
-        // even an unrelated u128 in this argument must keep its original digits.
+        // the real Rust Deserialize impl decide. Preserve every other token,
+        // including unrelated u128 digits.
         let text = raw.get();
         let mut floats = Vec::new();
         self.numeric_tokens(vec![&self.types[&id]], text, &mut floats, 0)?;
@@ -244,7 +300,7 @@ impl Bindings {
     // unsafe digits through just because its spelling wasn't recognized.
     fn numeric_tokens<'a, 'v>(
         &'a self,
-        mut types: Vec<&'a str>,
+        types: Vec<&'a str>,
         text: &'v str,
         floats: &mut Vec<&'v str>,
         depth: usize,
@@ -252,32 +308,16 @@ impl Bindings {
         if depth > 128 {
             return None;
         }
-        let mut seen = HashSet::new();
-        let mut variants = Vec::new();
-        while let Some(ty) = types.pop() {
-            if !seen.insert(ty) {
-                continue;
-            }
-            for member in members(ty, '|') {
-                if let Some(body) = self.aliases.get(member) {
-                    types.push(body);
-                } else {
-                    variants.push(member);
-                }
-            }
-        }
+        let variants = self.expand(types, '|');
         match text.as_bytes()[0] {
             b'{' => {
                 let obj: HashMap<String, &RawValue> = serde_json::from_str(text).ok()?;
-                let mut fields = Vec::new();
+                let mut fields = HashMap::<&str, Vec<&str>>::new();
+                let mut dynamic = Vec::new();
                 for variant in variants {
                     // Internally tagged newtypes intersect a tag with the
                     // named payload. Select the entire row before its fields.
-                    let mut row = Vec::new();
-                    for part in members(variant, '&') {
-                        let body = self.aliases.get(part).map_or(part, String::as_str);
-                        row.extend(record_fields(body));
-                    }
+                    let row: Vec<_> = self.fields(variant).collect();
                     if row.iter().any(|(key, ty)| {
                         ty.starts_with('"')
                             && serde_json::from_str::<String>(ty).is_ok_and(|tag| {
@@ -288,15 +328,20 @@ impl Bindings {
                     }) {
                         continue;
                     }
-                    fields.extend(row);
+                    // Serde gives a flattened map only keys not claimed by
+                    // named fields. Its value type cannot override a sibling.
+                    for (name, ty) in row {
+                        if name.starts_with('[') {
+                            dynamic.push(ty);
+                        } else {
+                            fields.entry(name.trim_matches('"')).or_default().push(ty);
+                        }
+                    }
                 }
                 for (key, value) in obj {
                     let child = fields
-                        .iter()
-                        .filter_map(|&(name, ty)| {
-                            (name.trim_matches('"') == key || name.starts_with('[')).then_some(ty)
-                        })
-                        .collect();
+                        .remove(key.as_str())
+                        .unwrap_or_else(|| dynamic.clone());
                     self.numeric_tokens(child, value.get(), floats, depth + 1)?;
                 }
             }
@@ -318,8 +363,8 @@ impl Bindings {
                 }
             }
             b'-' | b'0'..=b'9' => {
-                let wide = variants.contains(&WIDE);
-                if (wide || variants.contains(&"bigint")) && variants.contains(&"number") {
+                let wide = variants.contains(&WIDE) || variants.contains(&"bigint");
+                if wide && variants.contains(&"number") {
                     return None;
                 }
                 if !wide
@@ -555,7 +600,10 @@ impl<S> FieldSerializer<'_, S> {
         ]
         .contains(&id)
             && let Some(body) = self.1.record(self.2)
-            && record_fields(body).any(|(name, ty)| name.trim_matches('"') == key && ty == "number")
+            && self
+                .1
+                .fields(body)
+                .any(|(name, ty)| name.trim_matches('"') == key && ty == "number")
         {
             return Err(E::custom("wide integer declared as number"));
         }

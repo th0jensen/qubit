@@ -164,8 +164,13 @@ with an `Allow` header. Aborting a client call stops waiting for its result and 
 a mutation already sent.
 
 Use `bigint` for `u64`, `i64`, `u128`, and `i128` arguments. The plain client sends their exact
-decimal digits and requests `application/vnd.qubit.tagged+json`. The server tags wide integers
-as decimal strings (`"i7"`), ordinary strings with `s`, and raw JSON fragments with `r`.
+decimal digits and requests `application/vnd.qubit.tagged+json`. **Intermediaries must preserve
+request digits** in both the GET `args` parameter and the POST body. For example, parsing and
+reserializing a request with JavaScript's `JSON.parse` and `JSON.stringify` changes
+`9007199254740993` to `9007199254740992`. The server cannot recover the original value.
+
+In replies, the server tags wide integers as decimal strings (`"i7"`), ordinary strings with
+`s`, and raw JSON fragments with `r`.
 JSON reserialization preserves these tags, so the client returns `7n` even when an adjacent
 `usize` or `u32` returns `7`. Keep `Accept`, `Content-Type` and `Vary: Accept` intact. The
 client rejects successful responses without the negotiated media type, including responses
