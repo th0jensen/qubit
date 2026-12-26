@@ -13,7 +13,6 @@ crate-type = ["cdylib", "rlib"]
 futures = "0.3"
 qubit = { path = "../..", features = ["workers"] }
 serde = "1"
-ts-rs = { version = "12", default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"

@@ -116,6 +116,20 @@ asks Qubit to close open WebSockets. Dropping an individual service clone has no
 For tests that need to wait for cleanup, clone `handle` before creating the guard and await
 `handle.stopped()` after the guard and all service clones have dropped.
 
+## Derive TypeScript types (checkout)
+
+Use Qubit’s re-export to derive `TS` without adding `ts-rs` to your `Cargo.toml`:
+
+```rust
+#[derive(qubit::ts_rs::TS)]
+#[ts(crate = "qubit::ts_rs")]
+struct Reading(u8);
+```
+
+The `crate` attribute tells the generated code where to find `ts_rs`. The existing
+`#[qubit::ts]` shorthand sets this path for you. If you already depend on a
+compatible `ts-rs`, `#[derive(ts_rs::TS)]` still works.
+
 ## Plain HTTP for queries and mutations (checkout)
 
 Mount `axum::Router::new().nest("/plain", router.as_plain_http(ctx))` and use

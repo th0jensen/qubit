@@ -133,5 +133,11 @@ jobs:
         run: |
           cargo run --locked --example bindings > "$RUNNER_TEMP/native-bindings.ts"
           diff -u "$RUNNER_TEMP/native-bindings.ts" bindings.ts
+      - name: Verify TS derives without a direct ts-rs dependency
+        run: |
+          cargo metadata --locked --no-deps --format-version 1 |
+            jq -e 'all(.packages[].dependencies[]; .name != "ts-rs")'
+          grep -Fq 'export type Reading = number;' bindings.ts
+          grep -Fq 'readings: Subscription<[], Reading>' bindings.ts
       - name: Exercise the built Worker over the local workerd listener
         run: pnpm test

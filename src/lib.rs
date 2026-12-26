@@ -72,6 +72,8 @@ pub use dispatch::native::ShutdownGuard;
 pub use jsonrpsee::Extensions;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use jsonrpsee::server::ServerHandle;
+/// Derive `qubit::ts_rs::TS` with `#[ts(crate = "qubit::ts_rs")]` or use `#[qubit::ts]`.
+pub use ts_rs;
 
 #[doc(hidden)]
 #[path = "./private.rs"]

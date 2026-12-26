@@ -30,7 +30,8 @@ async fn countdown(_ctx: (), start: u8) -> impl Stream<Item = u8> {
     stream::iter((0..=start).rev())
 }
 
-#[derive(Clone, ts_rs::TS)]
+#[derive(Clone, qubit::ts_rs::TS)]
+#[ts(crate = "qubit::ts_rs")]
 struct Reading(u8);
 
 impl serde::Serialize for Reading {
