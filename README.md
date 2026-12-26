@@ -35,85 +35,77 @@ focus on building amazing applications.
 
 ## Getting Started
 
-1. Add the required dependencies
+### Start a Rust server
 
-```toml
-# Cargo.toml
-[dependencies]
-qubit = "1.0.0-beta.2"
+With stable Rust and Node.js 24 or newer (with npm), create a standalone project. No Qubit checkout is needed.
 
-serde = { version = "1.0", features = ["derive"] } # Required for serialisable types
-futures = "0.3" # Required for streaming functionality
-
-tokio = { version = "1.44", features = ["full"] }
-axum = "0.8"
-hyper = { version = "1.6", features = ["server"] }
+```sh
+cargo new --bin qubit-hello
+cd qubit-hello
+cargo add 'qubit@=1.0.0-beta.3' axum@0.8
+cargo add tokio@1 --features macros,rt-multi-thread,net
 ```
 
-```bash
-pnpm i @qubit-rs/client@latest
-```
-
-2. Create a Qubit handler
+Replace `src/main.rs` with:
 
 ```rs
 #[qubit::handler(query)]
 async fn hello_world() -> String {
     "Hello, world!".to_string()
 }
-```
 
-3. Define a qubit router and save the generated TS types
-```rs
 #[tokio::main]
 async fn main() {
-    // Define available handlers
     let router = qubit::Router::new().handler(hello_world);
-
-    // Write out TypeScript bindings
     router
         .as_codegen()
         .write_type("./bindings.ts", qubit::TypeScript::new())
         .unwrap();
+
+    let (service, handle) = router.as_rpc(()).into_service();
+    let app = axum::Router::new().nest_service("/rpc", service);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:9944").await.unwrap();
+    println!("Listening at http://127.0.0.1:9944/rpc");
+    axum::serve(listener, app).await.unwrap();
+    handle.stop().unwrap();
 }
 ```
 
-4. Attach the Qubit router to an Axum router, and start the server
-```rs
-// Create a service and handle
-let (qubit_service, qubit_handle) = router.as_rpc(()).into_service();
+Run the server from `qubit-hello`. It writes `bindings.ts` in the current directory at startup. Leave it running once it prints the listening address.
 
-// Nest into an Axum router at /rpc
-let axum_router = axum::Router::<()>::new().nest_service("/rpc", qubit_service);
-
-// Start a Hyper server
-axum::serve(
-    tokio::net::TcpListener::bind(("127.0.0.1", 9944))
-        .await
-        .unwrap(),
-    axum_router,
-)
-.await
-.unwrap();
-
-// Shutdown qubit
-qubit_handle.stop().unwrap();
+```sh
+cargo run
 ```
 
-5. Make requests from a TypeScript client
+### Call the query from TypeScript
+
+In a second terminal in the same `qubit-hello` directory, install the published client and the TypeScript compiler:
+
+```sh
+npm init -y
+npm install --save-exact @qubit-rs/client@0.5.0-beta.2
+npm install --save-dev typescript@5
+```
+
+Save this as `client.mts` beside `bindings.ts`. Node runs `.mts` as an ES module; the type-only import disappears at runtime.
 
 ```ts
-// Import transport from client, and generated server type
 import { build_client, http } from "@qubit-rs/client";
 import type { QubitServer } from "./bindings.ts";
 
-// Connect with the API
-const api = build_client<QubitServer>(http("http://localhost:9944/rpc"));
-
-// Call the handlers
+const api = build_client<QubitServer>(http("http://127.0.0.1:9944/rpc"));
 const message = await api.hello_world.query();
 console.log("received from server:", message);
 ```
+
+Check the call against the generated types, then run it:
+
+```sh
+npx tsc --noEmit --strict --module nodenext client.mts
+node client.mts
+```
+
+Expected output: `received from server: Hello, world!`. Stop the server with Ctrl+C.
 
 ## Examples
 
@@ -124,7 +116,6 @@ Checkout all the examples in the [`examples`](./examples) directory.
 | Feature            | Description                                                                                                                               |
 |--------------------|-------------------------------------------------------------------------------------------------------------------------------------------|
 | `ts-format`        | Format generated TypeScript types. *Note:* This adds a lot of dependencies.                                                               |
-| `ts-esm`           | Ensure `import` statements conform with the ES Modules spec by appending `.js` to paths. This likely isn't needed if a bundler is in use. |
 | `ts-serde-json`    | Add TypeScript support for `serde_json`.                                                                                                  |
 | `ts-chrono`        | Add TypeScript support for `chrono`.                                                                                                      |
 | `ts-bigdecimal`    | Add TypeScript support for `bigdecimal`.                                                                                                  |
