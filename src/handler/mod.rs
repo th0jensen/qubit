@@ -128,9 +128,14 @@ macro_rules! impl_handlers {
         $params.parse::<[(); 0]>().map(|_| ())
     };
     (parse_impl $params:ident $typed:ident -> [$($param_tys:ident,)*]) => {{
+        // Downstream crates can enable serde_json/arbitrary_precision without
+        // setting a Qubit feature. Only then can Number represent u128::MAX.
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        if $typed && let Some(value) = plain_json::buffered_floats(&$params) {
-            serde_json::from_value::<Self::Params>(value).map_err(|_| ErrorObjectOwned::from(jsonrpsee::types::ErrorCode::InvalidParams))
+        if $typed && serde_json::Number::from_u128(u128::MAX).is_some() {
+            #[allow(non_snake_case)]
+            let ($(plain_json::Argument($param_tys),)*) =
+                $params.parse::<($(plain_json::Argument<$param_tys>,)*)>()?;
+            Ok::<_, ErrorObjectOwned>(($($param_tys,)*))
         } else {
             $params.parse::<Self::Params>()
         }

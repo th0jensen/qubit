@@ -13,28 +13,90 @@ use ts_rs::{TS, TypeVisitor};
 #[derive(Clone)]
 pub(crate) struct WideIntegers;
 
-// With arbitrary_precision, serde_json presents decimal tokens to deserialize_any
-// as private maps. Serde buffers flattened fields and internally tagged payloads
-// via that entry point. Canonical Number values instead visit them as floats.
-pub(super) fn buffered_floats(params: &jsonrpsee::types::Params<'_>) -> Option<serde_json::Value> {
+pub(super) struct Argument<T>(pub T);
+
+impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for Argument<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let raw = <&RawValue>::deserialize(d)?;
+        // Decode each argument directly. A float elsewhere in the tuple must
+        // never change the precision or field validation of this argument.
+        match serde_json::from_str(raw.get()) {
+            Ok(value) => Ok(Self(value)),
+            Err(error) => buffered(raw.get())
+                .map(Self)
+                .ok_or_else(|| D::Error::custom(error)),
+        }
+    }
+}
+
+// With arbitrary_precision, serde_json presents decimals to deserialize_any as
+// private maps. Serde buffers flattened fields and internally tagged payloads
+// via that entry point. Try Number's own visitor before normalizing float tokens.
+fn buffered<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {
     use serde_json::{Number, Value};
-    // Only use Value when it can also hold every integer in the request.
-    Number::from_u128(u128::MAX)?;
-    let mut value: Value = params.parse().ok()?;
-    let mut found = false;
+    if !matches!(text.as_bytes()[0], b'{' | b'[') {
+        return None;
+    }
+    let mut value: Value = serde_json::from_str(text).ok()?;
+    if !has_decimal(&value) || !unique_fields(text) {
+        return None;
+    }
+    if let Ok(result) = T::deserialize(&value) {
+        return Some(result);
+    }
     let mut pending = vec![&mut value];
     while let Some(item) = pending.pop() {
         match item {
             Value::Array(items) => pending.extend(items),
             Value::Object(fields) => pending.extend(fields.values_mut()),
-            Value::Number(n) if n.is_f64() => {
-                *n = Number::from_f64(n.as_f64()?)?;
-                found = true;
-            }
+            Value::Number(n) if n.is_f64() => *n = Number::from_f64(n.as_f64()?)?,
             _ => {}
         }
     }
-    found.then_some(value)
+    serde_json::from_value(value).ok()
+}
+
+fn has_decimal(value: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match value {
+        Value::Array(items) => items.iter().any(has_decimal),
+        Value::Object(fields) => fields.values().any(has_decimal),
+        Value::Number(n) => n.is_f64(),
+        _ => false,
+    }
+}
+
+// Never retry through a map that silently dropped a field, even if the
+// duplicate is nested or escaped. Direct decoding keeps normal map semantics.
+fn unique_fields(text: &str) -> bool {
+    use serde::de::{MapAccess, Visitor};
+    struct Unique;
+    impl<'de> Visitor<'de> for Unique {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an object with unique fields")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut seen = HashSet::new();
+            while let Some((key, value)) = map.next_entry::<String, &RawValue>()? {
+                if !seen.insert(key) || !unique_fields(value.get()) {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+    }
+    match text.as_bytes()[0] {
+        b'{' => serde::Deserializer::deserialize_map(
+            &mut serde_json::Deserializer::from_str(text),
+            Unique,
+        )
+        .unwrap_or(false),
+        b'[' => serde_json::from_str::<Vec<&RawValue>>(text)
+            .is_ok_and(|items| items.iter().all(|item| unique_fields(item.get()))),
+        _ => true,
+    }
 }
 
 #[derive(Clone)]

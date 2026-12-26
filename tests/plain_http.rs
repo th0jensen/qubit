@@ -294,6 +294,105 @@ async fn normalized_numbers_use_the_rust_destination_type() {
 }
 
 #[tokio::test]
+#[cfg(feature = "ts-serde-json")]
+async fn typed_mixed_arguments_preserve_fields_and_decimal_precision() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static WRITES: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    struct Row {
+        id: u64,
+        size: usize,
+    }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    #[serde(tag = "kind")]
+    enum Event {
+        Rate { rate: f64 },
+    }
+    #[qubit::handler(mutation)]
+    fn store(_ctx: (), row: Row, rate: f64) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        format!("{}:{}:{rate}", row.id, row.size)
+    }
+    #[qubit::handler(mutation)]
+    async fn later(_ctx: (), row: Row, rate: f64) -> String {
+        store((), row, rate)
+    }
+    #[qubit::handler(mutation)]
+    fn mixed(_ctx: (), n: serde_json::Number, data: Value, event: Event, wide: u128) -> String {
+        let Event::Rate { rate } = event;
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        format!("{n}:{}:{rate}:{wide}", data["amount"])
+    }
+    let app = Router::new()
+        .handler(store)
+        .handler(later)
+        .handler(mixed)
+        .as_plain_http(());
+    let post = async |path: &str, body: String, expected: Option<String>| {
+        let before = WRITES.load(Ordering::SeqCst);
+        let req = Request::post(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/vnd.qubit.tagged+json")
+            .body(Body::from(body))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let value: Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 1024).await.unwrap()).unwrap();
+        assert_eq!(
+            WRITES.load(Ordering::SeqCst) - before,
+            usize::from(expected.is_some()),
+            "{path}: {value}"
+        );
+        if let Some(expected) = expected {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(value, format!("s{expected}"));
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(value["code"], -32602);
+        }
+    };
+    for path in ["/store", "/later"] {
+        for rate in ["1", "1.25", "9007199254740992"] {
+            post(
+                path,
+                format!(r#"[{{"id":11,"id":12,"size":7}},{rate}]"#),
+                None,
+            )
+            .await;
+            post(
+                path,
+                format!(r#"[{{"id":11,"size":7}},{rate}]"#),
+                Some(format!("11:7:{rate}")),
+            )
+            .await;
+        }
+    }
+    for decimal in ["9007199254740993.0", "1.234567890123456789", "1.2300"] {
+        let expected: serde_json::Number = serde_json::from_str(decimal).unwrap();
+        let args = |event: &str| {
+            format!(
+                r#"[{decimal},{{"amount":{decimal}}},{event},{}]"#,
+                u128::MAX
+            )
+        };
+        post(
+            "/mixed",
+            args(r#"{"kind":"Rate","rate":1.25}"#),
+            Some(format!("{expected}:{expected}:1.25:{}", u128::MAX)),
+        )
+        .await;
+        post(
+            "/mixed",
+            args(r#"{"kind":"Rate","rate":1.25,"rate":2.5}"#),
+            None,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 #[cfg(target_pointer_width = "64")]
 async fn typed_intersections_preserve_the_selected_numeric_binding() {
     use std::{
