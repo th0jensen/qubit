@@ -82,6 +82,12 @@ impl<Ctx> RpcModule<Ctx> {
 
 #[cfg(feature = "workers")]
 impl<Ctx: Send + Sync + 'static> RpcModule<Ctx> {
+    /// Cache all methods once per Worker isolate. Open a separate session per socket.
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub fn into_socket(self) -> crate::SocketRpc {
+        crate::SocketRpc(self.module.into())
+    }
+
     /// Keep only actual unary callbacks, including when a stream was annotated as a query.
     /// Build once per isolate, before serving fetch events.
     pub fn into_unary(self) -> crate::UnaryRpc {
@@ -107,7 +113,6 @@ impl<Ctx: Send + Sync + 'static> RpcModule<Ctx> {
             conn,
             extensions,
             response_limit: usize::MAX,
-            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             subscriptions: None,
         })
     }

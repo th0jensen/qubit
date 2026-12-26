@@ -7,7 +7,7 @@ pub mod ts;
 
 use futures::{Stream, StreamExt};
 use jsonrpsee::{
-    DisconnectError, RpcModule, SubscriptionCloseResponse, SubscriptionMessage,
+    RpcModule, SubscriptionCloseResponse, SubscriptionMessage,
     types::{ErrorObjectOwned, Params, ResponsePayload},
 };
 use serde::Deserialize;
@@ -310,57 +310,94 @@ fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
     let notif_method_name = format!("{method_name}_notif");
     let unsub_method_name = format!("{method_name}_unsub");
 
-    module
-        .register_subscription(
-            Box::leak(method_name.into_boxed_str()),
-            Box::leak(notif_method_name.into_boxed_str()),
-            Box::leak(unsub_method_name.into_boxed_str()),
-            move |params, pending, ctx, extensions| {
-                let f = handler.clone();
+    let subscribe = move |params: Params<'static>,
+                          pending: jsonrpsee::PendingSubscriptionSink,
+                          ctx: std::sync::Arc<Ctx>,
+                          extensions: http::Extensions| {
+        let f = handler.clone();
 
-                async move {
-                    let ctx =
-                        match T::Ctx::from_request_extensions((*ctx).clone(), extensions).await {
-                            Ok(ctx) => ctx,
-                            Err(e) => {
-                                pending.reject(e).await;
-                                return SubscriptionCloseResponse::None;
-                            }
-                        };
-
-                    let call = match f.prepare_call(ctx, params) {
-                        Ok(call) => call,
-                        Err(err) => {
-                            pending.reject(err).await;
-                            return SubscriptionCloseResponse::None;
-                        }
-                    };
-                    let Ok(sink) = pending.accept().await else {
-                        return SubscriptionCloseResponse::None;
-                    };
-
-                    // Track the number of items emitted through the subscription
-                    let mut count = 0;
-                    let subscription_id = sink.subscription_id();
-
-                    let mut stream = pin!(into_future(call()).await);
-
-                    while let Some(item) = stream.next().await {
-                        let item = serde_json::value::to_raw_value(&item.transform()).unwrap();
-                        if let Some(DisconnectError(..)) = sink.send(item).await.err() {
-                            break;
-                        };
-                        count += 1;
-                    }
-
-                    // Notify that stream is closing
-                    SubscriptionCloseResponse::Notif(SubscriptionMessage::from(
-                        serde_json::value::to_raw_value(
-                            &json!({ "close_stream": subscription_id, "count": count }),
-                        )
-                        .unwrap(),
-                    ))
+        async move {
+            let ctx = match T::Ctx::from_request_extensions((*ctx).clone(), extensions).await {
+                Ok(ctx) => ctx,
+                Err(e) => {
+                    pending.reject(e).await;
+                    return SubscriptionCloseResponse::None;
                 }
+            };
+
+            let call = match f.prepare_call(ctx, params) {
+                Ok(call) => call,
+                Err(err) => {
+                    pending.reject(err).await;
+                    return SubscriptionCloseResponse::None;
+                }
+            };
+            let Ok(sink) = pending.accept().await else {
+                return SubscriptionCloseResponse::None;
+            };
+
+            let produce = async {
+                let mut count = 0;
+                let mut stream = pin!(into_future(call()).await);
+                while let Some(item) = stream.next().await {
+                    let item = serde_json::value::to_raw_value(&item.transform());
+                    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+                    let Ok(item) = item else { break };
+                    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+                    let item = item.unwrap();
+                    if sink.send(item).await.is_err() {
+                        break;
+                    }
+                    count += 1;
+                }
+                SubscriptionMessage::from(
+                    serde_json::value::to_raw_value(
+                        &json!({ "close_stream": sink.subscription_id(), "count": count }),
+                    )
+                    .unwrap(),
+                )
+            };
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            return SubscriptionCloseResponse::Notif(produce.await);
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            {
+                // Raw registration doesn't send the close marker. Cancel even during
+                // async setup or when an idle stream never produces another item.
+                futures::future::select(
+                    pin!(sink.closed()),
+                    pin!(async {
+                        let _ = sink.send(produce.await).await;
+                    }),
+                )
+                .await;
+                SubscriptionCloseResponse::None
+            }
+        }
+    };
+    let name = Box::leak(method_name.into_boxed_str());
+    let notif = Box::leak(notif_method_name.into_boxed_str());
+    let unsub = Box::leak(unsub_method_name.into_boxed_str());
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    module
+        .register_subscription(name, notif, unsub, subscribe)
+        .unwrap();
+    // jsonrpsee's high-level registration spawns on a Tokio runtime.
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    module
+        .register_subscription_raw(
+            name,
+            notif,
+            unsub,
+            move |params, pending, ctx, extensions| {
+                let connection = extensions.get::<jsonrpsee::MethodSink>().cloned();
+                let task = subscribe(params.into_owned(), pending, ctx, extensions.clone());
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Some(connection) = connection {
+                        futures::future::select(pin!(connection.closed()), pin!(task)).await;
+                    } else {
+                        task.await;
+                    }
+                });
             },
         )
         .unwrap();

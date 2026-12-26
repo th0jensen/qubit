@@ -1,4 +1,4 @@
-# Unary HTTP on Workers
+# HTTP and WebSockets on Workers
 
 This example uses the standard Qubit HTTP client and router. `worker_handler!(difference)` supplies the same macro-generated name, kind and parameter names on Workers that Qubit discovers through the linker on native targets. The async Rust function is still directly callable. `into_unary()` builds a reusable dispatch table from jsonrpsee's registered methods; build it once per isolate because registration allocates permanent method names.
 
@@ -22,6 +22,22 @@ sh build.sh
 cargo run --locked --example bindings | diff -u - bindings.ts
 pnpm test
 ```
+
+## WebSocket subscriptions
+
+To opt in, cache `router().as_rpc(()).into_socket()` once per Wasm isolate. On each upgrade, call `connect` with a frame sender, pass text frames to `message`, and drop the session on close or error. See `Session` in `src/lib.rs` and `upgrade()` in `worker.js`. HTTP-only adapters can keep using `into_unary()` alone.
+
+Use `ws()` for the entire subscription, including the initial call and unsubscribe. The socket also accepts unary calls. Each frame carries one JSON-RPC request with an `id`. Use HTTP for batches and notifications. Sessions live only on the current connection and do not resume on reconnect.
+
+```js
+import { build_client, ws } from "@qubit-rs/client";
+
+const transport = ws("ws://127.0.0.1:8787/rpc");
+const api = build_client(transport);
+api.countdown.subscribe(3, { on_data: console.log, on_error: console.error, on_end: transport.close });
+```
+
+The subscription test uses a second socket to check that unsubscribe and disconnect drop idle `watch` streams. The `active` counter is local to the example isolate.
 
 ## Limits
 

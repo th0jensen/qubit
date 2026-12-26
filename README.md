@@ -143,7 +143,7 @@ fields when the union also contains objects, aliases or `number`.
 
 Checkout all the examples in the [`examples`](./examples) directory.
 
-The [Workers example](./examples/workers) serves unary HTTP calls, notifications and batches in local `workerd`. Its build writes TypeScript bindings from the same Wasm module it serves.
+The [Workers example](./examples/workers) serves HTTP calls, notifications and batches plus opt-in WebSocket subscriptions in local `workerd`. Its build writes TypeScript bindings from the same Wasm module it serves.
 
 ### OpenRPC export (prototype)
 
@@ -187,7 +187,7 @@ handles parameters and results without field mapping.
 
 | Feature            | Description                                                                                                                               |
 |--------------------|-------------------------------------------------------------------------------------------------------------------------------------------|
-| `workers`          | Enable unary dispatch for Workers (`wasm32-unknown-unknown`). Native HTTP and WebSocket support stays enabled on native targets. |
+| `workers`          | Enable HTTP dispatch and optional WebSocket sessions for Workers (`wasm32-unknown-unknown`). Native HTTP and WebSocket support stays enabled on native targets. |
 | `ts-format`        | Format generated TypeScript types. *Note:* This adds a lot of dependencies.                                                               |
 | `ts-serde-json`    | Add TypeScript support for `serde_json`.                                                                                                  |
 | `ts-chrono`        | Add TypeScript support for `chrono`.                                                                                                      |

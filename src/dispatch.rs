@@ -36,7 +36,6 @@ pub(crate) struct Dispatch {
     pub conn: ConnectionId,
     pub extensions: Extensions,
     pub response_limit: usize,
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub subscriptions: Option<(jsonrpsee::MethodSink, jsonrpsee::BoundedSubscriptions)>,
 }
 
@@ -61,7 +60,6 @@ impl Dispatch {
                 )
                 .await
             }
-            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             Some(MethodCallback::Subscription(cb)) if self.subscriptions.is_some() => {
                 let (sink, limit) = self.subscriptions.as_ref().unwrap();
                 let Some(permit) = limit.acquire() else {
@@ -77,14 +75,13 @@ impl Dispatch {
                     sink.clone(),
                     jsonrpsee::SubscriptionState {
                         conn_id: self.conn,
-                        id_provider: &jsonrpsee::server::RandomIntegerIdProvider,
+                        id_provider: &jsonrpsee::core::id_providers::RandomIntegerIdProvider,
                         subscription_permit: permit,
                     },
                     ext,
                 )
                 .await
             }
-            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             Some(MethodCallback::Unsubscription(cb)) if self.subscriptions.is_some() => {
                 cb(id, params, self.conn, self.response_limit, ext)
             }

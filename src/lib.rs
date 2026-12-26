@@ -9,13 +9,17 @@ mod util;
 mod workers;
 #[cfg(feature = "workers")]
 pub use workers::UnaryRpc;
+#[cfg(all(feature = "workers", target_arch = "wasm32", target_os = "unknown"))]
+mod worker_socket;
+#[cfg(all(feature = "workers", target_arch = "wasm32", target_os = "unknown"))]
+pub use worker_socket::{SocketRpc, WorkerSocket};
 
 #[cfg(all(
     target_arch = "wasm32",
     target_os = "unknown",
     not(feature = "workers")
 ))]
-compile_error!("Enable the `workers` feature for unary HTTP on wasm32-unknown-unknown");
+compile_error!("Enable the `workers` feature on wasm32-unknown-unknown");
 
 /// Register the annotated function with its static metadata on Workers.
 #[cfg(all(feature = "workers", target_arch = "wasm32", target_os = "unknown"))]
