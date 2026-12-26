@@ -66,6 +66,22 @@ test('an unexpected disconnect reconnects and serves queued requests', async (t)
   transport.close();
 });
 
+test('a rejected subscription delivers an Error with the JSON-RPC rejection as its cause', async (t) => {
+  const fixture = sockets(t);
+  const transport = ws('ws://example.test', fixture);
+  const [peer] = fixture.instances;
+  peer.dispatchEvent(new Event('open'));
+  const api = build_client(transport);
+  const failed = new Promise(resolve => api.countdown.subscribe('bad', { on_error: resolve }));
+  const rejection = { code: -32602, message: 'Invalid params', data: 'trailing characters at line 1 column 2' };
+  peer.message({ id: peer.sent[0].id, error: rejection });
+  const error = await failed;
+  assert.ok(error instanceof Error);
+  assert.equal(error.message, rejection.message);
+  assert.deepEqual(error.cause, rejection);
+  transport.close();
+});
+
 test('closing inside a subscriber stops buffered and later notifications', (t) => {
   const fixture = sockets(t);
   const transport = ws('ws://example.test', fixture);

@@ -29,6 +29,12 @@ function get_handlers(handler: StreamHandler<unknown>): StreamHandlers<unknown> 
   return { on_data, on_error, on_end };
 }
 
+function subscription_error(cause: unknown): Error {
+  if (cause instanceof Error) return cause;
+  const message = cause && typeof cause === "object" && "message" in cause ? cause.message : undefined;
+  return new Error(typeof message === "string" ? message : "Subscription failed", { cause });
+}
+
 /**
  * Determines if the provided type has a nested object, or is just made up of functions.
  */
@@ -134,12 +140,14 @@ export function build_client<Server, TPlugins extends Plugins>(
           return () => {
             remove();
             const unsubscribe_method = [...method.slice(0, -1), `${method.at(-1)}_unsub`];
-            send(unsubscribe_method, client.query, [subscription_id]).catch(on_error);
+            send(unsubscribe_method, client.query, [subscription_id]).catch((error) =>
+              on_error(subscription_error(error)),
+            );
             on_end();
           };
         })
         .catch((error) => {
-          on_error(error);
+          on_error(subscription_error(error));
         });
 
       let ended = false;

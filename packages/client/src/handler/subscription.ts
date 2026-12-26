@@ -1,5 +1,6 @@
 export type StreamHandlers<T> = {
   on_data: (data: T) => void;
+  /** For a JSON-RPC rejection, `error.cause` contains the server's code, message, and data. */
   on_error: (error: Error) => void;
   on_end: () => void;
 };
