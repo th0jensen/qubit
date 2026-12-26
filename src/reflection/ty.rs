@@ -8,7 +8,7 @@ use ts_rs::{Config, TS};
 pub struct CodegenType(String);
 
 impl CodegenType {
-    pub fn from_type_with_definition<T: TS + 'static + ?Sized>() -> (Self, String) {
+    pub fn from_type_with_definition<T: TS + 'static + ?Sized>() -> (Self, String, &'static str) {
         // Generate the declaration, which includes `type ... =`, and any generic
         // parameters.
         let declaration = T::decl(&Config::default());
@@ -21,7 +21,12 @@ impl CodegenType {
 
         let name = name.strip_prefix("type").unwrap().trim().to_string();
 
-        (Self(name), definition)
+        (Self(name), definition, std::any::type_name::<T>())
+    }
+
+    /// Generic parameters are not part of the declared identifier.
+    pub(crate) fn identifier(&self) -> &str {
+        self.0.split('<').next().unwrap().trim()
     }
 
     pub fn from_type<T: TS + 'static + ?Sized>() -> Self {

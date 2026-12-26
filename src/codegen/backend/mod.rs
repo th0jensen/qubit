@@ -23,6 +23,11 @@ pub trait Backend<W: Write> {
     /// Produce the type backend.
     fn get_type_backend(&self) -> &Self::TypeBackend;
 
+    /// Check the input before opening a file or emitting any stages. May run more than once.
+    fn validate(&self, _codegen: &Codegen) -> std::io::Result<()> {
+        Ok(())
+    }
+
     /// Generate the complete output. By default, stream each stage directly to the writer.
     fn generate(&self, codegen: &Codegen, writer: &mut W) -> std::io::Result<()>
     where

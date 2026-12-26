@@ -45,6 +45,7 @@ impl CodegenModule {
         output_path: impl AsRef<Path>,
         backend: impl Backend<File>,
     ) -> std::io::Result<()> {
+        backend.validate(&self.0)?;
         let mut file = OpenOptions::new()
             .write(true)
             .create(true)

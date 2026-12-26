@@ -208,6 +208,70 @@ fn extra_types_are_sorted_and_shared_with_handlers() {
 }
 
 #[test]
+fn conflicting_types_leave_existing_bindings_intact() {
+    mod actual {
+        #[derive(Clone, ts_rs::TS, serde::Serialize)]
+        pub struct User {
+            pub name: String,
+        }
+    }
+    mod other {
+        #[derive(ts_rs::TS, serde::Serialize)]
+        pub struct User {
+            pub age: u32,
+        }
+    }
+    #[handler(query)]
+    fn user() -> actual::User {
+        actual::User { name: "Ada".into() }
+    }
+
+    let router = Router::<()>::new().handler(user);
+    let codegen = router.as_codegen().with_type::<other::User>();
+    let path = std::env::temp_dir().join(format!("qubit-conflict-{}.ts", std::process::id()));
+    std::fs::write(&path, "previous bindings").unwrap();
+    let result = codegen.write_type(&path, TypeScript::new());
+    let contents = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(contents, "previous bindings");
+    let message = result.unwrap_err().to_string();
+    assert!(
+        message.contains("actual::User") && message.contains("other::User"),
+        "{message}"
+    );
+    let error = router
+        .as_codegen()
+        .generate_type(TypeScript::new().with_router_name("User"))
+        .unwrap_err();
+    assert!(error.to_string().contains("User") && error.to_string().contains("router"));
+}
+
+#[test]
+fn only_emitted_imports_reserve_names() {
+    #[derive(ts_rs::TS, serde::Serialize)]
+    #[ts(rename = "Query")]
+    struct Page<T>(T);
+    #[handler(query)]
+    fn count() -> u32 {
+        0
+    }
+
+    let router = Router::<()>::new();
+    router
+        .as_codegen()
+        .with_type::<Page<u32>>()
+        .generate_type(TypeScript::new())
+        .unwrap();
+    let error = router
+        .handler(count)
+        .as_codegen()
+        .with_type::<Page<u32>>()
+        .generate_type(TypeScript::new())
+        .unwrap_err();
+    assert!(error.to_string().contains("Query") && error.to_string().contains("import"));
+}
+
+#[test]
 fn imports_follow_nested_handlers() {
     #[handler(mutation)]
     fn save() {}

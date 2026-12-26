@@ -61,6 +61,7 @@ impl Codegen {
         writer: &mut W,
         backend: &B,
     ) -> std::io::Result<()> {
+        backend.validate(self)?;
         backend.begin_with_codegen(writer, self)?;
 
         for stage in B::STAGES {
@@ -107,7 +108,7 @@ impl Codegen {
                     let mut definitions: Vec<_> =
                         self.dependent_types.definitions.values().collect();
                     definitions.sort_unstable();
-                    for (name, definition) in definitions {
+                    for (name, definition, _) in definitions {
                         type_backend.write_type(name, definition, writer)?;
                     }
 

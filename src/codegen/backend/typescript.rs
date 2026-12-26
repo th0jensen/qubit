@@ -1,4 +1,7 @@
-use std::io::Write;
+use std::{
+    collections::BTreeMap,
+    io::{self, Write},
+};
 
 use crate::{
     Codegen,
@@ -67,6 +70,29 @@ impl<W: Write> Backend<W> for TypeScript {
         self
     }
 
+    fn validate(&self, codegen: &Codegen) -> io::Result<()> {
+        let mut names = BTreeMap::new();
+        let mut register = |name, source| {
+            if let Some(previous) = names.insert(name, source) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("conflicting TypeScript name `{name}`: {previous} and {source}"),
+                ));
+            }
+            Ok(())
+        };
+        register(self.router_name.split('<').next().unwrap().trim(), "router")?;
+        if self.include_preamble {
+            for import in imports(Some(&codegen.tree)) {
+                register(import, "@qubit-rs/client import")?;
+            }
+        }
+        for (name, _, source) in codegen.dependent_types.definitions.values() {
+            register(name.identifier(), *source)?;
+        }
+        Ok(())
+    }
+
     #[cfg(feature = "ts-format")]
     fn generate(&self, codegen: &Codegen, writer: &mut W) -> std::io::Result<()> {
         use dprint_plugin_typescript::{
@@ -89,24 +115,35 @@ impl<W: Write> Backend<W> for TypeScript {
     }
 
     fn begin_with_codegen(&self, writer: &mut W, codegen: &Codegen) -> std::io::Result<()> {
-        fn uses(node: &Node<HandlerCodegen>, kind: HandlerKind) -> bool {
-            node.items.values().any(|handler| handler.kind == kind)
-                || node.children.values().any(|child| uses(child, kind))
-        }
-
-        self.write_preamble(writer, |kind| uses(&codegen.tree, kind))
+        self.write_preamble(writer, Some(&codegen.tree))
     }
 
     fn begin(&self, writer: &mut W) -> std::io::Result<()> {
-        self.write_preamble(writer, |_| true)
+        self.write_preamble(writer, None)
     }
+}
+
+fn imports(tree: Option<&Node<HandlerCodegen>>) -> impl Iterator<Item = &'static str> {
+    fn uses(node: &Node<HandlerCodegen>, kind: HandlerKind) -> bool {
+        node.items.values().any(|handler| handler.kind == kind)
+            || node.children.values().any(|child| uses(child, kind))
+    }
+
+    [
+        HandlerKind::Query,
+        HandlerKind::Mutation,
+        HandlerKind::Subscription,
+    ]
+    .into_iter()
+    .filter(move |&kind| tree.is_none_or(|node| uses(node, kind)))
+    .map(kind_name)
 }
 
 impl TypeScript {
     fn write_preamble(
         &self,
         writer: &mut impl Write,
-        uses: impl Fn(HandlerKind) -> bool,
+        tree: Option<&Node<HandlerCodegen>>,
     ) -> std::io::Result<()> {
         if self.include_preamble {
             writeln!(writer, "/* eslint-disable */")?;
@@ -116,16 +153,7 @@ impl TypeScript {
             writeln!(writer, "{QUBIT_HEADER}")?;
             writeln!(writer, "*/")?;
 
-            let imports = [
-                HandlerKind::Query,
-                HandlerKind::Mutation,
-                HandlerKind::Subscription,
-            ]
-            .into_iter()
-            .filter(|&kind| uses(kind))
-            .map(kind_name)
-            .collect::<Vec<_>>()
-            .join(", ");
+            let imports = imports(tree).collect::<Vec<_>>().join(", ");
             if !imports.is_empty() {
                 writeln!(
                     writer,

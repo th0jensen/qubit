@@ -12,7 +12,7 @@ pub struct DependentTypes {
     /// Tracks all types that have already been analysed, to prevent duplicated types or loops.
     pub visited_types: BTreeSet<TypeId>,
     /// Collection of captured definitions, and the type that they stemmed from.
-    pub definitions: BTreeMap<TypeId, (CodegenType, String)>,
+    pub definitions: BTreeMap<TypeId, (CodegenType, String, &'static str)>,
 }
 
 impl DependentTypes {
