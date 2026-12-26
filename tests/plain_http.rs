@@ -61,6 +61,46 @@ async fn plain_http_preserves_large_json_integers() {
 }
 
 #[tokio::test]
+#[cfg(feature = "ts-serde-json")]
+async fn typed_json_numbers_reject_unsafe_integers() {
+    #[qubit::handler(query)]
+    fn number(_ctx: (), decimal: String) -> serde_json::Number {
+        decimal.parse().unwrap()
+    }
+    let app = Router::new().handler(number).as_plain_http(());
+    for (decimal, safe) in [
+        ("1.25", true),
+        ("9007199254740991", true),
+        ("9007199254740993", false),
+        ("-9007199254740993", false),
+    ] {
+        for typed in [true, false] {
+            let mut request = Request::get(format!("/number?args=%5B%22{decimal}%22%5D"));
+            if typed {
+                request = request.header(header::ACCEPT, "application/vnd.qubit.tagged+json");
+            }
+            let res = app
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = res.status();
+            let body = to_bytes(res.into_body(), 1024).await.unwrap();
+            if typed && !safe {
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap()["code"],
+                    -32603
+                );
+            } else {
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(body.as_ref(), decimal.as_bytes());
+            }
+        }
+    }
+}
+
+#[tokio::test]
 #[cfg(target_pointer_width = "64")]
 async fn typed_mutations_validate_integers_before_writing() {
     use std::sync::atomic::{AtomicUsize, Ordering};

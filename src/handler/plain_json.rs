@@ -80,6 +80,25 @@ impl Formatter for WideJson {
             write!(writer, "\"i{n}\"")
         }
     }
+    // Feature unification can enable serde_json/arbitrary_precision downstream.
+    // Number then writes decimal text instead of invoking serialize_{i,u}64.
+    fn write_number_str<W: ?Sized + Write>(
+        &mut self,
+        writer: &mut W,
+        value: &str,
+    ) -> io::Result<()> {
+        if !self.in_key
+            && !value.contains(['.', 'e', 'E'])
+            && !value
+                .parse::<i64>()
+                .is_ok_and(|n| n.unsigned_abs() < 1 << 53)
+        {
+            return Err(io::Error::other(
+                "integer exceeds JavaScript's safe number range",
+            ));
+        }
+        writer.write_all(value.as_bytes())
+    }
     // Raw JSON has no binding metadata. Keep it outside the tagged namespace.
     fn write_raw_fragment<W: ?Sized + Write>(
         &mut self,
