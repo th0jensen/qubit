@@ -4,7 +4,7 @@ use std::fmt::Display;
 
 use ts_rs::{Config, TS};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CodegenType(String);
 
 impl CodegenType {

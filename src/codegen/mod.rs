@@ -87,7 +87,11 @@ impl Codegen {
                     let type_backend = backend.get_type_backend();
                     type_backend.begin(writer)?;
 
-                    for (name, definition) in self.dependent_types.definitions.values() {
+                    // TypeId identifies a definition, but its ordering can change between builds.
+                    let mut definitions: Vec<_> =
+                        self.dependent_types.definitions.values().collect();
+                    definitions.sort_unstable();
+                    for (name, definition) in definitions {
                         type_backend.write_type(name, definition, writer)?;
                     }
 
