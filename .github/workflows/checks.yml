@@ -37,6 +37,7 @@ jobs:
       - uses: pnpm/setup@v2
         with:
           cache: true
+          runtime: node@24
       - name: Build client package
         run: pnpm build
         working-directory: packages/client
@@ -47,6 +48,9 @@ jobs:
         if: ${{ matrix.dir == 'packages/client' }}
         run: pnpm test
         working-directory: packages/client
+      - name: Test the built client against the Rust WebSocket server
+        if: ${{ matrix.dir == 'packages/client' }}
+        run: cargo test --locked --test websocket -- --include-ignored
 
   clippy:
     strategy:
