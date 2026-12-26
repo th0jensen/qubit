@@ -1,9 +1,19 @@
 use std::io::Write;
 
 use crate::{
+    Codegen,
     codegen::{Backend, BackendStage, HandlerBackend, HandlerCodegen, QUBIT_HEADER, TypeBackend},
     reflection::{handler::HandlerKind, ty::CodegenType},
+    util::Node,
 };
+
+fn kind_name(kind: HandlerKind) -> &'static str {
+    match kind {
+        HandlerKind::Query => "Query",
+        HandlerKind::Mutation => "Mutation",
+        HandlerKind::Subscription => "Subscription",
+    }
+}
 
 /// TypeScript implementation of Qubit type generation.
 pub struct TypeScript {
@@ -57,7 +67,26 @@ impl<W: Write> Backend<W> for TypeScript {
         self
     }
 
-    fn begin(&self, writer: &mut W) -> Result<(), std::io::Error> {
+    fn begin_with_codegen(&self, writer: &mut W, codegen: &Codegen) -> std::io::Result<()> {
+        fn uses(node: &Node<HandlerCodegen>, kind: HandlerKind) -> bool {
+            node.items.values().any(|handler| handler.kind == kind)
+                || node.children.values().any(|child| uses(child, kind))
+        }
+
+        self.write_preamble(writer, |kind| uses(&codegen.tree, kind))
+    }
+
+    fn begin(&self, writer: &mut W) -> std::io::Result<()> {
+        self.write_preamble(writer, |_| true)
+    }
+}
+
+impl TypeScript {
+    fn write_preamble(
+        &self,
+        writer: &mut impl Write,
+        uses: impl Fn(HandlerKind) -> bool,
+    ) -> std::io::Result<()> {
         if self.include_preamble {
             writeln!(writer, "/* eslint-disable */")?;
             writeln!(writer, "// @ts-nocheck")?;
@@ -66,10 +95,22 @@ impl<W: Write> Backend<W> for TypeScript {
             writeln!(writer, "{QUBIT_HEADER}")?;
             writeln!(writer, "*/")?;
 
-            writeln!(
-                writer,
-                r#"import type {{ Query, Mutation, Subscription }} from "@qubit-rs/client";"#
-            )?;
+            let imports = [
+                HandlerKind::Query,
+                HandlerKind::Mutation,
+                HandlerKind::Subscription,
+            ]
+            .into_iter()
+            .filter(|&kind| uses(kind))
+            .map(kind_name)
+            .collect::<Vec<_>>()
+            .join(", ");
+            if !imports.is_empty() {
+                writeln!(
+                    writer,
+                    r#"import type {{ {imports} }} from "@qubit-rs/client";"#
+                )?;
+            }
         }
 
         Ok(())
@@ -101,11 +142,7 @@ impl<W: Write> HandlerBackend<W> for TypeScript {
     }
 
     fn write_handler(&self, handler: &HandlerCodegen, writer: &mut W) -> std::io::Result<()> {
-        let kind = match handler.kind {
-            HandlerKind::Query => "Query",
-            HandlerKind::Mutation => "Mutation",
-            HandlerKind::Subscription => "Subscription",
-        };
+        let kind = kind_name(handler.kind);
 
         let params = handler
             .params

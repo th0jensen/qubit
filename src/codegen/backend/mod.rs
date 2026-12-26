@@ -2,7 +2,7 @@ mod typescript;
 
 use std::io::Write;
 
-use crate::{HandlerCodegen, reflection::ty::CodegenType};
+use crate::{Codegen, HandlerCodegen, reflection::ty::CodegenType};
 
 pub use self::typescript::TypeScript;
 
@@ -22,6 +22,11 @@ pub trait Backend<W: Write> {
     fn get_handler_backend(&self) -> &Self::HandlerBackend;
     /// Produce the type backend.
     fn get_type_backend(&self) -> &Self::TypeBackend;
+
+    /// Start generation with the router context. Defaults to the existing [`Backend::begin`] hook.
+    fn begin_with_codegen(&self, writer: &mut W, _codegen: &Codegen) -> std::io::Result<()> {
+        self.begin(writer)
+    }
 
     /// Optional hook which will be called at the beginning of code generation.
     #[allow(unused)]

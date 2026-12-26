@@ -53,7 +53,7 @@ impl Codegen {
         writer: &mut W,
         backend: B,
     ) -> std::io::Result<()> {
-        backend.begin(writer)?;
+        backend.begin_with_codegen(writer, self)?;
 
         for stage in B::STAGES {
             match stage {

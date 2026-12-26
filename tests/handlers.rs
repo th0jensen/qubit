@@ -171,4 +171,30 @@ fn extra_types_are_sorted_and_shared_with_handlers() {
         .filter_map(|line| line.strip_prefix("export type ")?.split_whitespace().next())
         .collect();
     assert_eq!(names, ["Alpha", "Middle", "Zebra", "QubitServer"]);
+    assert!(output.contains(r#"import type { Query } from "@qubit-rs/client";"#));
+}
+
+#[test]
+fn imports_follow_nested_handlers() {
+    #[handler(mutation)]
+    fn save() {}
+    #[handler(subscription)]
+    fn changes() -> impl futures::Stream<Item = u32> {
+        futures::stream::iter([])
+    }
+
+    let router = Router::<()>::new();
+    let empty = router
+        .as_codegen()
+        .generate_type(TypeScript::new())
+        .unwrap();
+    assert!(!empty.contains("@qubit-rs/client"));
+
+    let nested = router
+        .handler(save)
+        .nest("events", Router::new().handler(changes))
+        .as_codegen()
+        .generate_type(TypeScript::new())
+        .unwrap();
+    assert!(nested.contains(r#"import type { Mutation, Subscription } from "@qubit-rs/client";"#));
 }
