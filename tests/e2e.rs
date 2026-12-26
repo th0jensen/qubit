@@ -107,12 +107,32 @@ fn lookup(_ctx: (), page: Option<Page<String>>) -> (Option<Page<String>>, bool) 
     (page, found)
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "requires TypeScript and a built workspace client"]
-fn strict_typescript_bindings() {
+async fn strict_typescript_bindings() {
+    #[qubit::handler(query)]
+    fn numbers() -> Vec<u32> {
+        vec![3, 7]
+    }
+
+    #[qubit::ts]
+    #[derive(serde::Serialize)]
+    #[ts(rename = "Array")]
+    struct Shadow<T> {
+        item: T,
+    }
+
     let router = Router::new()
         .nest("catalog", Router::new().handler(lookup))
+        .handler(numbers)
         .handler(ping);
+    let result: serde_json::Value = router
+        .as_rpc(())
+        .into_module()
+        .call("numbers", [] as [(); 0])
+        .await
+        .unwrap();
+    assert_eq!(result, serde_json::json!([3, 7]));
     let backend = TypeScript::new()
         .without_ts_nocheck()
         .with_client_import("../packages/client/dist/index.js");
@@ -125,8 +145,25 @@ fn strict_typescript_bindings() {
     let path = format!("target/strict-bindings-{}.ts", std::process::id());
     std::fs::create_dir_all("target").unwrap();
     router.as_codegen().write_type(&path, backend).unwrap();
+    let shadow = router.nest("lib", Router::new().with_type::<Shadow<u32>>());
+    let rejected = shadow.as_codegen().write_type(
+        &path,
+        TypeScript::new()
+            .without_ts_nocheck()
+            .with_client_import("../packages/client/dist/index.js"),
+    );
     let output = std::fs::read_to_string(&path).unwrap();
     assert!(!output.contains("@ts-nocheck"));
+    std::fs::write(
+        &path,
+        format!(
+            "{output}\n\
+        type Actual = Awaited<ReturnType<QubitServer['numbers']['query']>>;\n\
+        export const result: Actual = {result};\n\
+        export const list: number[] = result;\n"
+        ),
+    )
+    .unwrap();
     let status = std::process::Command::new("node")
         .args([
             "packages/client/node_modules/typescript/bin/tsc",
@@ -145,6 +182,10 @@ fn strict_typescript_bindings() {
         .unwrap();
     std::fs::remove_file(path).unwrap();
     assert!(status.success(), "{output}");
+    assert_eq!(
+        rejected.unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
 }
 
 #[tokio::test]

@@ -365,6 +365,74 @@ fn conflicting_types_leave_existing_bindings_intact() {
 }
 
 #[test]
+fn builtins_are_reserved_only_when_used() {
+    #[derive(Clone, ts_rs::TS, serde::Serialize)]
+    struct Array<T> {
+        item: T,
+    }
+    #[derive(ts_rs::TS)]
+    struct Record;
+    #[derive(ts_rs::TS)]
+    struct Empty {}
+    #[derive(ts_rs::TS, serde::Serialize)]
+    struct Inline {
+        #[ts(inline)]
+        values: Vec<u32>,
+    }
+    #[derive(ts_rs::TS, serde::Serialize)]
+    struct UsesCustom {
+        #[ts(rename = "Array<string>")]
+        custom: Array<u32>,
+    }
+
+    #[handler(query)]
+    fn numbers() -> Vec<u32> {
+        vec![3, 7]
+    }
+    #[handler(query)]
+    fn custom() -> Array<u32> {
+        Array { item: 1 }
+    }
+
+    let router = Router::<()>::new().handler(numbers);
+    let error = router
+        .as_codegen()
+        .generate_type(TypeScript::new().with_router_name("Array"))
+        .unwrap_err();
+    assert!(error.to_string().contains("router"));
+    let nested = router.nest("lib", Router::new().with_type::<Array<u32>>());
+    let error = nested
+        .as_codegen()
+        .generate_type(TypeScript::new())
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("Array") && error.to_string().contains("built-in"));
+
+    let valid = Router::<()>::new()
+        .handler(custom)
+        .with_type::<Vec<Record>>()
+        .with_type::<UsesCustom>();
+    let output = valid.as_codegen().generate_type(TypeScript::new()).unwrap();
+    assert!(output.contains("export type Record ="));
+    let inline = valid.as_codegen().with_type::<Inline>();
+    assert!(
+        inline
+            .generate_type(TypeScript::new().without_preamble())
+            .unwrap_err()
+            .to_string()
+            .contains("Array")
+    );
+    let empty = valid.as_codegen().with_type::<Empty>();
+    assert!(
+        empty
+            .generate_type(TypeScript::new())
+            .unwrap_err()
+            .to_string()
+            .contains("Record")
+    );
+}
+
+#[test]
 fn only_emitted_imports_reserve_names() {
     #[derive(ts_rs::TS, serde::Serialize)]
     #[ts(rename = "Query")]

@@ -118,6 +118,9 @@ impl<W: Write> Backend<W> for TypeScript {
             Ok(())
         };
         register(self.router_name.split('<').next().unwrap().trim(), "router")?;
+        for &name in &codegen.dependent_types.builtins {
+            register(name, "TypeScript built-in")?;
+        }
         let import_source;
         if self.include_preamble {
             import_source = format!("{} import", self.client_import);

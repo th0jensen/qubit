@@ -43,7 +43,13 @@ impl Codegen {
 
     /// Include `T` and its dependencies even when no handler references them.
     pub fn with_type<T: TS + 'static + ?Sized>(mut self) -> Self {
-        self.dependent_types.visit::<T>();
+        if T::output_path().is_some() {
+            self.dependent_types.visit::<T>();
+        } else {
+            // An extra Vec<Item> exports Item, but does not emit a reference to Array.
+            T::visit_dependencies(&mut self.dependent_types);
+            T::visit_generics(&mut self.dependent_types);
+        }
         self
     }
 

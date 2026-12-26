@@ -3,7 +3,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
-use ts_rs::{TS, TypeVisitor};
+use ts_rs::{Config, TS, TypeVisitor};
 
 use crate::reflection::ty::CodegenType;
 
@@ -13,6 +13,8 @@ pub struct DependentTypes {
     pub visited_types: BTreeSet<TypeId>,
     /// Collection of captured definitions, and the type that they stemmed from.
     pub definitions: BTreeMap<TypeId, (CodegenType, String, &'static str)>,
+    /// Global TypeScript helpers referenced by ts-rs, not declarations to export.
+    pub builtins: BTreeSet<&'static str>,
 }
 
 impl DependentTypes {
@@ -21,6 +23,7 @@ impl DependentTypes {
         Self {
             visited_types: BTreeSet::new(),
             definitions: BTreeMap::new(),
+            builtins: BTreeSet::new(),
         }
     }
 }
@@ -47,10 +50,27 @@ impl TypeVisitor for DependentTypes {
 
             // Pass the type to the backend, if it's a user type.
             if T::output_path().is_some() {
-                self.definitions.insert(
-                    TypeId::of::<T::WithoutGenerics>(),
-                    CodegenType::from_type_with_definition::<T::WithoutGenerics>(),
-                );
+                let declaration = CodegenType::from_type_with_definition::<T::WithoutGenerics>();
+                // Inline fields and empty objects have no visitor entry of their own.
+                // A named dependency, however, can legitimately be a user's Array<T>.
+                for (name, reference) in [("Array", "Array<"), ("Record", "Record<symbol, never>")]
+                {
+                    if !self.builtins.contains(name)
+                        && references_builtin(&declaration.1, reference)
+                        && !T::WithoutGenerics::dependencies(&Config::default())
+                            .iter()
+                            .any(|dep| dep.ts_name == name)
+                    {
+                        self.builtins.insert(name);
+                    }
+                }
+                self.definitions.insert(type_id_no_generics, declaration);
+            } else if type_id_no_generics == TypeId::of::<Vec<ts_rs::Dummy>>()
+                || (type_id != type_id_no_generics
+                    && T::WithoutGenerics::name(&Config::default()).starts_with("Array<"))
+            {
+                // Vec, its ts-rs aliases, and fixed arrays above the tuple limit.
+                self.builtins.insert("Array");
             }
 
             // Process dependent types
@@ -64,6 +84,31 @@ impl TypeVisitor for DependentTypes {
             T::visit_generics(self);
         }
     }
+}
+
+// Match a type reference, not a suffix like MyArray<T> or a quoted property/variant.
+fn references_builtin(text: &str, reference: &str) -> bool {
+    if !text.contains(reference) {
+        return false;
+    }
+    let mut chars = text.char_indices();
+    let mut in_identifier = false;
+    while let Some((index, ch)) = chars.next() {
+        if !in_identifier && text[index..].starts_with(reference) {
+            return true;
+        }
+        in_identifier = ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.');
+        if matches!(ch, '"' | '\'' | '`') {
+            while let Some((_, c)) = chars.next() {
+                if c == '\\' {
+                    chars.next();
+                } else if c == ch {
+                    break;
+                }
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
