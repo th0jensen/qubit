@@ -2,6 +2,7 @@ import type { RpcRequest, RpcResponse } from "../jsonrpc";
 
 export { ws } from "./ws";
 export { http, type HttpOptions } from "./http";
+export { plain_http } from "./plain_http";
 export { multi, type MultiOptions } from "./multi";
 export type { SocketOptions } from "../util";
 

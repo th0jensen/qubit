@@ -107,6 +107,20 @@ node client.mts
 
 Expected output: `received from server: Hello, world!`. Stop the server with Ctrl+C.
 
+## Plain HTTP for queries and mutations (checkout)
+
+Mount `axum::Router::new().nest("/plain", router.as_plain_http(ctx))` and use
+`build_client<Server>(plain_http("/plain"))` with the same generated bindings. Mount the existing
+RPC service separately if you also need JSON-RPC or WebSockets. Plain HTTP has no subscriptions.
+
+For example, `api.catalog.lookup.query("tea")` sends `GET /plain/catalog/lookup?args=%5B%22tea%22%5D`.
+The `args` parameter is one URL-encoded JSON array; omit it for zero arguments. Mutations send
+`POST /plain/<handler>` with `Content-Type: application/json` and a positional JSON array as the
+body, including `[]` for zero arguments. Success returns the handler's JSON value directly.
+Invalid arguments return HTTP 400 with a `code` and `message`; the wrong HTTP verb returns 405
+with an `Allow` header. Aborting a client call stops waiting for its result and does not roll back
+a mutation already sent.
+
 ## Examples
 
 Checkout all the examples in the [`examples`](./examples) directory.

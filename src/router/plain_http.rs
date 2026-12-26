@@ -1,0 +1,102 @@
+use std::{collections::HashMap, sync::Arc};
+
+use axum::{
+    Json,
+    extract::{FromRequest, Path, Query, Request},
+    response::{IntoResponse, Response},
+    routing::any,
+};
+use http::{Method, StatusCode, header::ALLOW};
+use jsonrpsee::{core::server::MethodsError, types::ErrorObjectOwned};
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::Router;
+use crate::{ErrorCode, reflection::handler::HandlerKind};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueryArgs {
+    args: Option<String>,
+}
+
+fn error(status: StatusCode, code: ErrorCode) -> Response {
+    (status, Json(ErrorObjectOwned::from(code))).into_response()
+}
+
+impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
+    /// Build a separately mountable HTTP router for queries (GET) and mutations (POST).
+    /// Paths follow the router hierarchy. Send positional arguments as a JSON array in the
+    /// `args` query parameter for GET or the JSON body for POST. Success returns the value itself.
+    pub fn as_plain_http(&self, ctx: Ctx) -> axum::Router {
+        let methods = self.as_rpc(ctx).into_module();
+        let routes: HashMap<_, _> = self
+            .handlers
+            .iter()
+            .filter_map(|(path, handler)| {
+                let verb = match handler.kind {
+                    HandlerKind::Query => Method::GET,
+                    HandlerKind::Mutation => Method::POST,
+                    HandlerKind::Subscription => return None,
+                };
+                let path: Vec<_> = path.into_iter().map(String::as_str).collect();
+                Some((path.join("/"), (path.join("."), verb)))
+            })
+            .collect();
+        let routes = Arc::new(routes);
+        axum::Router::new().route(
+            "/{*path}",
+            any(move |Path(path): Path<String>, req: Request| {
+                let routes = routes.clone();
+                let mut methods = methods.clone();
+                async move {
+                    let Some((name, verb)) = routes.get(&path) else {
+                        return error(StatusCode::NOT_FOUND, ErrorCode::MethodNotFound);
+                    };
+                    if req.method() != verb {
+                        return (StatusCode::METHOD_NOT_ALLOWED, [(ALLOW, verb.as_str())])
+                            .into_response();
+                    }
+                    methods.extensions_mut().extend(req.extensions().clone());
+                    let args: Vec<Value> = if verb == Method::GET {
+                        match Query::<QueryArgs>::try_from_uri(req.uri())
+                            .ok()
+                            .and_then(|query| {
+                                serde_json::from_str(query.args.as_deref().unwrap_or("[]")).ok()
+                            }) {
+                            Some(args) => args,
+                            None => {
+                                return error(StatusCode::BAD_REQUEST, ErrorCode::InvalidParams);
+                            }
+                        }
+                    } else {
+                        match Json::from_request(req, &()).await {
+                            Ok(Json(args)) => args,
+                            Err(e) => {
+                                let status = match e.status() {
+                                    StatusCode::UNPROCESSABLE_ENTITY => StatusCode::BAD_REQUEST,
+                                    status => status,
+                                };
+                                return error(status, ErrorCode::InvalidParams);
+                            }
+                        }
+                    };
+                    match methods.call::<_, Value>(name, args).await {
+                        Ok(value) => Json(value).into_response(),
+                        Err(MethodsError::JsonRpc(e)) => {
+                            let status = if e.code() == ErrorCode::InvalidParams.code() {
+                                StatusCode::BAD_REQUEST
+                            } else {
+                                StatusCode::INTERNAL_SERVER_ERROR
+                            };
+                            (status, Json(e)).into_response()
+                        }
+                        Err(_) => {
+                            error(StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::InternalError)
+                        }
+                    }
+                }
+            }),
+        )
+    }
+}
