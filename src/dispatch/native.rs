@@ -29,7 +29,9 @@ impl Dispatch {
         let entry = async |data: &[u8], batch: bool| {
             if batch && !data.starts_with(b"{") {
                 MethodResponse::error(Id::Null, ErrorCode::InvalidRequest)
-            } else if let Ok(call) = serde_json::from_slice(data) {
+            } else if let Ok(call) = serde_json::from_slice::<super::Call>(data)
+                && call.id.is_some()
+            {
                 self.call(call).await
             } else if serde_json::from_slice::<Notification<Option<&RawValue>>>(data).is_ok() {
                 MethodResponse::notification().with_extensions(self.extensions.clone())

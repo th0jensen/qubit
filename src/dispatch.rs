@@ -15,8 +15,8 @@ use serde_json::value::RawValue;
 pub(crate) struct Call<'a> {
     #[serde(rename = "jsonrpc")]
     _version: TwoPointZero,
-    #[serde(borrow)]
-    id: Id<'a>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    pub id: Option<Id<'a>>,
     #[serde(borrow)]
     method: Cow<'a, str>,
     // Only an absent key gets the default. A present null remains the raw text "null".
@@ -24,8 +24,10 @@ pub(crate) struct Call<'a> {
     params: Option<&'a RawValue>,
 }
 
-fn present<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<&'de RawValue>, D::Error> {
-    <&RawValue>::deserialize(de).map(Some)
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    de: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(de).map(Some)
 }
 
 #[derive(Clone)]
@@ -40,7 +42,7 @@ pub(crate) struct Dispatch {
 
 impl Dispatch {
     pub async fn call(&self, call: Call<'_>) -> MethodResponse {
-        let id = call.id;
+        let id = call.id.unwrap_or(Id::Null);
         let raw = call.params.map_or("[]", RawValue::get);
         let ext = self.extensions.clone();
         if !raw.starts_with(['[', '{']) {

@@ -25,6 +25,14 @@ mod worker {
     }
 
     #[wasm_bindgen]
+    pub fn bindings() -> String {
+        super::router()
+            .as_codegen()
+            .generate_type(qubit::TypeScript::new())
+            .expect("generate Worker bindings")
+    }
+
+    #[wasm_bindgen]
     pub async fn rpc(input: String) -> String {
         RPC.with(Clone::clone).call(&input).await
     }

@@ -1,32 +1,66 @@
+use crate::dispatch::Call;
 use jsonrpsee::{
     MethodResponse,
     types::{ErrorCode, Id},
 };
+use serde_json::value::RawValue;
 
 /// Cached unary dispatch table for a Worker's HTTP fetch handler.
 #[derive(Clone)]
 pub struct UnaryRpc(pub(crate) crate::dispatch::Dispatch);
 
 impl UnaryRpc {
-    /// Dispatch one JSON-RPC request with an id. Notifications and batches are unsupported.
+    /// Execute a JSON-RPC message. An empty string means there is no response body.
     pub async fn call(&self, input: &str) -> String {
-        let reply = match serde_json::from_str(input) {
-            Ok(call) if input.trim_start().starts_with('{') => self.0.call(call).await,
-            Ok(_) => MethodResponse::error(Id::Null, ErrorCode::InvalidRequest),
-            Err(e) => {
-                let code = if e.is_data() {
-                    ErrorCode::InvalidRequest
-                } else {
-                    ErrorCode::ParseError
-                };
-                MethodResponse::error(Id::Null, code)
+        if input.trim_start().starts_with('[') {
+            // Validate the entire batch before running any side effects.
+            let Ok(entries) = serde_json::from_str::<Vec<&RawValue>>(input) else {
+                return error(ErrorCode::ParseError).to_string();
+            };
+            if entries.is_empty() {
+                return error(ErrorCode::InvalidRequest).to_string();
             }
+            let mut replies = Vec::new();
+            for entry in entries {
+                if let Some(reply) = self.entry(entry).await {
+                    replies.push(reply);
+                }
+            }
+            if replies.is_empty() {
+                String::new()
+            } else {
+                serde_json::to_string(&replies).expect("valid JSON-RPC responses")
+            }
+        } else {
+            match serde_json::from_str::<&RawValue>(input) {
+                Ok(entry) => self
+                    .entry(entry)
+                    .await
+                    .map(|r| r.to_string())
+                    .unwrap_or_default(),
+                Err(_) => error(ErrorCode::ParseError).to_string(),
+            }
+        }
+    }
+
+    async fn entry(&self, raw: &RawValue) -> Option<Box<RawValue>> {
+        if !raw.get().starts_with('{') {
+            return Some(error(ErrorCode::InvalidRequest));
+        }
+        let Ok(call) = serde_json::from_str::<Call>(raw.get()) else {
+            return Some(error(ErrorCode::InvalidRequest));
         };
+        let expects_reply = call.id.is_some();
+        let reply = self.0.call(call).await;
         let success = reply.is_success();
         let (json, notify, _) = reply.into_parts();
         if let Some(n) = notify {
             n.notify(success);
         }
-        json.to_string()
+        expects_reply.then_some(json)
     }
+}
+
+fn error(code: ErrorCode) -> Box<RawValue> {
+    MethodResponse::error(Id::Null, code).into_json()
 }

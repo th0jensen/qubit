@@ -143,7 +143,7 @@ fields when the union also contains objects, aliases or `number`.
 
 Checkout all the examples in the [`examples`](./examples) directory.
 
-The [Workers example](./examples/workers) runs unary HTTP queries and mutations in local `workerd` and generates TypeScript bindings on the host.
+The [Workers example](./examples/workers) serves unary HTTP calls, notifications and batches in local `workerd`. Its build writes TypeScript bindings from the same Wasm module it serves.
 
 ### OpenRPC export (prototype)
 

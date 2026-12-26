@@ -157,6 +157,32 @@ async fn worker_normalizes_omission_without_executing_invalid_calls() {
         }
         assert_eq!(counter.load(Ordering::SeqCst), before + u32::from(valid));
     }
+
+    let before = counter.load(Ordering::SeqCst);
+    let notice = json!({"jsonrpc":"2.0", "method":"next"});
+    let mixed = json!([notice, {"id":null,"jsonrpc":"2.0","method":"next"}, 8,
+        {"jsonrpc":"2.0","method":"next","params":null},
+        {"id":false,"jsonrpc":"2.0","method":"next"},
+        {"id":"last","jsonrpc":"2.0","method":"next"}]);
+    let reply: Value = serde_json::from_str(&worker.call(&mixed.to_string()).await).unwrap();
+    assert_eq!(reply.as_array().unwrap().len(), 4);
+    assert_eq!(
+        reply[0],
+        json!({"jsonrpc":"2.0","id":null,"result":before+2})
+    );
+    for entry in [&reply[1], &reply[2]] {
+        assert_eq!(entry["error"]["code"], -32600);
+    }
+    assert_eq!(
+        reply[3],
+        json!({"jsonrpc":"2.0","id":"last","result":before+3})
+    );
+    assert_eq!(worker.call(&json!([notice, notice]).to_string()).await, "");
+    assert_eq!(worker.call(&notice.to_string()).await, "");
+    let malformed = format!("[{notice},");
+    let error: Value = serde_json::from_str(&worker.call(&malformed).await).unwrap();
+    assert_eq!(error["error"]["code"], -32700);
+    assert_eq!(counter.load(Ordering::SeqCst), before + 6);
 }
 
 #[qubit::handler(query)]

@@ -26,6 +26,8 @@ export default {
     } else {
       return new Response(null, { status: 405, headers: { Allow: "GET, POST" } });
     }
-    return new Response(await rpc(input), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    const reply = await rpc(input);
+    if (!reply) return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+    return new Response(reply, { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
   },
 };
