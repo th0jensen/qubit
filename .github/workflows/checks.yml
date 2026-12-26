@@ -91,7 +91,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: cargo test --workspace --locked --features 'openrpc workers'
+      - run: cargo test --workspace --locked --features 'openrpc workers ts-format'
       - name: Check OpenRPC request and response types in generated Rust source only
         run: |
           cargo run --locked --features openrpc --example openrpc > "$RUNNER_TEMP/inventory.json"

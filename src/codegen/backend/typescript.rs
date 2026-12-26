@@ -67,6 +67,27 @@ impl<W: Write> Backend<W> for TypeScript {
         self
     }
 
+    #[cfg(feature = "ts-format")]
+    fn generate(&self, codegen: &Codegen, writer: &mut W) -> std::io::Result<()> {
+        use dprint_plugin_typescript::{
+            FormatTextOptions, configuration::ConfigurationBuilder, format_text,
+        };
+
+        // ts-rs formats its own exports, but Qubit assembles declarations and the router itself.
+        let mut bytes = Vec::new();
+        codegen.generate_stages(&mut bytes, self)?;
+        let source = String::from_utf8(bytes).map_err(std::io::Error::other)?;
+        let formatted = format_text(FormatTextOptions {
+            path: "bindings.ts".as_ref(),
+            extension: None,
+            text: source.clone(),
+            config: &ConfigurationBuilder::new().deno().build(),
+            external_formatter: None,
+        })
+        .map_err(std::io::Error::other)?;
+        writer.write_all(formatted.as_deref().unwrap_or(&source).as_bytes())
+    }
+
     fn begin_with_codegen(&self, writer: &mut W, codegen: &Codegen) -> std::io::Result<()> {
         fn uses(node: &Node<HandlerCodegen>, kind: HandlerKind) -> bool {
             node.items.values().any(|handler| handler.kind == kind)

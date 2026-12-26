@@ -33,6 +33,7 @@ derive_more = { version = "2.0.1", features = ["deref"] }
 thiserror = "2.0.12"
 tracing = "0.1"
 schemars = { version = "1.2", optional = true }
+dprint-plugin-typescript = { version = "0.95", optional = true }
 
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
 axum = "0.8"
@@ -55,7 +56,7 @@ getrandom = { version = "0.3", features = ["wasm_js"] }
 [features]
 openrpc = ["dep:schemars"]
 workers = []
-ts-format = ["ts-rs/format"]
+ts-format = ["ts-rs/format", "dep:dprint-plugin-typescript"]
 ts-serde-json = ["ts-rs/serde-json-impl"]
 ts-chrono = ["ts-rs/chrono-impl"]
 ts-bigdecimal = ["ts-rs/bigdecimal-impl"]

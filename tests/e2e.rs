@@ -128,7 +128,7 @@ async fn nested_query_preserves_compound_types() {
         .unwrap();
     assert!(types.contains("export type Page<T>"), "{types}");
     assert!(
-        types.contains(
+        types.split_whitespace().collect::<Vec<_>>().join(" ").contains(
             "catalog: { lookup: Query<[page: Page<string> | null], [Page<string> | null, boolean]>"
         ),
         "{types}"
@@ -213,7 +213,11 @@ async fn only_opted_in_errors_leave_the_result_envelope() {
         "read_page: Query<[id: number], Page<string>>",
         "export type Page<T>",
         "save_page: Mutation<[id: number], boolean>",
-        "legacy: Query<[found: boolean], { Ok : number } | { Err : string }>",
+        if cfg!(feature = "ts-format") {
+            "legacy: Query<[found: boolean], { Ok: number } | { Err: string }>"
+        } else {
+            "legacy: Query<[found: boolean], { Ok : number } | { Err : string }>"
+        },
     ] {
         assert!(types.contains(expected), "{types}");
     }

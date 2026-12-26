@@ -53,6 +53,14 @@ impl Codegen {
         writer: &mut W,
         backend: B,
     ) -> std::io::Result<()> {
+        backend.generate(self, writer)
+    }
+
+    fn generate_stages<W: Write, B: Backend<W>>(
+        &self,
+        writer: &mut W,
+        backend: &B,
+    ) -> std::io::Result<()> {
         backend.begin_with_codegen(writer, self)?;
 
         for stage in B::STAGES {

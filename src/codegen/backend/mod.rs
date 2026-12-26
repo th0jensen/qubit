@@ -23,6 +23,14 @@ pub trait Backend<W: Write> {
     /// Produce the type backend.
     fn get_type_backend(&self) -> &Self::TypeBackend;
 
+    /// Generate the complete output. By default, stream each stage directly to the writer.
+    fn generate(&self, codegen: &Codegen, writer: &mut W) -> std::io::Result<()>
+    where
+        Self: Sized,
+    {
+        codegen.generate_stages(writer, self)
+    }
+
     /// Start generation with the router context. Defaults to the existing [`Backend::begin`] hook.
     fn begin_with_codegen(&self, writer: &mut W, _codegen: &Codegen) -> std::io::Result<()> {
         self.begin(writer)

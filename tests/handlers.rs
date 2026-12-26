@@ -22,17 +22,50 @@ macro_rules! test_handler {
             .generate_type(TypeScript::new().without_preamble())
             .unwrap();
 
-        assert_eq!(
-            ty,
-            format!(
-                "export type QubitServer = {{ {handler_name}: {kind}<[{params}], {ret}>, }};\n",
-                handler_name = stringify!($handler_name),
-                kind = stringify!($kind),
-                params = stringify!($($params)*),
-                ret = stringify!($ret),
-            )
+        let signature = format!(
+            "{handler_name}: {kind}<[{params}], {ret}>",
+            handler_name = stringify!($handler_name),
+            kind = stringify!($kind),
+            params = stringify!($($params)*),
+            ret = stringify!($ret),
         );
+        if cfg!(feature = "ts-format") {
+            assert!(ty.contains(&signature), "{ty}");
+        } else {
+            assert_eq!(ty, format!("export type QubitServer = {{ {signature}, }};\n"));
+        }
     };
+}
+
+#[test]
+fn typescript_formatting_matches_for_files_and_strings() {
+    #[derive(ts_rs::TS, serde::Serialize, Clone)]
+    struct Item {
+        id: i32,
+        name: String,
+    }
+
+    #[handler(query)]
+    fn item() -> Item {
+        todo!()
+    }
+
+    let codegen = Router::<()>::new().handler(item).as_codegen();
+    let backend = || TypeScript::new().without_preamble().with_router_name("Api");
+    let output = codegen.generate_type(backend()).unwrap();
+    let path = std::env::temp_dir().join(format!("qubit-bindings-{}.ts", std::process::id()));
+    codegen.write_type(&path, backend()).unwrap();
+    let file = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(file, output);
+    let expected = if cfg!(feature = "ts-format") {
+        "export type Item = { id: number; name: string };\n\
+         export type Api = { item: Query<[], Item> };\n"
+    } else {
+        "export type Item = { id: number, name: string, };\n\
+         export type Api = { item: Query<[], Item>, };\n"
+    };
+    assert_eq!(output, expected);
 }
 
 #[test]
