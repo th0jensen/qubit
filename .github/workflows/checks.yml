@@ -70,6 +70,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Verify the example lockfile
+        if: startsWith(matrix.dir, 'examples/')
+        run: cargo metadata --locked --format-version 1 > /dev/null
+        working-directory: ${{ matrix.dir }}
       - run: cargo clippy
         working-directory: ${{ matrix.dir }}
 
