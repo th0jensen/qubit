@@ -73,6 +73,9 @@ async fn typed_json_numbers_reject_unsafe_integers() {
         ("9007199254740991", true),
         ("9007199254740993", false),
         ("-9007199254740993", false),
+        ("9007199254740993.0", false),
+        ("9007199254740993e0", false),
+        ("-9.007199254740993e15", false),
     ] {
         for typed in [true, false] {
             let mut request = Request::get(format!("/number?args=%5B%22{decimal}%22%5D"));
@@ -94,7 +97,8 @@ async fn typed_json_numbers_reject_unsafe_integers() {
                 );
             } else {
                 assert_eq!(status, StatusCode::OK);
-                assert_eq!(body.as_ref(), decimal.as_bytes());
+                let expected = decimal.parse::<serde_json::Number>().unwrap();
+                assert_eq!(body.as_ref(), expected.to_string().as_bytes());
             }
         }
     }
@@ -126,7 +130,27 @@ async fn typed_mutations_validate_integers_before_writing() {
             Key::Global(n) => format!("global {n}"),
         }
     }
-    let router = Router::new().handler(write).handler(assign);
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    struct Data {
+        size: usize,
+    }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    #[serde(tag = "kind")]
+    enum Tag {
+        Local { id: usize },
+        Global { id: u64 },
+    }
+    #[qubit::handler(mutation)]
+    fn nested(_ctx: (), size: Option<usize>, data: Data, tag: Tag, key: Option<Key>) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        assert!(key.is_none());
+        let id = match tag {
+            Tag::Local { id } => id as u64,
+            Tag::Global { id } => id,
+        };
+        format!("{size:?}:{}:{id}", data.size)
+    }
+    let router = Router::new().handler(write).handler(assign).handler(nested);
     let app = router.as_plain_http(());
     let send = |path, body, accept| {
         app.clone().oneshot(
@@ -138,7 +162,23 @@ async fn typed_mutations_validate_integers_before_writing() {
         )
     };
     let typed = "application/vnd.qubit.tagged+json";
-    for (path, body) in [("/write", "[9007199254740992]"), ("/assign", "[7]")] {
+    for (path, body) in [
+        ("/write", "[9007199254740992]"),
+        ("/assign", "[7]"),
+        (
+            "/nested",
+            r#"[9007199254740992,{"size":7},{"kind":"Global","id":7},null]"#,
+        ),
+        (
+            "/nested",
+            r#"[null,{"size":9007199254740992},{"kind":"Global","id":7},null]"#,
+        ),
+        (
+            "/nested",
+            r#"[null,{"size":7},{"id":9007199254740992,"kind":"Local"},null]"#,
+        ),
+        ("/nested", r#"[null,{"size":7},{"kind":"Local","id":7},7]"#),
+    ] {
         let response = send(path, body, typed).await.unwrap();
         assert_eq!(WRITES.load(Ordering::SeqCst), 0, "{path}");
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -157,6 +197,84 @@ async fn typed_mutations_validate_integers_before_writing() {
         );
     }
     assert_eq!(WRITES.load(Ordering::SeqCst), 3);
+    for id in [7, 9007199254740993, u64::MAX] {
+        let body = format!(r#"[7,{{"size":8}},{{"kind":"Global","id":{id}}},null]"#);
+        let req = Request::post("/nested")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, typed)
+            .body(Body::from(body))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            to_bytes(res.into_body(), 1024).await.unwrap(),
+            format!(r#""sSome(7):8:{id}""#)
+        );
+    }
+    assert_eq!(WRITES.load(Ordering::SeqCst), 6);
+}
+
+#[tokio::test]
+async fn typed_record_checks_follow_wrappers_and_ignore_nested_keys() {
+    #[derive(Clone, serde::Serialize, ts_rs::TS)]
+    struct Conflict {
+        #[ts(type = "number")]
+        id: u64,
+        other: u64,
+    }
+    #[derive(Clone, serde::Serialize, ts_rs::TS)]
+    #[serde(transparent)]
+    struct Wrapper(Conflict);
+    #[derive(Clone, serde::Serialize, ts_rs::TS)]
+    struct Inner {
+        label: String,
+        id: usize,
+    }
+    #[derive(Clone, serde::Serialize, ts_rs::TS)]
+    struct Outer {
+        id: u64,
+        #[ts(inline)]
+        child: Inner,
+    }
+    #[qubit::handler(query)]
+    fn boxed() -> Box<Conflict> {
+        Box::new(Conflict { id: 7, other: 11 })
+    }
+    #[qubit::handler(query)]
+    fn wrapped() -> Wrapper {
+        Wrapper(*boxed())
+    }
+    #[qubit::handler(query)]
+    fn outer() -> Outer {
+        Outer {
+            id: 9007199254740993,
+            child: Inner {
+                label: "ok".into(),
+                id: 7,
+            },
+        }
+    }
+    let app = Router::new()
+        .handler(boxed)
+        .handler(wrapped)
+        .handler(outer)
+        .as_plain_http(());
+    for path in ["/boxed", "/wrapped", "/outer"] {
+        let req = Request::get(path)
+            .header(header::ACCEPT, "application/vnd.qubit.tagged+json")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        if path == "/outer" {
+            assert_eq!(res.status(), StatusCode::OK);
+            assert_eq!(
+                to_bytes(res.into_body(), 1024).await.unwrap(),
+                r#"{"id":"i9007199254740993","child":{"label":"sok","id":7}}"#
+            );
+        } else {
+            assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR, "{path}");
+        }
+    }
 }
 
 #[tokio::test]

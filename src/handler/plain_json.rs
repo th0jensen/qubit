@@ -87,11 +87,11 @@ impl Formatter for WideJson {
         writer: &mut W,
         value: &str,
     ) -> io::Result<()> {
+        // Compare the magnitude JS will see, but never emit the rounded f64.
         if !self.in_key
-            && !value.contains(['.', 'e', 'E'])
             && !value
-                .parse::<i64>()
-                .is_ok_and(|n| n.unsigned_abs() < 1 << 53)
+                .parse::<f64>()
+                .is_ok_and(|n| n.abs() < (1u64 << 53) as f64)
         {
             return Err(io::Error::other(
                 "integer exceeds JavaScript's safe number range",
@@ -113,11 +113,71 @@ impl Formatter for WideJson {
 // marker cannot be confused with an alias or a literal TypeScript override.
 const WIDE: &str = "\0wide";
 
-#[derive(Default)]
-struct Bindings {
+// Only split ts-rs's generated lists. A separator inside an inline record,
+// generic, quoted literal or doc comment belongs to that member.
+fn members(mut text: &str, separator: char) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let mut chars = text.char_indices().peekable();
+        let mut depth = 0usize;
+        while let Some((i, ch)) = chars.next() {
+            match ch {
+                '"' | '\'' | '`' => {
+                    while let Some((_, c)) = chars.next() {
+                        if c == ch {
+                            break;
+                        }
+                        if c == '\\' {
+                            chars.next();
+                        }
+                    }
+                }
+                '/' if chars.next_if(|(_, c)| *c == '*').is_some() => {
+                    while let Some((_, c)) = chars.next() {
+                        if c == '*' && chars.next_if(|(_, c)| *c == '/').is_some() {
+                            break;
+                        }
+                    }
+                }
+                '{' | '[' | '(' | '<' => depth += 1,
+                '}' | ']' | ')' | '>' => depth = depth.saturating_sub(1),
+                _ if ch == separator && depth == 0 => {
+                    let item = &text[..i];
+                    text = &text[i + ch.len_utf8()..];
+                    return Some(item.trim());
+                }
+                _ => {}
+            }
+        }
+        Some(std::mem::take(&mut text))
+    })
+}
+
+fn record_fields(body: &str) -> impl Iterator<Item = (&str, &str)> {
+    let fields = body
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or_default();
+    members(fields, ',').filter_map(|field| {
+        let field = if field.starts_with("/*") {
+            field.split_once("*/")?.1.trim()
+        } else {
+            field
+        };
+        let name = members(field, ':').next()?;
+        let ty = field[name.len()..].trim_start().strip_prefix(':')?.trim();
+        Some((name.trim_end_matches('?').trim_matches('"'), ty))
+    })
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Bindings {
     types: HashMap<TypeId, String>,
     aliases: HashMap<String, String>,
-    records: HashSet<TypeId>,
+    records: HashSet<String>,
 }
 
 impl TypeVisitor for Bindings {
@@ -135,8 +195,7 @@ impl TypeVisitor for Bindings {
             // Serde can erase an enum's active payload type. Its declaration
             // cannot be used as the field list of any one variant.
             if !T::IS_ENUM && body.starts_with("{ ") {
-                self.records.insert(id);
-                self.records.insert(TypeId::of::<&T>());
+                self.records.insert(name.clone());
             }
             self.aliases
                 .entry(name)
@@ -155,6 +214,97 @@ impl TypeVisitor for Bindings {
 }
 
 impl Bindings {
+    pub(crate) fn accepts(&self, id: TypeId, raw: &RawValue) -> bool {
+        if id == TypeId::of::<f64>() || id == TypeId::of::<f32>() {
+            return true;
+        }
+        // Inspect a copy only. The RPC decoder still receives the exact token,
+        // including u128 digits which Value may otherwise round.
+        serde_json::from_str(raw.get()).is_ok_and(|value| self.check(&self.types[&id], &value, 0))
+    }
+
+    fn check(&self, binding: &str, value: &serde_json::Value, depth: usize) -> bool {
+        use serde_json::Value;
+        if depth > 128 {
+            return false;
+        }
+        let mut number = false;
+        let mut wide = false;
+        let mut variants = members(binding, '|').peekable();
+        let mut union = false;
+        while let Some(member) = variants.next() {
+            union |= variants.peek().is_some();
+            if let Some(body) = self.aliases.get(member) {
+                if !self.check(body, value, depth + 1) {
+                    return false;
+                }
+                continue;
+            }
+            match value {
+                Value::Number(_) => {
+                    number |= member == "number";
+                    wide |= matches!(member, WIDE | "bigint");
+                }
+                Value::Object(obj) if member.starts_with('{') => {
+                    // Ignore variants ruled out by their literal discriminant.
+                    if union
+                        && record_fields(member).any(|(key, ty)| {
+                            ty.starts_with('"')
+                                && serde_json::from_str::<String>(ty).is_ok_and(|tag| {
+                                    obj.get(key).and_then(Value::as_str) != Some(&tag)
+                                })
+                        })
+                    {
+                        continue;
+                    }
+                    if !record_fields(member)
+                        .all(|(key, ty)| obj.get(key).is_none_or(|v| self.check(ty, v, depth + 1)))
+                    {
+                        return false;
+                    }
+                }
+                Value::Array(items) => {
+                    if let Some(ty) = member
+                        .strip_prefix("Array<")
+                        .and_then(|s| s.strip_suffix('>'))
+                    {
+                        if !items.iter().all(|v| self.check(ty, v, depth + 1)) {
+                            return false;
+                        }
+                    } else if let Some(tuple) =
+                        member.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+                        && !members(tuple, ',')
+                            .zip(items)
+                            .all(|(ty, v)| self.check(ty, v, depth + 1))
+                    {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Both 7 and 7n arrive as 7. Never let Serde select a numeric
+        // variant by order. Explicit floating-point tokens remain floats.
+        !number
+            || (!wide
+                && value.as_number().is_some_and(|n| {
+                    n.is_f64() || n.as_i64().is_some_and(|i| i.unsigned_abs() < 1 << 53)
+                }))
+    }
+
+    fn record(&self, id: TypeId) -> Option<&str> {
+        // Box forwards its inner name. Transparent newtypes add whole aliases.
+        let mut name = self.types.get(&id)?;
+        for _ in 0..self.aliases.len() {
+            let body = self.aliases.get(name)?;
+            if self.records.contains(name) {
+                return Some(body);
+            }
+            name = body;
+        }
+        None
+    }
+
     fn is_wide<E: Error>(&self, id: TypeId, magnitude: u64) -> Result<bool, E> {
         use std::num::{NonZeroIsize, NonZeroUsize};
         // Only a concrete numeric field can authorize bare 64-bit digits.
@@ -248,6 +398,23 @@ impl<'a, S: Serializer> Serializer for FieldSerializer<'a, S> {
             self.0.serialize_u64(v)
         }
     }
+    fn serialize_f64(self, v: f64) -> Result<Self::Ok, Self::Error> {
+        // Without arbitrary_precision, Number already decoded decimals as f64.
+        if v.abs() >= (1u64 << 53) as f64
+            && [
+                TypeId::of::<serde_json::Number>(),
+                TypeId::of::<&serde_json::Number>(),
+                TypeId::of::<serde_json::Value>(),
+                TypeId::of::<&serde_json::Value>(),
+            ]
+            .contains(&self.2)
+        {
+            return Err(S::Error::custom(
+                "integer exceeds JavaScript's safe number range",
+            ));
+        }
+        self.0.serialize_f64(v)
+    }
     forward!(
         serialize_bool(v: bool),
         serialize_char(v: char),
@@ -262,7 +429,6 @@ impl<'a, S: Serializer> Serializer for FieldSerializer<'a, S> {
         serialize_u32(v: u32),
         serialize_u128(v: u128),
         serialize_f32(v: f32),
-        serialize_f64(v: f64),
         serialize_none(),
         serialize_unit(),
         serialize_unit_struct(name: &'static str),
@@ -347,26 +513,10 @@ impl<S: SerializeStruct> SerializeStruct for FieldSerializer<'_, S> {
             TypeId::of::<i128>(),
         ]
         .contains(&id)
-            && self.1.records.contains(&self.2)
+            && let Some(body) = self.1.record(self.2)
+            && record_fields(body).any(|(name, ty)| name == key && ty == "number")
         {
-            // Check only this key's ts-rs declaration. The private marker
-            // cannot occur in a TypeScript string literal or documentation.
-            let body = &self.1.aliases[&self.1.types[&self.2]];
-            let declared = |ty: &str| {
-                [format!("{key}: {ty},"), format!("\"{key}\": {ty},")]
-                    .iter()
-                    .any(|field| {
-                        body.match_indices(field).any(|(i, _)| {
-                            let prefix = &body[..i];
-                            prefix == "{ " || prefix.ends_with(", ") || prefix.ends_with("*/\n")
-                        })
-                    })
-            };
-            // A nested inline record may contain the same key. Its marker
-            // cannot disprove an explicit conflict on the outer record.
-            if declared("number") && (body[1..].contains('{') || !declared(WIDE)) {
-                return Err(S::Error::custom("wide integer declared as number"));
-            }
+            return Err(S::Error::custom("wide integer declared as number"));
         }
         self.0.serialize_field(key, &Typed(value, self.1))
     }

@@ -16,19 +16,18 @@ use serde_json::value::RawValue;
 use ts_rs::{TS, TypeVisitor};
 
 use super::Router;
-use crate::handler::{plain_json::WideIntegers, ts::TsTypeTuple};
+use crate::handler::{
+    plain_json::{Bindings, WideIntegers},
+    ts::TsTypeTuple,
+};
 use crate::{ErrorCode, reflection::handler::HandlerKind};
 
 const MEDIA_TYPE: &str = "application/vnd.qubit.tagged+json";
 
 #[derive(Clone, Default)]
-pub(super) struct Arguments(Vec<Argument>);
-
-#[derive(Clone)]
-enum Argument {
-    PointerInteger,
-    Ambiguous,
-    Other,
+pub(super) struct Arguments {
+    params: Vec<TypeId>,
+    bindings: Bindings,
 }
 
 impl Arguments {
@@ -39,40 +38,19 @@ impl Arguments {
     }
 
     fn accepts(&self, args: &[Box<RawValue>]) -> bool {
-        self.0.len() == args.len()
-            && self.0.iter().zip(args).all(|(kind, value)| match kind {
-                Argument::PointerInteger => value
-                    .get()
-                    .parse::<i64>()
-                    .is_ok_and(|n| n.unsigned_abs() < 1 << 53),
-                Argument::Ambiguous => false,
-                Argument::Other => true,
-            })
+        self.params.len() == args.len()
+            && self
+                .params
+                .iter()
+                .zip(args)
+                .all(|(&id, value)| self.bindings.accepts(id, value))
     }
 }
 
 impl TypeVisitor for Arguments {
     fn visit<T: TS + ?Sized + 'static>(&mut self) {
-        let id = TypeId::of::<T>();
-        if id == TypeId::of::<usize>() || id == TypeId::of::<isize>() {
-            self.0.push(Argument::PointerInteger);
-            return;
-        }
-        // Both 7 and 7n arrive as the same JSON integer. Reject flat numeric
-        // unions rather than letting Serde choose the first matching variant.
-        if T::output_path().is_none() {
-            self.0.push(Argument::Other);
-            return;
-        }
-        let binding = T::inline(&ts_rs::Config::default());
-        let mut members = binding.split('|').map(str::trim);
-        self.0.push(
-            if members.clone().any(|s| s == "number") && members.any(|s| s == "bigint") {
-                Argument::Ambiguous
-            } else {
-                Argument::Other
-            },
-        );
+        self.params.push(TypeId::of::<T>());
+        self.bindings.visit::<T>();
     }
 }
 
