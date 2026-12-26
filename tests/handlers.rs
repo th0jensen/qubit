@@ -189,9 +189,9 @@ fn user_ctx_parameter() {
 #[test]
 fn primitive_parameters() {
     #[handler(query)]
-    fn handler(ctx: (), a: i32, b: String, c: Option<bool>) {}
+    fn handler(ctx: (), a: i32, r#type: String, c: Option<bool>) {}
 
-    test_handler!(handler = Query<[a: number, b: string, c: boolean | null], null>);
+    test_handler!(handler = Query<[a: number, type: string, c: boolean | null], null>);
 }
 
 #[test]

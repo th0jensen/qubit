@@ -115,6 +115,11 @@ async fn strict_typescript_bindings() {
         vec![3, 7]
     }
 
+    #[qubit::handler(mutation)]
+    fn set_type(_ctx: (), r#type: u32, label: String) -> String {
+        format!("{label}:{type}")
+    }
+
     #[qubit::ts]
     #[derive(serde::Serialize)]
     #[ts(rename = "Array")]
@@ -125,13 +130,12 @@ async fn strict_typescript_bindings() {
     let router = Router::new()
         .nest("catalog", Router::new().handler(lookup))
         .handler(numbers)
+        .handler(set_type)
         .handler(ping);
-    let result: serde_json::Value = router
-        .as_rpc(())
-        .into_module()
-        .call("numbers", [] as [(); 0])
-        .await
-        .unwrap();
+    let module = router.as_rpc(()).into_module();
+    let reply: String = module.call("set_type", (7, "book")).await.unwrap();
+    assert_eq!(reply, "book:7");
+    let result: serde_json::Value = module.call("numbers", [] as [(); 0]).await.unwrap();
     assert_eq!(result, serde_json::json!([3, 7]));
     let backend = TypeScript::new()
         .without_ts_nocheck()
@@ -160,7 +164,9 @@ async fn strict_typescript_bindings() {
             "{output}\n\
         type Actual = Awaited<ReturnType<QubitServer['numbers']['query']>>;\n\
         export const result: Actual = {result};\n\
-        export const list: number[] = result;\n"
+        export const list: number[] = result;\n\
+        declare const api: QubitServer;\n\
+        export const reply: Promise<string> = api.set_type.mutate(7, 'book');\n"
         ),
     )
     .unwrap();

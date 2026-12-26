@@ -236,7 +236,7 @@ impl<W: Write> HandlerBackend<W> for TypeScript {
         let params = handler
             .params
             .iter()
-            .map(|(name, ty)| format!("{name}: {ty}"))
+            .map(|(name, ty)| format!("{}: {ty}", name.strip_prefix("r#").unwrap_or(name)))
             .collect::<Vec<_>>()
             .join(", ");
 
