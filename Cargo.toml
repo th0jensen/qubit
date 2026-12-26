@@ -40,8 +40,10 @@ linkme = "0.3.33"
 lazy_static = "1.5.0"
 thiserror = "2.0.12"
 tracing = "0.1"
+schemars = { version = "1.2", optional = true }
 
 [features]
+openrpc = ["dep:schemars"]
 ts-format = ["ts-rs/format"]
 ts-serde-json = ["ts-rs/serde-json-impl"]
 ts-chrono = ["ts-rs/chrono-impl"]
@@ -60,3 +62,8 @@ ts-tokio = ["ts-rs/tokio-impl"]
 [dev-dependencies]
 rstest = "0.25.0"
 static_assertions = "1.1.0"
+
+[[example]]
+name = "openrpc"
+required-features = ["openrpc"]
+test = true

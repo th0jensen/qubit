@@ -2,6 +2,8 @@
 //! structure, but delegates any actual work (codegen, RPC integration) to [`RpcModule`]s.
 
 mod codegen;
+#[cfg(feature = "openrpc")]
+mod openrpc;
 mod plain_http;
 mod rpc;
 
@@ -24,6 +26,8 @@ struct Handler<Ctx> {
     kind: crate::reflection::handler::HandlerKind,
     rpc: <RpcModule<Ctx> as RouterModule<Ctx>>::Handler,
     codegen: <CodegenModule as RouterModule<Ctx>>::Handler,
+    #[cfg(feature = "openrpc")]
+    openrpc: Option<openrpc::Method>,
 }
 
 impl<Ctx> Router<Ctx>
@@ -39,8 +43,20 @@ where
 
     /// Register the provided handler to this router.
     pub fn handler<F, MSig, MValue: marker::ResponseMarker, MReturn: marker::HandlerReturnMarker>(
+        self,
+        handler: F,
+    ) -> Self
+    where
+        F: RegisterableHandler<Ctx, MSig, MValue, MReturn>,
+        F::Ctx: FromRequestExtensions<Ctx>,
+    {
+        self.register(handler, |_, _| {})
+    }
+
+    fn register<F, MSig, MValue: marker::ResponseMarker, MReturn: marker::HandlerReturnMarker>(
         mut self,
         handler: F,
+        configure: impl FnOnce(&mut Handler<Ctx>, &'static HandlerMeta),
     ) -> Self
     where
         F: RegisterableHandler<Ctx, MSig, MValue, MReturn>,
@@ -54,20 +70,21 @@ where
             .insert_prefix(None, handler_meta.name.to_string());
 
         // Insert the handler.
-        self.handlers.insert_item(
-            prefix,
-            Handler {
-                kind: handler_meta.kind,
-                codegen: <CodegenModule as RouterModule<Ctx>>::Handler::from_handler(
-                    handler.clone(),
-                    handler_meta,
-                ),
-                rpc: <RpcModule<Ctx> as RouterModule<Ctx>>::Handler::from_handler(
-                    handler.clone(),
-                    handler_meta,
-                ),
-            },
-        );
+        let mut entry = Handler {
+            kind: handler_meta.kind,
+            codegen: <CodegenModule as RouterModule<Ctx>>::Handler::from_handler(
+                handler.clone(),
+                handler_meta,
+            ),
+            rpc: <RpcModule<Ctx> as RouterModule<Ctx>>::Handler::from_handler(
+                handler,
+                handler_meta,
+            ),
+            #[cfg(feature = "openrpc")]
+            openrpc: None,
+        };
+        configure(&mut entry, handler_meta);
+        self.handlers.insert_item(prefix, entry);
 
         self
     }

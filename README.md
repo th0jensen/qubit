@@ -125,6 +125,17 @@ a mutation already sent.
 
 Checkout all the examples in the [`examples`](./examples) directory.
 
+### OpenRPC export (prototype)
+
+Run `cargo run --locked --features openrpc --example openrpc` to print the
+[inventory example](./examples/openrpc.rs) as an OpenRPC 1.3.2 document. To
+export your own router, enable `openrpc`, derive `schemars::JsonSchema` (1.x)
+on custom wire types, register each method with `router.openrpc_handler(...)`,
+and serialize `router.openrpc(title, version)?` as JSON. Queries and mutations
+use positional parameters. Export fails for subscriptions and for methods
+without schemas rather than producing a partial document. TypeScript generation
+and regular `.handler(...)` registration do not require schema derives.
+
 ## Cargo Features
 
 | Feature            | Description                                                                                                                               |
