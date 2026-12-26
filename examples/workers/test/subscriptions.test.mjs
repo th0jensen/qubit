@@ -34,6 +34,24 @@ test("Worker subscriptions with the built client", { timeout: 10000 }, async (t)
   assert.deepEqual(frames.at(-1).params.result, { close_stream: frames[0].result, count: 4 });
   assert.equal(await api.countdown_unsub.query(frames[0].result), false);
 
+  const start = frames.length;
+  const events = [];
+  await new Promise((resolve) => {
+    api.readings.subscribe({
+      on_data: (value) => events.push(value),
+      on_error: (error) => { events.push(error.cause); resolve(); },
+      on_end: () => { events.push("end"); resolve(); },
+    });
+  });
+  // The next reply fences the stream frames and confirms server-side cleanup.
+  const id = frames[start].result;
+  assert.equal(await api.readings_unsub.query(id), false);
+  const error = { code: -32603, message: "Internal error" };
+  assert.deepEqual(events, [7, error]);
+  assert.deepEqual(frames.slice(start + 1, -1).map((frame) => frame.params.result), [
+    7, { close_stream: id, count: 1, error },
+  ]);
+
   await assert.rejects(new Promise((resolve, reject) => {
     api.countdown.subscribe(-1, { on_data: resolve, on_end: resolve, on_error: reject });
   }), (error) => error.cause?.code === -32602);
@@ -52,8 +70,8 @@ test("Worker subscriptions with the built client", { timeout: 10000 }, async (t)
     });
   }
   const stop = await watch();
-  const id = frames.at(-1).params.subscription;
-  assert.equal(await other.watch_unsub.query(id), false);
+  const watchId = frames.at(-1).params.subscription;
+  assert.equal(await other.watch_unsub.query(watchId), false);
   await watch();
   await expectActive(2);
   stop();

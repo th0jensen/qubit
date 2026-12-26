@@ -717,6 +717,8 @@ dependencies = [
  "futures",
  "js-sys",
  "qubit",
+ "serde",
+ "ts-rs",
  "wasm-bindgen",
  "wasm-bindgen-futures",
 ]

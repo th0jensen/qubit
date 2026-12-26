@@ -30,6 +30,23 @@ async fn countdown(_ctx: (), start: u8) -> impl Stream<Item = u8> {
     stream::iter((0..=start).rev())
 }
 
+#[derive(Clone, ts_rs::TS)]
+struct Reading(u8);
+
+impl serde::Serialize for Reading {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.0 == 0 {
+            return Err(serde::ser::Error::custom("private sensor failure"));
+        }
+        serializer.serialize_u8(self.0)
+    }
+}
+
+#[handler(subscription)]
+fn readings(_ctx: ()) -> impl Stream<Item = Reading> {
+    stream::iter([Reading(7), Reading(0), Reading(9)])
+}
+
 #[handler(subscription)]
 fn watch(_ctx: ()) -> impl Stream<Item = u32> {
     // Stay idle after the first item so cleanup cannot depend on the next send.
@@ -54,6 +71,7 @@ pub fn router() -> Router<()> {
         .handler(worker_handler!(increment))
         .handler(worker_handler!(active))
         .handler(worker_handler!(countdown))
+        .handler(worker_handler!(readings))
         .handler(worker_handler!(watch))
 }
 

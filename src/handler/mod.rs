@@ -342,7 +342,17 @@ fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
                 while let Some(item) = stream.next().await {
                     let item = serde_json::value::to_raw_value(&item.transform());
                     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-                    let Ok(item) = item else { break };
+                    let Ok(item) = item else {
+                        // Report only the public error, never the serializer's private cause.
+                        return SubscriptionMessage::from(
+                            serde_json::value::to_raw_value(&json!({
+                                "close_stream": sink.subscription_id(),
+                                "count": count,
+                                "error": ErrorObjectOwned::from(crate::ErrorCode::InternalError),
+                            }))
+                            .unwrap(),
+                        );
+                    };
                     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
                     let item = item.unwrap();
                     if sink.send(item).await.is_err() {

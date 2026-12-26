@@ -37,6 +37,8 @@ const api = build_client(transport);
 api.countdown.subscribe(3, { on_data: console.log, on_error: console.error, on_end: transport.close });
 ```
 
+If an item cannot be serialized, the Worker stops the stream and adds an `error` to the `close_stream` marker. The updated client calls `on_error` once with `error.cause.code` set to `-32603`. Older clients treat the marker as normal completion. The `readings` example demonstrates this failure after one valid item.
+
 The subscription test uses a second socket to check that unsubscribe and disconnect drop idle `watch` streams. The `active` counter is local to the example isolate.
 
 ## Limits

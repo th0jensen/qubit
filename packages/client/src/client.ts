@@ -115,6 +115,7 @@ export function build_client<Server, TPlugins extends Plugins>(
         .then((subscription_id) => {
           let count = 0;
           let required_count: number | null = null;
+          let terminal_error: Error | undefined;
 
           // Result should be a subscription ID
           if (typeof subscription_id !== "string" && typeof subscription_id !== "number") {
@@ -131,6 +132,7 @@ export function build_client<Server, TPlugins extends Plugins>(
             if (typeof data === "object" && "close_stream" in data && data.close_stream === subscription_id) {
               // Prepare to start closing the subscription
               required_count = data.count;
+              if (data.error) terminal_error = subscription_error(data.error);
             } else {
               // Keep a count of incoming messages
               count += 1;
@@ -153,7 +155,8 @@ export function build_client<Server, TPlugins extends Plugins>(
               const unsubscribe_method = [...method.slice(0, -1), `${method.at(-1)}_unsub`];
               send(unsubscribe_method, client.query, [subscription_id]).catch(() => {});
             }
-            on_end();
+            if (terminal_error) on_error(terminal_error);
+            else on_end();
           };
         })
         .catch((error) => {
