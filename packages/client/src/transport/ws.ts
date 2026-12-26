@@ -5,6 +5,7 @@ import { type SocketOptions, create_promise_manager, create_socket, create_subsc
 export function ws(host: string, socket_options?: SocketOptions) {
   const subscriptions = create_subscription_manager();
   const requests = create_promise_manager();
+  let next_wire_id = 0;
   let closed: Error | undefined;
 
   // Create a WS client
@@ -27,21 +28,23 @@ export function ws(host: string, socket_options?: SocketOptions) {
   ): Promise<RpcResponse<any>> => {
     if (closed) throw closed;
     signal?.throwIfAborted();
-    const result = requests.wait_for(id);
+    // Independent callers can reuse an ID. Only this socket owns the wire namespace.
+    const wire_id = next_wire_id++;
+    const result = requests.wait_for(wire_id);
     const abort = () => {
-      socket.discard(id);
-      requests.reject(id, signal?.reason);
+      socket.discard(wire_id);
+      requests.reject(wire_id, signal?.reason);
     };
     signal?.addEventListener("abort", abort, { once: true });
     try {
-      const data = JSON.stringify(payload);
+      const data = JSON.stringify({ ...payload, id: wire_id });
       // A custom toJSON can synchronously abort or close the transport.
-      if (!closed && !signal?.aborted) socket.send(id, data);
+      if (!closed && !signal?.aborted) socket.send(wire_id, data);
     } catch (error) {
-      requests.reject(id, error);
+      requests.reject(wire_id, error);
     }
     try {
-      return await result;
+      return { ...(await result), id };
     } finally {
       signal?.removeEventListener("abort", abort);
     }

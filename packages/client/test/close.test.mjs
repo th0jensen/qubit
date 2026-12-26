@@ -95,37 +95,43 @@ test('closing inside a subscriber stops buffered and later notifications', (t) =
   assert.deepEqual(seen, [1]);
 });
 
-test('a recreated client ignores the canceled client’s late reply on their shared socket', async (t) => {
-  const fixture = sockets(t);
-  const transport = ws('ws://example.test', fixture);
-  const [peer] = fixture.instances;
-  peer.dispatchEvent(new Event('open'));
-  const controller = new AbortController();
-  const first = build_client(transport).slow.query(123, with_signal(controller.signal));
-  controller.abort();
-  await assert.rejects(first, { name: 'AbortError' });
-  const second = commonjs.build_client(transport).slow.query(456);
-  for (const { id, params } of peer.sent) peer.message({ id, result: params[0] });
-  assert.equal(await second, 456);
-  transport.close();
-});
+for (const [name, wrap] of Object.entries({
+  original: transport => transport,
+  spread: transport => ({ ...transport }),
+  delegate: transport => ({ query: (...args) => transport.query(...args), mutate: (...args) => transport.mutate(...args) }),
+  proxy: transport => new Proxy(transport, {}),
+})) {
+  test(`${name}: a second client ignores the canceled client’s late reply`, async (t) => {
+    const fixture = sockets(t);
+    const transport = ws('ws://example.test', fixture);
+    const [peer] = fixture.instances;
+    peer.dispatchEvent(new Event('open'));
+    const controller = new AbortController();
+    const first = build_client(transport).slow.query(123, with_signal(controller.signal));
+    controller.abort();
+    await assert.rejects(first, { name: 'AbortError' });
+    const second = commonjs.build_client(wrap(transport)).slow.query(456);
+    for (const { id, params } of peer.sent) peer.message({ id, result: params[0] });
+    assert.equal(await second, 456);
+    transport.close();
+  });
 
-test('canceling a queued call preserves another client’s queued mutation', async (t) => {
-  const fixture = sockets(t);
-  const transport = ws('ws://example.test', fixture);
-  const [peer] = fixture.instances;
-  const controller = new AbortController();
-  const drop = build_client(transport).slow.query(123, with_signal(controller.signal));
-  const save = build_client(transport).save.mutate(789);
-  const rejected = assert.rejects(drop, { name: 'AbortError' });
-  controller.abort();
-  peer.dispatchEvent(new Event('open'));
-  assert.deepEqual(peer.sent.map(p => [p.method, ...p.params]), [['save', 789]]);
-  peer.message({ id: peer.sent[0].id, result: 'saved' });
-  await rejected;
-  assert.equal(await save, 'saved');
-  transport.close();
-});
+  test(`${name}: aborting before open preserves the other client’s queued mutation`, async (t) => {
+    const fixture = sockets(t);
+    const transport = ws('ws://example.test', fixture);
+    const [peer] = fixture.instances;
+    const controller = new AbortController();
+    const drop = build_client(transport).slow.query(123, with_signal(controller.signal));
+    const save = commonjs.build_client(wrap(transport)).save.mutate(789);
+    const outcomes = Promise.all([assert.rejects(drop, { name: 'AbortError' }), save]);
+    controller.abort();
+    peer.dispatchEvent(new Event('open'));
+    assert.deepEqual(peer.sent.map(p => [p.method, ...p.params]), [['save', 789]]);
+    peer.message({ id: peer.sent[0].id, result: 'saved' });
+    assert.equal((await outcomes)[1], 'saved');
+    transport.close();
+  });
+}
 
 for (const manual of [false, true]) {
   test(`closing in on_end after ${manual ? 'manual unsubscribe' : 'server completion'} emits one terminal event`, async (t) => {
