@@ -28,21 +28,35 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
     /// Build a separately mountable HTTP router for queries (GET) and mutations (POST).
     /// Paths follow the router hierarchy. Send positional arguments as a JSON array in the
     /// `args` query parameter for GET or the JSON body for POST. Success returns the value itself.
+    /// Dots within a name also accept the slash-separated spelling used by the client.
+    /// Panics if two methods would share a path.
     pub fn as_plain_http(&self, ctx: Ctx) -> axum::Router {
         let methods = self.as_rpc(ctx).into_module();
-        let routes: HashMap<_, _> = self
-            .handlers
-            .iter()
-            .filter_map(|(path, handler)| {
-                let verb = match handler.kind {
-                    HandlerKind::Query => Method::GET,
-                    HandlerKind::Mutation => Method::POST,
-                    HandlerKind::Subscription => return None,
-                };
-                let path: Vec<_> = path.into_iter().map(String::as_str).collect();
-                Some((path.join("/"), (path.join("."), verb)))
-            })
-            .collect();
+        let mut routes = HashMap::new();
+        for (path, handler) in self.handlers.iter() {
+            let verb = match handler.kind {
+                HandlerKind::Query => Method::GET,
+                HandlerKind::Mutation => Method::POST,
+                HandlerKind::Subscription => continue,
+            };
+            let path: Vec<_> = path.into_iter().map(String::as_str).collect();
+            let name = path.join(".");
+            let literal = path.join("/");
+            if literal.contains('.') {
+                // Clients receive a flattened RPC name and translate every dot to a slash.
+                let alias = literal.replace('.', "/");
+                assert!(
+                    routes
+                        .insert(alias.clone(), (name.clone(), verb.clone()))
+                        .is_none(),
+                    "ambiguous plain HTTP path: {alias}"
+                );
+            }
+            assert!(
+                routes.insert(literal.clone(), (name, verb)).is_none(),
+                "ambiguous plain HTTP path: {literal}"
+            );
+        }
         let routes = Arc::new(routes);
         axum::Router::new().route(
             "/{*path}",

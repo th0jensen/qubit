@@ -30,3 +30,10 @@ for (const [path, transport] of [["rpc", http], ["plain", plain_http]]) {
     }
   });
 }
+
+test("plain HTTP resolves dotted RPC names and keeps the original literal route", async () => {
+  const base = `${process.env.QUBIT_TEST_ORIGIN}/plain`;
+  const api = build_client(plain_http(base));
+  assert.equal(await api["api.ping"].query(), true);
+  assert.equal(await (await fetch(`${base}/api.ping`)).json(), true);
+});

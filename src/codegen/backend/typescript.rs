@@ -86,7 +86,18 @@ impl<W: Write> HandlerBackend<W> for TypeScript {
     }
 
     fn write_key(&self, key: &str, writer: &mut W) -> std::io::Result<()> {
-        write!(writer, "{key}: ")
+        if !key.is_empty()
+            && key.bytes().enumerate().all(|(i, b)| {
+                b.is_ascii_alphabetic()
+                    || matches!(b, b'_' | b'$')
+                    || (i != 0 && b.is_ascii_digit())
+            })
+        {
+            write!(writer, "{key}: ")
+        } else {
+            serde_json::to_writer(&mut *writer, key)?;
+            write!(writer, ": ")
+        }
     }
 
     fn write_handler(&self, handler: &HandlerCodegen, writer: &mut W) -> std::io::Result<()> {

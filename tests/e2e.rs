@@ -193,7 +193,12 @@ async fn only_opted_in_errors_leave_the_result_envelope() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Node.js 24+ and a built workspace client"]
 async fn typescript_client_errors() {
-    let router = page_router();
+    let router = page_router().handler(ping);
+    let bindings = router
+        .as_codegen()
+        .generate_type(TypeScript::new())
+        .unwrap();
+    assert!(bindings.contains(r#""api.ping": Query<[], boolean>"#));
     let (rpc, _handle) = router.as_rpc(()).into_service();
     let app = axum::Router::new()
         .nest_service("/rpc", rpc)
