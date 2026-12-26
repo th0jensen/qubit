@@ -39,6 +39,39 @@ fn cool_handler() -> u32 {
     123
 }
 
+#[qubit::handler(query, name = "api.ping")]
+fn ping() -> bool {
+    true
+}
+
+#[tokio::test]
+async fn omitted_params_are_valid_only_for_zero_arguments() {
+    use serde_json::{Value, json};
+    let module = Router::new()
+        .handler(ping)
+        .handler(lookup)
+        .as_rpc(())
+        .into_module();
+    for (method, params, valid) in [
+        ("api.ping", None, true),
+        ("api.ping", Some(json!([])), true),
+        ("api.ping", Some(json!([1])), false),
+        ("lookup", None, false),
+    ] {
+        let mut req = json!({"jsonrpc":"2.0", "id":1, "method":method});
+        if let Some(params) = params {
+            req["params"] = params;
+        }
+        let (response, _) = module.raw_json_request(&req.to_string(), 1).await.unwrap();
+        let response: Value = serde_json::from_str(response.get()).unwrap();
+        if valid {
+            assert_eq!(response["result"], true);
+        } else {
+            assert_eq!(response["error"]["code"], -32602);
+        }
+    }
+}
+
 #[qubit::handler(query)]
 fn lookup(_ctx: (), page: Option<Page<String>>) -> (Option<Page<String>>, bool) {
     let found = page.is_some();
