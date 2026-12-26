@@ -29,8 +29,18 @@ pub struct HandlerMeta {
     pub param_names: &'static [&'static str],
 }
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 impl HandlerMeta {
+    pub(crate) fn callback_kind(&self, is_stream: bool) -> HandlerKind {
+        if is_stream {
+            HandlerKind::Subscription
+        } else if self.kind == HandlerKind::Mutation {
+            HandlerKind::Mutation
+        } else {
+            HandlerKind::Query
+        }
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     /// Lookup the [`HandlerMeta`] of a handler. If the handler is not found (such as if it wasn't
     /// registered with [`crate::handler`], then this method will panic).
     pub(crate) fn of<F, Ctx, MSig>(#[allow(unused)] handler: &F) -> &'static Self

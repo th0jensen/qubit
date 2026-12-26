@@ -97,11 +97,7 @@ where
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             plain_args: plain_http::Arguments::of::<F::Params>,
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-            kind: if MReturn::IS_STREAM {
-                crate::reflection::handler::HandlerKind::Subscription
-            } else {
-                handler_meta.kind
-            },
+            kind: handler_meta.callback_kind(MReturn::IS_STREAM),
             codegen: <CodegenModule as RouterModule<Ctx>>::Handler::from_handler(
                 handler.clone(),
                 handler_meta,

@@ -279,11 +279,16 @@ async fn typed_record_checks_follow_wrappers_and_ignore_nested_keys() {
 
 #[tokio::test]
 async fn plain_routes_enforce_the_wire_contract() {
+    #[qubit::handler(subscription)]
+    fn ready() -> bool {
+        true
+    }
     #[qubit::handler(query)]
     async fn sequence() -> impl futures::Stream<Item = i32> {
         futures::stream::iter([22])
     }
     let router = Router::new()
+        .handler(ready)
         .handler(sequence)
         .handler(subtract)
         .handler(ticks)
@@ -302,6 +307,7 @@ async fn plain_routes_enforce_the_wire_contract() {
     };
 
     for (verb, path, body, expected) in [
+        ("GET", "/rpc/ready", "", json!(true)),
         (
             "GET",
             "/rpc/catalog/lookup?args=%5B%22A%2BB%22%5D",
@@ -331,6 +337,7 @@ async fn plain_routes_enforce_the_wire_contract() {
         assert!(error.get("jsonrpc").is_none());
     }
     for (verb, path, allowed) in [
+        ("POST", "/rpc/ready", "GET"),
         ("POST", "/rpc/catalog/lookup", "GET"),
         ("HEAD", "/rpc/catalog/lookup", "GET"),
         ("GET", "/rpc/subtract", "POST"),
