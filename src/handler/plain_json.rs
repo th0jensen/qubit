@@ -8,7 +8,7 @@ use std::{
 use jsonrpsee::types::ResponsePayload;
 use serde::ser::*;
 use serde_json::{ser::Formatter, value::RawValue};
-use ts_rs::{Config, TS, TypeVisitor};
+use ts_rs::{TS, TypeVisitor};
 
 #[derive(Clone)]
 pub(crate) struct WideIntegers;
@@ -90,27 +90,89 @@ impl Formatter for WideJson {
     }
 }
 
-// Keep access to each concrete field before Serde erases its type. In particular,
-// usize and u64 both call serialize_u64, but only u64 is bigint in ts-rs.
+// Ask ts-rs to mark actual large integers. Unlike the text "bigint", this
+// marker cannot be confused with an alias or a literal TypeScript override.
+const WIDE: &str = "\0wide";
+
 #[derive(Default)]
 struct Bindings {
-    config: Config,
-    wide: HashMap<TypeId, bool>,
+    types: HashMap<TypeId, String>,
+    aliases: HashMap<String, String>,
 }
 
 impl TypeVisitor for Bindings {
     fn visit<T: TS + ?Sized + 'static>(&mut self) {
         let id = TypeId::of::<T>();
-        if self.wide.contains_key(&id) {
+        if self.types.contains_key(&id) {
             return;
         }
-        // Box delegates its TS name; a transparent newtype has a named alias.
-        let wide = T::name(&self.config) == "bigint"
-            || (T::output_path().is_some() && T::inline(&self.config) == "bigint");
-        self.wide.insert(id, wide);
-        self.wide.insert(TypeId::of::<&T>(), wide);
+        let cfg = ts_rs::Config::default().with_large_int(WIDE);
+        let name = T::name(&cfg);
+        self.types.insert(id, name.clone());
+        self.types.insert(TypeId::of::<&T>(), name.clone());
+        if T::output_path().is_some() {
+            let body = T::inline(&cfg);
+            self.aliases
+                .entry(name)
+                .and_modify(|previous| {
+                    if *previous != body {
+                        previous.clear();
+                    }
+                })
+                .or_insert(body);
+        }
+        // Register fields independently. Dependencies may include siblings and
+        // omit inline fields, so never propagate their scalar kinds upward.
         T::visit_generics(self);
         T::visit_dependencies(self);
+    }
+}
+
+impl Bindings {
+    fn is_wide<E: Error>(&self, id: TypeId, magnitude: u64) -> Result<bool, E> {
+        use std::num::{NonZeroIsize, NonZeroUsize};
+        // Only a concrete numeric field can authorize bare 64-bit digits.
+        if [
+            TypeId::of::<usize>(),
+            TypeId::of::<&usize>(),
+            TypeId::of::<isize>(),
+            TypeId::of::<&isize>(),
+            TypeId::of::<NonZeroUsize>(),
+            TypeId::of::<&NonZeroUsize>(),
+            TypeId::of::<NonZeroIsize>(),
+            TypeId::of::<&NonZeroIsize>(),
+            TypeId::of::<serde_json::Value>(),
+            TypeId::of::<&serde_json::Value>(),
+            TypeId::of::<serde_json::Number>(),
+            TypeId::of::<&serde_json::Number>(),
+        ]
+        .contains(&id)
+        {
+            if magnitude >= 1 << 53 {
+                return Err(E::custom("integer exceeds JavaScript's safe number range"));
+            }
+            return Ok(false);
+        }
+        let mut binding = self
+            .types
+            .get(&id)
+            .ok_or_else(|| E::custom("missing integer binding"))?;
+        // Follow only whole aliases, bounded to reject cycles. The integer
+        // callback rules out nonnumeric primitives, never an object field.
+        for _ in 0..=self.aliases.len() {
+            if let Some(body) = self.aliases.get(binding) {
+                binding = body;
+                continue;
+            }
+            let mut members = binding.split('|').map(str::trim);
+            if members.clone().any(|member| member == WIDE)
+                && members.all(|member| matches!(member, WIDE | "string" | "boolean" | "null"))
+            {
+                return Ok(true);
+            }
+            break;
+        }
+        Err(E::custom("ambiguous integer binding"))
     }
 }
 
@@ -147,17 +209,17 @@ impl<'a, S: Serializer> Serializer for FieldSerializer<'a, S> {
 
     // Route only known fixed-width 64-bit fields through the formatter's wide path.
     fn serialize_i64(self, v: i64) -> Result<Self::Ok, Self::Error> {
-        match self.1.wide.get(&self.2) {
-            Some(true) => self.0.serialize_i128(v.into()),
-            Some(false) => self.0.serialize_i64(v),
-            None => Err(S::Error::custom("missing signed integer binding")),
+        if self.1.is_wide::<S::Error>(self.2, v.unsigned_abs())? {
+            self.0.serialize_i128(v.into())
+        } else {
+            self.0.serialize_i64(v)
         }
     }
     fn serialize_u64(self, v: u64) -> Result<Self::Ok, Self::Error> {
-        match self.1.wide.get(&self.2) {
-            Some(true) => self.0.serialize_u128(v.into()),
-            Some(false) => self.0.serialize_u64(v),
-            None => Err(S::Error::custom("missing unsigned integer binding")),
+        if self.1.is_wide::<S::Error>(self.2, v)? {
+            self.0.serialize_u128(v.into())
+        } else {
+            self.0.serialize_u64(v)
         }
     }
     forward!(

@@ -68,6 +68,57 @@ test("boxed and transparent wide integers follow their bindings", async () => {
   const api = build_client(plain_http(`${process.env.QUBIT_TEST_ORIGIN}/plain`));
   const n = 9007199254740993n;
   assert.deepEqual(await api.boxed.query(), [[7n, n], [-7n, -n], n, n]);
+  for (const value of [7n, n, 18446744073709551615n]) {
+    assert.deepEqual(await api.aliases.query(value), [value, value, [value, "abc"]]);
+  }
+});
+
+test("omitted TS dependencies cannot turn a wide integer into a number", async () => {
+  const api = build_client(plain_http(`${process.env.QUBIT_TEST_ORIGIN}/plain`));
+  for (const value of [9007199254740993n, 7n, 18446744073709551615n]) {
+    await assert.rejects(api.inlined.query(value), { code: -32603 });
+    await assert.rejects(api.overridden.query(value), { code: -32603 });
+  }
+  assert.deepEqual(await api.inlined.query(null), { size: 7 });
+  await assert.rejects(api.overridden.query(null), { code: -32603 });
+});
+
+test("hidden usize cannot borrow the bigint binding of a sibling field", async () => {
+  const api = build_client(plain_http(`${process.env.QUBIT_TEST_ORIGIN}/plain`));
+  for (const query of [api.mirror.query, api.mirror_override.query, api.wrapped.query]) {
+    await assert.rejects(query(null), { code: -32603 });
+    for (const id of [7n, 9007199254740993n, 18446744073709551615n]) {
+      assert.deepEqual(await query(id), { id });
+    }
+  }
+});
+
+test("nested inline aliases reject mixed scalar kinds but keep signed and unsigned fields", async () => {
+  const base = `${process.env.QUBIT_TEST_ORIGIN}/plain`;
+  const api = build_client(plain_http(base));
+  for (const [signed, unsigned] of [[-7n, 7n], [-9007199254740993n, 9007199254740993n], [-(1n << 63n), (1n << 64n) - 1n]]) {
+    for (const variant of [0, 1, 2, 3]) {
+      await assert.rejects(api.mixed_sign.query(variant, signed, unsigned), { code: -32603 });
+    }
+    assert.deepEqual(await api.mixed_sign.query(4, signed, unsigned), { signed, unsigned, offset: -7, size: 7 });
+  }
+  assert.equal(await (await fetch(`${base}/wrapped?args=[null]`)).text(), "7");
+  assert.deepEqual(await api.sizes.query(7, -7), [[7], [-7]]);
+  if (process.arch === "x64" || process.arch === "arm64") {
+    const max = Number.MAX_SAFE_INTEGER;
+    assert.deepEqual(await api.sizes.query(max, -max), [[max], [-max]]);
+    await assert.rejects(api.sizes.query(max + 1, 0), { code: -32603 });
+    await assert.rejects(api.sizes.query(0, -max - 1), { code: -32603 });
+  }
+});
+
+test("plain HTTP rejects ambiguous untagged integers without changing raw JSON", async () => {
+  const base = `${process.env.QUBIT_TEST_ORIGIN}/plain`;
+  const api = build_client(plain_http(base));
+  for (const wide of [true, false]) {
+    await assert.rejects(api.ambiguous.query(wide), { code: -32603 });
+    assert.equal(await (await fetch(`${base}/ambiguous?args=[${wide}]`)).json(), 7);
+  }
 });
 
 for (const mode of ["lowercase", "reserialize", "charset", "strip accept", "strip type", "replace type"]) {
@@ -107,6 +158,8 @@ test("JSON-RPC HTTP and WebSocket results remain ordinary JSON", async t => {
   for (const transport of [http(base), socket]) {
     const api = build_client(transport);
     assert.equal(await api.echo_u64.query(7), 7);
+    assert.deepEqual(await api.aliases.query(7), [7, 7, [7, "abc"]]);
+    assert.equal(await api.ambiguous.query(true), 7);
     assert.equal(JSON.stringify((await api.widths.query()).item[0]), "[7,7,7]");
   }
 });

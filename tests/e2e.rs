@@ -226,10 +226,140 @@ async fn typescript_client_errors() {
     fn echo_u64(_ctx: (), value: u64) -> u64 {
         value
     }
+    #[qubit::handler(query)]
+    fn sizes(_ctx: (), size: usize, offset: isize) -> (Vec<usize>, Vec<isize>) {
+        (vec![size], vec![offset])
+    }
     #[qubit::ts]
     #[derive(Clone, serde::Serialize)]
     #[serde(transparent)]
     struct Id(u64);
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    #[serde(transparent)]
+    struct Outer(Id);
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    #[serde(untagged)]
+    enum Key {
+        Id(u64),
+        Label(String),
+    }
+    #[qubit::handler(query)]
+    fn aliases(_ctx: (), n: u64) -> (Box<Id>, Outer, Vec<Key>) {
+        (
+            Box::new(Id(n)),
+            Outer(Id(n)),
+            vec![Key::Id(n), Key::Label("abc".into())],
+        )
+    }
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    #[serde(untagged)]
+    enum Ambiguous {
+        Id(u64),
+        Size(usize),
+    }
+    #[qubit::handler(query)]
+    fn ambiguous(_ctx: (), wide: bool) -> Ambiguous {
+        if wide {
+            Ambiguous::Id(7)
+        } else {
+            Ambiguous::Size(7)
+        }
+    }
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    #[serde(untagged)]
+    enum Inlined {
+        Id(#[ts(inline)] u64),
+        Data { size: usize },
+    }
+    #[qubit::handler(query)]
+    fn inlined(_ctx: (), n: Option<u64>) -> Inlined {
+        n.map_or(Inlined::Data { size: 7 }, Inlined::Id)
+    }
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    #[serde(untagged)]
+    enum Overridden {
+        Id(#[ts(type = "bigint")] u64),
+        Size(usize),
+    }
+    #[qubit::handler(query)]
+    fn overridden(_ctx: (), n: Option<u64>) -> Overridden {
+        n.map_or(Overridden::Size(7), Overridden::Id)
+    }
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    #[serde(untagged)]
+    enum Mirror {
+        Size(#[ts(inline)] usize),
+        Data { id: u64 },
+    }
+    #[qubit::handler(query)]
+    fn mirror(_ctx: (), n: Option<u64>) -> Mirror {
+        n.map_or(Mirror::Size(7), |id| Mirror::Data { id })
+    }
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    #[serde(transparent)]
+    struct Wrapped(#[ts(inline)] Box<Mirror>);
+    #[qubit::handler(query)]
+    fn wrapped(_ctx: (), n: Option<u64>) -> Wrapped {
+        Wrapped(Box::new(
+            n.map_or(Mirror::Size(7), |id| Mirror::Data { id }),
+        ))
+    }
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    #[serde(untagged)]
+    enum MixedSign {
+        Signed(#[ts(inline)] i64),
+        Size(usize),
+        Offset(#[ts(inline)] isize),
+        Unsigned(u64),
+        Fields {
+            signed: i64,
+            unsigned: u64,
+            offset: isize,
+            size: usize,
+        },
+    }
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    #[serde(transparent)]
+    struct Nested(#[ts(inline)] Box<MixedSign>);
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    #[serde(transparent)]
+    struct Alias(Nested);
+    #[qubit::handler(query)]
+    fn mixed_sign(_ctx: (), variant: u8, signed: i64, unsigned: u64) -> Box<Alias> {
+        Box::new(Alias(Nested(Box::new(match variant {
+            0 => MixedSign::Signed(signed),
+            1 => MixedSign::Size(7),
+            2 => MixedSign::Offset(-7),
+            3 => MixedSign::Unsigned(unsigned),
+            _ => MixedSign::Fields {
+                signed,
+                unsigned,
+                offset: -7,
+                size: 7,
+            },
+        }))))
+    }
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    #[serde(untagged)]
+    enum MirrorOverride {
+        Size(#[ts(type = "number")] usize),
+        Data { id: u64 },
+    }
+    #[qubit::handler(query)]
+    fn mirror_override(_ctx: (), n: Option<u64>) -> Box<MirrorOverride> {
+        Box::new(n.map_or(MirrorOverride::Size(7), |id| MirrorOverride::Data { id }))
+    }
     #[allow(clippy::vec_box, clippy::type_complexity, clippy::redundant_allocation)]
     #[qubit::handler(query)]
     fn boxed() -> (Vec<Box<u64>>, Vec<Box<i64>>, Box<Box<u64>>, Id) {
@@ -269,9 +399,18 @@ async fn typescript_client_errors() {
     }
     let router = page_router()
         .handler(ping)
+        .handler(aliases)
+        .handler(ambiguous)
+        .handler(inlined)
+        .handler(overridden)
+        .handler(mirror)
+        .handler(wrapped)
+        .handler(mixed_sign)
+        .handler(mirror_override)
         .handler(boxed)
         .handler(collision)
         .handler(widths)
+        .handler(sizes)
         .handler(echo_u64)
         .handler(echo_mixed);
     let bindings = router
@@ -280,6 +419,11 @@ async fn typescript_client_errors() {
         .unwrap();
     assert!(bindings.contains(r#""api.ping": Query<[], boolean>"#));
     assert!(bindings.contains("export type Id = bigint"), "{bindings}");
+    assert!(bindings.contains("export type Outer = Id"), "{bindings}");
+    assert!(
+        bindings.contains("export type Key = bigint | string"),
+        "{bindings}"
+    );
     assert!(
         bindings.contains("boxed: Query<[], [Array<bigint>, Array<bigint>, bigint, Id]>"),
         "{bindings}"

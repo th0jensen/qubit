@@ -130,6 +130,15 @@ client rejects successful responses without the negotiated media type, including
 from older servers. A rejected mutation may already have run. Requests without this media
 type still receive ordinary JSON. JSON-RPC and WebSocket behavior is unchanged.
 
+If Serde erases the distinction between `number` and `bigint`, the tagged response fails
+instead of guessing. For example, an untagged enum with `u64` and `usize` variants serializes
+both through the same integer callback. Inline or overridden TypeScript fields can also hide
+the source of the integer. Only direct numeric fields can emit bare 64-bit numbers; wrappers
+around `usize` or `isize` may therefore fail too. The server rejects `usize` and `isize` values
+outside JavaScript's safe integer range. For an untagged 64-bit integer, the server
+requires a flat union of `bigint` and nonnumeric primitives. Use tagged variants with explicit
+fields when the union also contains objects, aliases or `number`.
+
 ## Examples
 
 Checkout all the examples in the [`examples`](./examples) directory.
