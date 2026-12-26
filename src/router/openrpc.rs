@@ -100,9 +100,9 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
         for (prefix, mut generator) in [("Input", input), ("Output", output)] {
             for (name, mut schema) in generator.take_definitions(true) {
                 let name = format!("{prefix}{name}");
-                // Consumers use titles to name models after dereferencing the document.
+                // A shared custom title would collapse distinct input/output models on dereference.
                 if let Some(obj) = schema.as_object_mut() {
-                    obj.entry("title").or_insert_with(|| json!(name));
+                    obj.insert("title".into(), json!(name));
                 }
                 schemas.insert(name, schema);
             }

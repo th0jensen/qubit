@@ -5,12 +5,14 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 #[derive(Clone, Deserialize, Serialize, TS, JsonSchema)]
+#[schemars(title = "InventoryBatch")]
 struct Batch {
     #[serde(rename = "lineItems")]
     items: Vec<Item>,
 }
 
 #[derive(Clone, Deserialize, Serialize, TS, JsonSchema)]
+#[schemars(title = "Counter")]
 struct Item {
     #[serde(rename(deserialize = "inputCount", serialize = "totalCount"))]
     count: u32,
