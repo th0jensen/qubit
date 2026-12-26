@@ -94,6 +94,64 @@ test('closing inside a subscriber stops buffered and later notifications', (t) =
   assert.deepEqual(seen, [1]);
 });
 
+test('a recreated client ignores the canceled client’s late reply on their shared socket', async (t) => {
+  const fixture = sockets(t);
+  const transport = ws('ws://example.test', fixture);
+  const [peer] = fixture.instances;
+  peer.dispatchEvent(new Event('open'));
+  const controller = new AbortController();
+  const first = build_client(transport).slow.query(123, with_signal(controller.signal));
+  controller.abort();
+  await assert.rejects(first, { name: 'AbortError' });
+  const second = build_client(transport).slow.query(456);
+  for (const { id, params } of peer.sent) peer.message({ id, result: params[0] });
+  assert.equal(await second, 456);
+  transport.close();
+});
+
+test('canceling a queued call preserves another client’s queued mutation', async (t) => {
+  const fixture = sockets(t);
+  const transport = ws('ws://example.test', fixture);
+  const [peer] = fixture.instances;
+  const controller = new AbortController();
+  const drop = build_client(transport).slow.query(123, with_signal(controller.signal));
+  const save = build_client(transport).save.mutate(789);
+  const rejected = assert.rejects(drop, { name: 'AbortError' });
+  controller.abort();
+  peer.dispatchEvent(new Event('open'));
+  assert.deepEqual(peer.sent.map(p => [p.method, ...p.params]), [['save', 789]]);
+  peer.message({ id: peer.sent[0].id, result: 'saved' });
+  await rejected;
+  assert.equal(await save, 'saved');
+  transport.close();
+});
+
+for (const manual of [false, true]) {
+  test(`closing in on_end after ${manual ? 'manual unsubscribe' : 'server completion'} emits one terminal event`, async (t) => {
+    const fixture = sockets(t);
+    const transport = ws('ws://example.test', fixture);
+    const [peer] = fixture.instances;
+    peer.dispatchEvent(new Event('open'));
+    const events = [];
+    const stop = build_client(transport).countdown.subscribe({
+      on_data: value => events.push(value),
+      on_end: () => { events.push('end'); transport.close(); },
+      on_error: err => events.push(err.message),
+    });
+    peer.message({ id: peer.sent[0].id, result: 'sub' });
+    const notify = result => peer.message({ params: { subscription: 'sub', result } });
+    notify(1);
+    if (!manual) notify({ close_stream: 'sub', count: 2 });
+    notify(2);
+    await new Promise(setImmediate);
+    stop();
+    stop();
+    await new Promise(setImmediate);
+    assert.deepEqual(events, [1, 2, 'end']);
+    assert.deepEqual(peer.sent.map(p => p.method), manual ? ['countdown', 'countdown_unsub'] : ['countdown']);
+  });
+}
+
 test('multi.close aborts its HTTP work, closes its socket and refuses new work', async (t) => {
   const fixture = sockets(t);
   const calls = [];

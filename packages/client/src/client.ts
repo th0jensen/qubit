@@ -4,6 +4,9 @@ import { create_payload } from "./jsonrpc";
 import { type Handlers, type Plugins, create_path_builder } from "./path_builder";
 import type { Transport } from "./transport";
 
+// Requests and late replies share a namespace for the lifetime of a transport.
+const next_request_id = new WeakMap<Transport, number>();
+
 /**
  * Destructure user handlers, and ensure that they all exist.
  */
@@ -72,15 +75,14 @@ export function build_client<Server, TPlugins extends Plugins>(
   client: Transport,
   plugins?: TPlugins,
 ): Client<Server, Handlers<TPlugins>> {
-  let next_id = 0;
-
   async function send(
     method: string[],
     sender: Transport["query"],
     args: unknown,
     signal?: AbortSignal,
   ): Promise<unknown> {
-    const id = next_id++;
+    const id = next_request_id.get(client) ?? 0;
+    next_request_id.set(client, id + 1);
 
     const payload = create_payload(id, method.join("."), args);
     const response = await sender(id, payload, signal);
@@ -122,6 +124,7 @@ export function build_client<Server, TPlugins extends Plugins>(
 
           // Subscribe to incoming requests
           const remove = client.subscribe(subscription_id, (data) => {
+            if (ended) return;
             if (typeof data === "object" && "close_stream" in data && data.close_stream === subscription_id) {
               // Prepare to start closing the subscription
               required_count = data.count;
@@ -142,10 +145,11 @@ export function build_client<Server, TPlugins extends Plugins>(
           });
           return () => {
             remove();
-            const unsubscribe_method = [...method.slice(0, -1), `${method.at(-1)}_unsub`];
-            send(unsubscribe_method, client.query, [subscription_id]).catch((error) =>
-              on_error(subscription_error(error)),
-            );
+            if (required_count === null) {
+              // Manual stop ends the stream locally. A failed remote cleanup cannot end it again.
+              const unsubscribe_method = [...method.slice(0, -1), `${method.at(-1)}_unsub`];
+              send(unsubscribe_method, client.query, [subscription_id]).catch(() => {});
+            }
             on_end();
           };
         })
