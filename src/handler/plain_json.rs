@@ -458,6 +458,18 @@ impl Bindings {
 
     fn is_wide<E: Error>(&self, id: TypeId, magnitude: u64) -> Result<bool, E> {
         use std::num::{NonZeroIsize, NonZeroUsize};
+        // Flattened maps can omit their value type from TS dependencies.
+        // Serde still supplies the concrete value type for each entry.
+        if [
+            TypeId::of::<u64>(),
+            TypeId::of::<&u64>(),
+            TypeId::of::<i64>(),
+            TypeId::of::<&i64>(),
+        ]
+        .contains(&id)
+        {
+            return Ok(true);
+        }
         // Only a concrete numeric field can authorize bare 64-bit digits.
         if [
             TypeId::of::<usize>(),

@@ -61,6 +61,71 @@ async fn plain_http_preserves_large_json_integers() {
 }
 
 #[tokio::test]
+async fn flattened_map_replies_preserve_wide_values_without_a_sibling() {
+    use std::{
+        collections::BTreeMap,
+        sync::atomic::{AtomicUsize, Ordering::SeqCst},
+    };
+    static WRITES: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(Clone, serde::Serialize, ts_rs::TS)]
+    struct Totals {
+        #[serde(flatten)]
+        counts: BTreeMap<String, u64>,
+    }
+    #[qubit::handler(mutation)]
+    fn save(_ctx: (), amount: u64) -> Totals {
+        WRITES.fetch_add(1, SeqCst);
+        Totals {
+            counts: [("amount".into(), amount)].into(),
+        }
+    }
+    #[qubit::handler(mutation)]
+    fn direct(_ctx: (), amount: u64) -> BTreeMap<String, u64> {
+        save((), amount).counts
+    }
+    #[qubit::handler(mutation)]
+    fn sibling(_ctx: (), amount: u64) -> (Totals, u64) {
+        (save((), amount), 42)
+    }
+    let app = Router::new()
+        .handler(save)
+        .handler(direct)
+        .handler(sibling)
+        .as_plain_http(());
+    for amount in [7, 9007199254740993, u64::MAX] {
+        let tagged = json!({"amount": format!("i{amount}")});
+        for (path, accept, expected) in [
+            ("/save", "application/json", json!({"amount": amount})),
+            ("/save", "application/vnd.qubit.tagged+json", tagged.clone()),
+            (
+                "/direct",
+                "application/vnd.qubit.tagged+json",
+                tagged.clone(),
+            ),
+            (
+                "/sibling",
+                "application/vnd.qubit.tagged+json",
+                json!([tagged, "i42"]),
+            ),
+        ] {
+            let before = WRITES.load(SeqCst);
+            let req = Request::post(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, accept)
+                .body(Body::from(format!("[{amount}]")))
+                .unwrap();
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(WRITES.load(SeqCst) - before, 1);
+            assert_eq!(res.status(), StatusCode::OK, "{path}: {amount} ({accept})");
+            let value: Value =
+                serde_json::from_slice(&to_bytes(res.into_body(), 1024).await.unwrap()).unwrap();
+            assert_eq!(value, expected);
+        }
+    }
+}
+
+#[tokio::test]
 #[cfg(feature = "ts-serde-json")]
 async fn typed_json_numbers_reject_unsafe_integers() {
     #[qubit::handler(query)]
