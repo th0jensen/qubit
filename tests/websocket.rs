@@ -55,8 +55,21 @@ async fn websocket_holds_a_shared_connection_slot_until_disconnect() {
     server.abort();
 }
 
+#[test]
+fn shutdown_guard_tolerates_an_already_stopped_service() {
+    let (service, handle) = Router::new().as_rpc(()).into_service();
+    let guard = qubit::ShutdownGuard::new(handle.clone());
+    handle.stop().unwrap();
+    drop(service);
+    assert!(handle.is_stopped());
+    drop(guard);
+}
+
+#[rstest::rstest]
+#[case::manual(false)]
+#[case::guard(true)]
 #[tokio::test]
-async fn stopped_waits_for_the_final_websocket_to_drain() {
+async fn stopped_waits_for_the_final_websocket_to_drain(#[case] guarded: bool) {
     use std::{sync::Arc, time::Duration};
     use tokio::{sync::Notify, time::timeout};
     use tokio_util::compat::TokioAsyncReadCompatExt;
@@ -77,9 +90,14 @@ async fn stopped_waits_for_the_final_websocket_to_drain() {
         let handle: qubit::ServerHandle = handle;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(
-            axum::serve(listener, axum::Router::new().fallback_service(service)).into_future(),
-        );
+        let guard = guarded.then(|| qubit::ShutdownGuard::new(handle.clone()));
+        let spare = service.clone();
+        let server = tokio::spawn(async move {
+            let _shutdown = guard;
+            axum::serve(listener, axum::Router::new().fallback_service(service))
+                .await
+                .unwrap();
+        });
         let socket = tokio::net::TcpStream::connect(addr).await.unwrap();
         let host = addr.to_string();
         let mut client = soketto::handshake::Client::new(socket.compat(), &host, "/");
@@ -88,6 +106,7 @@ async fn stopped_waits_for_the_final_websocket_to_drain() {
             soketto::handshake::ServerResponse::Accepted { .. }
         ));
         let (mut tx, mut rx) = client.into_builder().finish();
+        drop(spare);
         tx.send_text(r#"{"jsonrpc":"2.0","id":1,"method":"held"}"#)
             .await
             .unwrap();
@@ -95,7 +114,9 @@ async fn stopped_waits_for_the_final_websocket_to_drain() {
         gate.0.notified().await;
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
-        handle.stop().unwrap();
+        if !guarded {
+            handle.stop().unwrap();
+        }
         assert!(
             timeout(Duration::from_millis(100), handle.clone().stopped())
                 .await

@@ -67,6 +67,8 @@ pub use self::{
     router::Router,
 };
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub use dispatch::native::ShutdownGuard;
 pub use jsonrpsee::Extensions;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use jsonrpsee::server::ServerHandle;

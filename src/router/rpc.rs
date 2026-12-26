@@ -48,6 +48,8 @@ impl<Ctx> RpcModule<Ctx> {
     }
 
     /// Consume this module, and produce a [`tower::Service`].
+    /// Wrap the returned handle in a [`crate::ShutdownGuard`] to request
+    /// shutdown automatically when the serving scope ends.
     pub fn into_service(
         self,
     ) -> (

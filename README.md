@@ -107,6 +107,15 @@ node client.mts
 
 Expected output: `received from server: Hello, world!`. Stop the server with Ctrl+C.
 
+## Axum shutdown (checkout)
+
+The [hello-world example](./examples/hello-world/src/main.rs) uses Tokio's `signal` feature
+to stop accepting connections on Ctrl+C. Keep `let _shutdown = qubit::ShutdownGuard::new(handle);`
+in the same scope as `axum::serve`. When that scope exits or the task is cancelled, the guard
+asks Qubit to close open WebSockets. Dropping an individual service clone has no effect.
+For tests that need to wait for cleanup, clone `handle` before creating the guard and await
+`handle.stopped()` after the guard and all service clones have dropped.
+
 ## Plain HTTP for queries and mutations (checkout)
 
 Mount `axum::Router::new().nest("/plain", router.as_plain_http(ctx))` and use

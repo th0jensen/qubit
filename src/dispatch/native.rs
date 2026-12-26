@@ -24,6 +24,31 @@ use tokio_util::compat::TokioAsyncReadCompatExt;
 
 use super::Dispatch;
 
+/// Requests WebSocket shutdown when dropped, even if other server handles exist.
+/// Keep one guard in the scope that owns the Axum server. Dropping a service
+/// clone won't trigger it. Axum still controls when its listener stops accepting
+/// connections.
+///
+/// Dropping the guard doesn't wait for pending replies. To wait for cleanup,
+/// keep a handle clone and await [`crate::ServerHandle::stopped`] after the
+/// guard and all service clones have been dropped.
+#[must_use = "bind the guard to a variable to keep the server running"]
+pub struct ShutdownGuard(crate::ServerHandle);
+
+impl ShutdownGuard {
+    /// Take ownership of the handle returned by `into_service()`.
+    pub fn new(handle: crate::ServerHandle) -> Self {
+        Self(handle)
+    }
+}
+
+impl Drop for ShutdownGuard {
+    fn drop(&mut self) {
+        // The listener and all WebSockets may already have exited.
+        let _ = self.0.stop();
+    }
+}
+
 impl Dispatch {
     async fn message(&self, data: &[u8]) -> MethodResponse {
         let entry = async |data: &[u8], batch: bool| {
