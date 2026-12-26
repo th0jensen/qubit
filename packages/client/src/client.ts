@@ -1,4 +1,4 @@
-import { take_signal } from "./call_options";
+import { type SignalOption, take_signal } from "./call_options";
 import type { StreamHandler, StreamHandlers } from "./handler/subscription";
 import { create_payload } from "./jsonrpc";
 import { type Handlers, type Plugins, create_path_builder } from "./path_builder";
@@ -44,31 +44,34 @@ type HasNestedObject<T> = {
 type AtEdge<T, Yes, No> = T extends HasNestedObject<T> ? Yes : No;
 
 /**
- * Inject the provided plugins into the edges of the server.
+ * Add transport cancellation and plugins to the proxy, not to the handler contract.
  */
-type InjectPlugins<TServer, TPlugins extends Plugins> = AtEdge<
+export type Client<TServer, TPlugins extends Plugins = Record<never, never>> = AtEdge<
   TServer,
-  // Is at edge, merge with plugins
-  TServer & TPlugins,
-  // Not at edge, recurse
-  { [K in keyof TServer]: InjectPlugins<TServer[K], TPlugins> }
->;
+  {
+    [K in keyof TServer & ("query" | "mutate")]: TServer[K] extends (...args: infer A) => infer R
+      ? (...args: [...A, SignalOption]) => R
+      : never;
+  } & TPlugins,
+  { [K in keyof TServer]: Client<TServer[K], TPlugins> }
+> &
+  TServer;
 
 /**
  * Build a new client for a server.
  */
-export function build_client<Server>(client: Transport): Server;
+export function build_client<Server>(client: Transport): Client<Server>;
 /**
  * Build a new client and inject the following plugins.
  */
 export function build_client<Server, TPlugins extends Plugins>(
   transport: Transport,
   plugins: TPlugins,
-): InjectPlugins<Server, Handlers<TPlugins>>;
+): Client<Server, Handlers<TPlugins>>;
 export function build_client<Server, TPlugins extends Plugins>(
   client: Transport,
   plugins?: TPlugins,
-): InjectPlugins<Server, Handlers<TPlugins>> {
+): Client<Server, Handlers<TPlugins>> {
   let next_id = 0;
 
   async function send(

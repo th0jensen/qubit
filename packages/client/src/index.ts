@@ -1,5 +1,5 @@
 export * from "./transport";
 export * from "./handler";
 export { with_signal } from "./call_options";
-export { build_client } from "./client";
+export { type Client, build_client } from "./client";
 export type { Plugins, HandlerFn } from "./path_builder";
