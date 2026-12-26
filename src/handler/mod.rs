@@ -1,5 +1,7 @@
 pub mod ctx;
 pub mod marker;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub(crate) mod plain_json;
 pub mod response;
 pub mod ts;
 
@@ -173,6 +175,8 @@ where
                     let handler = self.clone();
 
                     async move {
+                        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+                        let wide = extensions.get::<plain_json::WideIntegers>().is_some();
                         let ctx =
                             match Self::Ctx::from_request_extensions((*ctx).clone(), extensions)
                                 .await
@@ -183,7 +187,12 @@ where
                                 }
                             };
                         match handler.prepare_call(ctx, params) {
-                            Ok(call) => call().into_payload(),
+                            Ok(call) => {
+                                let payload = call().into_payload();
+                                #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+                                let payload = plain_json::encode(payload, wide);
+                                payload
+                            }
                             Err(err) => ResponsePayload::error(err),
                         }
                     }
@@ -217,6 +226,8 @@ where
                     let f = self.clone();
 
                     async move {
+                        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+                        let wide = extensions.get::<plain_json::WideIntegers>().is_some();
                         let ctx =
                             match Self::Ctx::from_request_extensions((*ctx).clone(), extensions)
                                 .await
@@ -227,7 +238,12 @@ where
                                 }
                             };
                         match f.prepare_call(ctx, params) {
-                            Ok(call) => call().await.into_payload(),
+                            Ok(call) => {
+                                let payload = call().await.into_payload();
+                                #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+                                let payload = plain_json::encode(payload, wide);
+                                payload
+                            }
                             Err(err) => ResponsePayload::error(err),
                         }
                     }

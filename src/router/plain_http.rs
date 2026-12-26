@@ -6,13 +6,19 @@ use axum::{
     response::{IntoResponse, Response},
     routing::any,
 };
-use http::{Method, StatusCode, header::ALLOW};
+use http::{
+    Method, StatusCode,
+    header::{ACCEPT, ALLOW, CONTENT_TYPE, VARY},
+};
 use jsonrpsee::{core::server::MethodsError, types::ErrorObjectOwned};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::Router;
+use crate::handler::plain_json::WideIntegers;
 use crate::{ErrorCode, reflection::handler::HandlerKind};
+
+const MEDIA_TYPE: &str = "application/vnd.qubit.tagged+json";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,6 +78,10 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                             .into_response();
                     }
                     methods.extensions_mut().extend(req.extensions().clone());
+                    let wide = req.headers().get(ACCEPT).is_some_and(|v| v == MEDIA_TYPE);
+                    if wide {
+                        methods.extensions_mut().insert(WideIntegers);
+                    }
                     let args: Vec<Box<RawValue>> = if verb == Method::GET {
                         match Query::<QueryArgs>::try_from_uri(req.uri())
                             .ok()
@@ -96,7 +106,10 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                         }
                     };
                     match methods.call::<_, Box<RawValue>>(name, args).await {
-                        Ok(value) => Json(value).into_response(),
+                        Ok(value) => {
+                            let mime = if wide { MEDIA_TYPE } else { "application/json" };
+                            ([(VARY, "Accept"), (CONTENT_TYPE, mime)], Json(value)).into_response()
+                        }
                         Err(MethodsError::JsonRpc(e)) => {
                             let status = if e.code() == ErrorCode::InvalidParams.code() {
                                 StatusCode::BAD_REQUEST

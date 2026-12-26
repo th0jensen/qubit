@@ -222,12 +222,76 @@ async fn only_opted_in_errors_leave_the_result_envelope() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Node.js 24+ and a built workspace client"]
 async fn typescript_client_errors() {
-    let router = page_router().handler(ping);
+    #[qubit::handler(query)]
+    fn echo_u64(_ctx: (), value: u64) -> u64 {
+        value
+    }
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    #[serde(transparent)]
+    struct Id(u64);
+    #[allow(clippy::vec_box, clippy::type_complexity, clippy::redundant_allocation)]
+    #[qubit::handler(query)]
+    fn boxed() -> (Vec<Box<u64>>, Vec<Box<i64>>, Box<Box<u64>>, Id) {
+        let n = 9007199254740993;
+        (
+            vec![Box::new(7), Box::new(n)],
+            vec![Box::new(-7), Box::new(-9007199254740993)],
+            Box::new(Box::new(n)),
+            Id(n),
+        )
+    }
+    #[qubit::handler(query)]
+    async fn widths() -> Page<Vec<(usize, u64, u128)>> {
+        Page {
+            item: vec![(7, 7, 7), (0, u64::MAX, 18446744073709551617)],
+        }
+    }
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    struct Mixed {
+        #[ts(type = "[number, string]")]
+        raw: Box<serde_json::value::RawValue>,
+        ids: Vec<Option<u64>>,
+        labels: Vec<String>,
+    }
+    #[qubit::handler(query)]
+    fn collision() -> Mixed {
+        Mixed {
+            raw: serde_json::from_str(r#"[7E0,"7E0"]"#).unwrap(),
+            ids: vec![None, Some(7)],
+            labels: ["i7", "rtrue", "s", ""].map(String::from).into(),
+        }
+    }
+    #[qubit::handler(mutation)]
+    fn echo_mixed(_ctx: (), values: (u128, i128, u32, f64)) -> (u128, i128, u32, f64) {
+        values
+    }
+    let router = page_router()
+        .handler(ping)
+        .handler(boxed)
+        .handler(collision)
+        .handler(widths)
+        .handler(echo_u64)
+        .handler(echo_mixed);
     let bindings = router
         .as_codegen()
         .generate_type(TypeScript::new())
         .unwrap();
     assert!(bindings.contains(r#""api.ping": Query<[], boolean>"#));
+    assert!(bindings.contains("export type Id = bigint"), "{bindings}");
+    assert!(
+        bindings.contains("boxed: Query<[], [Array<bigint>, Array<bigint>, bigint, Id]>"),
+        "{bindings}"
+    );
+    assert!(
+        bindings.contains("echo_u64: Query<[value: bigint], bigint>"),
+        "{bindings}"
+    );
+    assert!(
+        bindings.contains("widths: Query<[], Page<Array<[number, bigint, bigint]>>>"),
+        "{bindings}"
+    );
     let (rpc, _handle) = router.as_rpc(()).into_service();
     let app = axum::Router::new()
         .nest_service("/rpc", rpc)

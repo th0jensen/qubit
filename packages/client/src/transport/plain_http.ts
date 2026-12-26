@@ -1,5 +1,16 @@
+import { stringify } from "lossless-json";
 import type { HttpOptions, Transport } from ".";
 import type { RpcRequest, RpcResponse } from "../jsonrpc";
+
+const accept = "application/vnd.qubit.tagged+json";
+
+function decode(_key: string, value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  if (value.startsWith("s")) return value.slice(1);
+  if (value.startsWith("r")) return JSON.parse(value.slice(1));
+  if (/^i-?(0|[1-9]\d*)$/.test(value)) return BigInt(value.slice(1));
+  throw new TypeError("Invalid plain HTTP string tag");
+}
 
 /** Call an opt-in plain HTTP router mounted under the given path or absolute URL. */
 export function plain_http(base: string, options?: HttpOptions) {
@@ -12,12 +23,22 @@ export function plain_http(base: string, options?: HttpOptions) {
     signal?.throwIfAborted();
     const path = payload.method.split(".").map(encodeURIComponent).join("/");
     const url = `${base.replace(/\/$/, "")}/${path}`;
-    const args = JSON.stringify(payload.params);
+    const args = stringify(payload.params);
+    if (args === undefined) throw new TypeError("Plain HTTP arguments must be JSON serializable");
     const request = options?.fetch ?? fetch;
     const response =
       verb === "GET"
-        ? await request(args === "[]" ? url : `${url}?${new URLSearchParams({ args })}`, { method: verb, signal })
-        : await request(url, { method: verb, signal, headers: { "Content-Type": "application/json" }, body: args });
+        ? await request(args === "[]" ? url : `${url}?${new URLSearchParams({ args })}`, {
+            method: verb,
+            signal,
+            headers: { accept },
+          })
+        : await request(url, {
+            method: verb,
+            signal,
+            headers: { accept, "Content-Type": "application/json" },
+            body: args,
+          });
     if (!response.ok) {
       if (response.headers.get("Content-Type")?.startsWith("application/json")) {
         const error = await response.json();
@@ -27,7 +48,9 @@ export function plain_http(base: string, options?: HttpOptions) {
       }
       throw new Error(`Plain HTTP request failed: ${response.status}`);
     }
-    return { type: "ok", id, value: await response.json() };
+    const mime = response.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
+    if (mime !== accept) throw new TypeError(`Expected plain HTTP Content-Type ${accept}`);
+    return { type: "ok", id, value: JSON.parse(await response.text(), decode) };
   };
 
   return {

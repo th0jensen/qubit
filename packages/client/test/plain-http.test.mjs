@@ -29,7 +29,21 @@ test('plain HTTP sends positional arguments and aborts only the selected call', 
     await assert.rejects(pending, { name: 'AbortError' });
     await disconnected;
     assert.equal(otherReq.url, '/rpc/other');
-    otherRes.end('{"result":"ordinary data"}');
+    otherRes.setHeader('Content-Type', otherReq.headers.accept);
+    otherRes.end('{"result":"sordinary data"}');
     assert.deepEqual(await keep, { result: 'ordinary data' });
   }
+});
+
+test('plain GET and POST preserve bigint argument tokens inside mixed objects', async () => {
+  const wire = [];
+  const api = build_client(plain_http('/plain', { fetch: async (url, init) => {
+    wire.push(init.method === 'POST' ? init.body : new URL(url, 'http://local').searchParams.get('args'));
+    return Response.json(true, { headers: { 'Content-Type': init.headers.accept } });
+  }}));
+  const input = { wide: 18446744073709551617n, small: 7n, count: 7, note: '18446744073709551617' };
+  await api.echo.query(input);
+  await api.echo.mutate(input);
+  const expected = '[{"wide":18446744073709551617,"small":7,"count":7,"note":"18446744073709551617"}]';
+  assert.deepEqual(wire, [expected, expected]);
 });

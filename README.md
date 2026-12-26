@@ -121,6 +121,15 @@ Invalid arguments return HTTP 400 with a `code` and `message`; the wrong HTTP ve
 with an `Allow` header. Aborting a client call stops waiting for its result and does not roll back
 a mutation already sent.
 
+Use `bigint` for `u64`, `i64`, `u128`, and `i128` arguments. The plain client sends their exact
+decimal digits and requests `application/vnd.qubit.tagged+json`. The server tags wide integers
+as decimal strings (`"i7"`), ordinary strings with `s`, and raw JSON fragments with `r`.
+JSON reserialization preserves these tags, so the client returns `7n` even when an adjacent
+`usize` or `u32` returns `7`. Keep `Accept`, `Content-Type` and `Vary: Accept` intact. The
+client rejects successful responses without the negotiated media type, including responses
+from older servers. A rejected mutation may already have run. Requests without this media
+type still receive ordinary JSON. JSON-RPC and WebSocket behavior is unchanged.
+
 ## Examples
 
 Checkout all the examples in the [`examples`](./examples) directory.

@@ -746,6 +746,7 @@ dependencies = [
  "tracing",
  "trait-variant",
  "ts-rs",
+ "typeid",
  "urlencoding",
 ]
 
@@ -1289,6 +1290,12 @@ dependencies = [
  "syn 2.0.119",
  "termcolor",
 ]
+
+[[package]]
+name = "typeid"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c"
 
 [[package]]
 name = "typenum"

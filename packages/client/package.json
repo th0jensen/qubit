@@ -55,5 +55,8 @@
     ],
     "splitting": true,
     "dts": true
+  },
+  "dependencies": {
+    "lossless-json": "^4.3.4"
   }
 }
