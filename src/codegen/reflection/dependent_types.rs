@@ -100,7 +100,7 @@ impl TypeVisitor for NamedArrays {
 }
 
 // Count type references, not suffixes like MyArray<T>, quoted names or field docs.
-fn count_references(text: &str, reference: &str) -> usize {
+pub(crate) fn count_references(text: &str, reference: &str) -> usize {
     if !text.contains(reference) {
         return 0;
     }

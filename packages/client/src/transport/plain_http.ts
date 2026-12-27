@@ -1,6 +1,5 @@
-import { stringify } from "lossless-json";
 import type { HttpOptions, Transport } from ".";
-import type { RpcRequest, RpcResponse } from "../jsonrpc";
+import { type RpcRequest, type RpcResponse, encode_request } from "../jsonrpc";
 
 const accept = "application/vnd.qubit.tagged+json";
 
@@ -27,15 +26,7 @@ export function plain_http(base: string, options?: HttpOptions) {
   ): Promise<RpcResponse<unknown>> => {
     signal?.throwIfAborted();
     const path = payload.method.split(".").map(encodeURIComponent).join("/");
-    // Keep unsafe JS numbers on Serde's floating-point path, even inside
-    // objects. Integer parameters reject them; bigint still uses exact digits.
-    const args = stringify(payload.params, null, undefined, [
-      {
-        test: (value) => typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value),
-        stringify: (value) => (value as number).toExponential(),
-      },
-    ]);
-    if (args === undefined) throw new TypeError("Plain HTTP arguments must be JSON serializable");
+    const args = encode_request(payload.params);
     const query = new URLSearchParams(search);
     if (verb === "GET" && args !== "[]") query.set("args", args);
     else query.delete("args");
@@ -69,6 +60,7 @@ export function plain_http(base: string, options?: HttpOptions) {
   };
 
   return {
+    tagged: true,
     query: (id, payload, signal?: AbortSignal) => send("GET", id, payload, signal),
     mutate: (id, payload, signal?: AbortSignal) => send("POST", id, payload, signal),
   } satisfies Transport;

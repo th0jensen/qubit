@@ -1,5 +1,11 @@
 import type { Transport } from ".";
-import { type RpcRequest, type RpcResponse, type SubscriptionScope, subscription_rpc } from "../jsonrpc";
+import {
+  type RpcRequest,
+  type RpcResponse,
+  type SubscriptionScope,
+  encode_request,
+  subscription_rpc,
+} from "../jsonrpc";
 import { type SocketOptions, create_promise_manager, create_socket, create_subscription_manager } from "../util";
 
 export function ws(host: string, socket_options?: SocketOptions) {
@@ -53,7 +59,7 @@ export function ws(host: string, socket_options?: SocketOptions) {
     };
     signal?.addEventListener("abort", abort, { once: true });
     try {
-      const data = JSON.stringify({
+      const data = encode_request({
         ...payload,
         id: wire_id,
         "x-qubit-stream": scope && !scope.stopping ? 2 : undefined,

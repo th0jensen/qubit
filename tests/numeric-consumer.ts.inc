@@ -1,0 +1,58 @@
+import { multi, ws, with_signal } from "../packages/client/dist/index.js";
+
+const origin = process.argv[2];
+const maxSize = BigInt(process.argv[3]);
+const large = 9007199254740993n;
+for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${origin}/rpc`)]) {
+    const rpc = build_client<QubitServer>(transport);
+    const small = await rpc.wide.query();
+    const size = await rpc.size.query();
+    const { total } = await rpc.counts.query();
+    if (BigInt(total) !== maxSize) throw new Error("wrong inline size");
+    const page = await rpc.round_trip.mutate({ item: [7n, -large] }, with_signal(new AbortController().signal));
+    if (false) {
+        // @ts-expect-error An inline usize can exceed the safe range even beside a u32.
+        total + 1;
+        // @ts-expect-error Small wide values arrive as numbers.
+        small + 1n;
+        // @ts-expect-error A pointer-sized result can exceed Number.MAX_SAFE_INTEGER.
+        size + 1;
+        // @ts-expect-error Cancellation must not bypass the nested output contract.
+        page.item[0] + 1n;
+        // @ts-expect-error Integer inputs do not accept arbitrary strings.
+        await rpc.echo.query("7");
+    }
+    const counts: number[] = await rpc.numbers.query();
+    if (counts[1] !== 7 || small !== 7 || BigInt(size) !== maxSize || page.item[0] !== 7 || page.item[1] !== -large)
+        throw new Error("wrong numeric result");
+    if (await rpc.echo.query(7n) !== 7 || await rpc.echo.query(large) !== large || await rpc.echo.query(7) !== 7)
+        throw new Error("wrong bigint echo");
+    if ("subscribe" in transport) {
+        const items: (number | bigint)[][] = [];
+        await new Promise<void>((resolve, reject) => rpc.watch.subscribe(large, {
+            on_data: row => {
+                if (false) {
+                    // @ts-expect-error Streamed sizes also need narrowing.
+                    row.item[0] + 1;
+                    // @ts-expect-error Streamed wide values can be small.
+                    row.item[1] + 1n;
+                }
+                items.push(row.item);
+            },
+            on_error: reject, on_end: resolve,
+        }));
+        if (items.length !== 1 || BigInt(items[0][0]) !== maxSize || items[0][1] !== large) throw new Error("wrong stream");
+        transport.close();
+    }
+}
+const plain = build_client<QubitServer>(plain_http(`${origin}/plain`));
+const exact: bigint = (await plain.wide.query()) + 1n;
+const echoed: bigint = await plain.echo.query(large);
+const nested: bigint[] = (await plain.round_trip.mutate({ item: [7n, -large] })).item;
+if (exact !== 8n || echoed !== large || nested[0] !== 7n || nested[1] !== -large) throw new Error("wrong plain result");
+if (false) {
+    const count: number = (await plain.size.query()) + 1;
+    void count;
+    // @ts-expect-error Tagged wide arguments retain their bigint contract.
+    await plain.echo.query(7);
+}

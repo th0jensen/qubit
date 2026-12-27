@@ -241,8 +241,8 @@ impl<W: Write> HandlerBackend<W> for TypeScript {
             .join(", ");
 
         let return_ty = &handler.return_ty;
-
-        write!(writer, "{kind}<[{params}], {return_ty}>, ")
+        let sizes = if handler.has_sizes { ", true" } else { "" };
+        write!(writer, "{kind}<[{params}], {return_ty}{sizes}>, ")
     }
 
     fn begin_nested(&self, _root: bool, writer: &mut W) -> std::io::Result<()> {

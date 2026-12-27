@@ -156,6 +156,49 @@ async fn strict_typescript_bindings() {
         vec![3, 7]
     }
 
+    #[qubit::handler(query)]
+    fn wide() -> u64 {
+        7
+    }
+
+    #[qubit::handler(query)]
+    fn size() -> usize {
+        usize::MAX
+    }
+
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    struct Counts {
+        small: u32,
+        #[ts(inline)]
+        total: usize,
+    }
+
+    #[qubit::handler(query)]
+    fn counts() -> Counts {
+        Counts {
+            small: 7,
+            total: usize::MAX,
+        }
+    }
+
+    #[qubit::handler(query)]
+    fn echo(_ctx: (), value: u64) -> u64 {
+        value
+    }
+
+    #[qubit::handler(mutation)]
+    fn round_trip(_ctx: (), page: Page<Vec<i64>>) -> Page<Vec<i64>> {
+        page
+    }
+
+    #[qubit::handler(subscription)]
+    fn watch(_ctx: (), id: u64) -> impl futures::Stream<Item = Page<(usize, u64)>> {
+        futures::stream::iter([Page {
+            item: (usize::MAX, id),
+        }])
+    }
+
     #[qubit::handler(mutation)]
     fn set_type(_ctx: (), r#type: u32, label: String) -> String {
         format!("{label}:{type}")
@@ -191,6 +234,12 @@ async fn strict_typescript_bindings() {
                 ),
         )
         .handler(numbers)
+        .handler(wide)
+        .handler(size)
+        .handler(counts)
+        .handler(echo)
+        .handler(round_trip)
+        .handler(watch)
         .handler(set_type)
         .handler(ping);
     let module = router.as_rpc(()).into_module();
@@ -229,8 +278,9 @@ async fn strict_typescript_bindings() {
             "{output}\n\
         type Actual = Awaited<ReturnType<QubitServer['numbers']['query']>>;\n\
         export const result: Actual = {result};\n\
-        export const list: number[] = result;\n{}",
-            include_str!("path-consumer.ts.inc")
+        export const list: number[] = result;\n{}\n{}",
+            include_str!("path-consumer.ts.inc"),
+            include_str!("numeric-consumer.ts.inc")
         ),
     )
     .unwrap();
@@ -259,6 +309,7 @@ async fn strict_typescript_bindings() {
     let status = std::process::Command::new("node")
         .arg(&consumer)
         .arg(format!("http://{host}"))
+        .arg(usize::MAX.to_string())
         .status()
         .unwrap();
     server.abort();
@@ -653,7 +704,7 @@ async fn typescript_client_errors() {
         "{bindings}"
     );
     assert!(
-        bindings.contains("widths: Query<[], Page<Array<[number, bigint, bigint]>>>"),
+        bindings.contains("widths: Query<[], Page<Array<[number, bigint, bigint]>>, true>"),
         "{bindings}"
     );
     let (rpc, _handle) = router.as_rpc(()).into_service();

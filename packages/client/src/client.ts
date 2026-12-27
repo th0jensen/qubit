@@ -1,4 +1,5 @@
 import { type SignalOption, take_signal } from "./call_options";
+import type { Mutation, Query, Subscription } from "./handler";
 import type { StreamHandler, StreamHandlers } from "./handler/subscription";
 import { create_payload } from "./jsonrpc";
 import { type Handlers, type Plugins, create_path_builder } from "./path_builder";
@@ -45,39 +46,64 @@ function subscription_error(cause: unknown): Error {
  * Determines if the provided type has a nested object, or is just made up of functions.
  */
 type HasNestedObject<T> = {
-  [K in keyof T]: T[K] extends (...args: any[]) => any ? T[K] : never;
+  [K in keyof T & string]: T[K] extends (...args: any[]) => any ? T[K] : never;
 };
 type AtEdge<T, Yes, No> = T extends HasNestedObject<T> ? Yes : No;
+
+// JSON-RPC has no width tags. The generator flags results that can also
+// contain pointer-sized integers, otherwise u32 and float stay number.
+type RpcValue<T, Sizes extends boolean = false> = T extends bigint
+  ? number | bigint
+  : T extends number
+    ? true extends Sizes
+      ? T | bigint
+      : T
+    : T extends object
+      ? { [K in keyof T]: RpcValue<T[K], Sizes> }
+      : T;
+
+type RpcServer<T> = T extends Query<infer A, infer R, infer S>
+  ? Query<RpcValue<A>, RpcValue<R, S>>
+  : T extends Mutation<infer A, infer R, infer S>
+    ? Mutation<RpcValue<A>, RpcValue<R, S>>
+    : T extends Subscription<infer A, infer R, infer S>
+      ? Subscription<RpcValue<A>, RpcValue<R, S>>
+      : { [K in keyof T]: RpcServer<T[K]> };
 
 /**
  * Add transport cancellation and plugins to the proxy, not to the handler contract.
  */
-export type Client<TServer, TPlugins extends Plugins = Record<never, never>> = AtEdge<
+type ProxyClient<TServer, TPlugins extends Plugins> = AtEdge<
   TServer,
   {
     [K in keyof TServer & ("query" | "mutate")]: TServer[K] extends (...args: infer A) => infer R
       ? (...args: [...A, SignalOption]) => R
       : never;
   } & TPlugins,
-  { [K in keyof TServer]: Client<TServer[K], TPlugins> }
+  { [K in keyof TServer]: ProxyClient<TServer[K], TPlugins> }
 > &
   TServer;
+
+export type Client<Server, P extends Plugins = Record<never, never>> = ProxyClient<RpcServer<Server>, P>;
+type TaggedTransport = Transport & { readonly tagged: true };
 
 /**
  * Build a new client for a server.
  */
+export function build_client<Server>(client: TaggedTransport): ProxyClient<Server, Record<never, never>>;
 export function build_client<Server>(client: Transport): Client<Server>;
 /**
  * Build a new client and inject the following plugins.
  */
 export function build_client<Server, TPlugins extends Plugins>(
+  transport: TaggedTransport,
+  plugins: TPlugins,
+): ProxyClient<Server, Handlers<TPlugins>>;
+export function build_client<Server, TPlugins extends Plugins>(
   transport: Transport,
   plugins: TPlugins,
 ): Client<Server, Handlers<TPlugins>>;
-export function build_client<Server, TPlugins extends Plugins>(
-  client: Transport,
-  plugins?: TPlugins,
-): Client<Server, Handlers<TPlugins>> {
+export function build_client(client: Transport, plugins?: Plugins): unknown {
   async function send(
     method: string[],
     sender: Transport["query"],

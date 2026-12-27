@@ -182,6 +182,8 @@ for (const factory of [http, ws, multi]) {
     t.after(() => transport.close?.());
     const api = build_client(transport);
     assert.equal(await api.echo_u64.query(7), 7);
+    await assert.rejects(api.echo_u64.query(2 ** 53), { code: -32602 });
+    await assert.rejects(api.echo_mixed.mutate([7n, -(2 ** 53), 7, 1.25]), { code: -32602 });
     assert.deepEqual(await api.aliases.query(7), [7, 7, [7, "abc"]]);
     assert.equal(await api.ambiguous.query(true), 7);
     const { item } = await api.widths.query();
@@ -190,7 +192,7 @@ for (const factory of [http, ws, multi]) {
     const n = 9007199254740993n;
     assert.deepEqual(await api.boxed.query(), [[7, n], [-7, -n], n, n]);
     for (const float of [1.25, 1e30, 1e-20]) {
-      assert.deepEqual(await api.echo_mixed.mutate([2 ** 53, -(2 ** 53), 7, float]),
+      assert.deepEqual(await api.echo_mixed.mutate([9007199254740992n, -9007199254740992n, 7, float]),
         [9007199254740992n, -9007199254740992n, 7, float]);
     }
     if (transport.subscribe) {

@@ -1,4 +1,4 @@
-import { isInteger, parse } from "lossless-json";
+import { isInteger, parse, stringify } from "lossless-json";
 
 // Local routing metadata survives object spread in decorators but never enters JSON.
 export const subscription_rpc = Symbol.for("@qubit-rs/client/subscription-rpc");
@@ -11,6 +11,19 @@ export type RpcRequest = {
   id: string | number;
   params: unknown;
 };
+
+// Emit bigint digits directly. Unsafe JS numbers must stay on Serde's float
+// path, so an already rounded number cannot be mistaken for an exact integer.
+export function encode_request(value: unknown): string {
+  const json = stringify(value, null, undefined, [
+    {
+      test: (n) => typeof n === "number" && Number.isInteger(n) && !Number.isSafeInteger(n),
+      stringify: (n) => (n as number).toExponential(),
+    },
+  ]);
+  if (json === undefined) throw new TypeError("RPC arguments must be JSON serializable");
+  return json;
+}
 
 export function create_payload(id: string | number, method: string, params: any): RpcRequest {
   return {

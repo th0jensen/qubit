@@ -1,3 +1,5 @@
+import type { SizeHint } from ".";
+
 export type StreamHandlers<T> = {
   on_data: (data: T) => void;
   /** For a JSON-RPC rejection, `error.cause` contains the server's code, message, and data. */
@@ -13,6 +15,6 @@ export type StreamUnsubscribe = () => void;
  */
 type AddHandler<Arr extends any[], Item> = [...Arr, handler: StreamHandler<Item>];
 
-export type Subscription<Args extends any[], Item> = {
+export type Subscription<Args extends any[], Item, Sizes extends boolean = false> = SizeHint<Sizes> & {
   subscribe: (...args: AddHandler<Args, Item>) => StreamUnsubscribe;
 };

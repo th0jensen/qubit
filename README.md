@@ -158,11 +158,17 @@ items. Integer tokens from `-9007199254740991` through `9007199254740991` remain
 use floating-point `number` semantics, even for `7.0` or `1e30`. Intermediaries must preserve
 the integer tokens. The client cannot recover digits rounded upstream.
 
-Generated `bigint` declarations describe the Rust type, not the JSON-RPC runtime value.
-For example, a `u64` can arrive as `7` or `9007199254740993n`. Use `BigInt(value)` before
-integer arithmetic and convert bigints to strings before using `JSON.stringify` on results.
-Standard JSON-RPC requests still use `JSON.stringify`, which rejects bigint arguments.
-Use `plain_http()` for unary calls that need bigint arguments or consistently typed wide integers.
+Regenerate your bindings with the matching client. `build_client<QubitServer>(http(url))`
+accepts safe numbers or bigint for wide integer arguments and sends ordinary JSON digits.
+Use `9007199254740993n` for an exact argument. Unsafe JavaScript numbers go over the wire
+in exponent notation so integer parameters reject them instead of accepting rounded digits.
+
+JSON-RPC clients expose wide results as `number | bigint`, including nested fields and
+subscription items. A `u64` can arrive as `7` or `9007199254740993n`. The generator also
+flags results containing `usize` or `isize`, or where inline, overridden or repeated fields
+leave widths ambiguous. The client widens all numeric fields in those results. Use `BigInt(value)`
+before integer arithmetic and convert bigints to strings before calling `JSON.stringify`.
+Pass `plain_http(url)` directly to retain the tagged transport's precise wide integer types.
 
 ## Plain HTTP for queries and mutations (checkout)
 
