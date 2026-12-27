@@ -5,6 +5,7 @@ type Subscription = {
   id: string | number;
   queue: RpcSubscriptionMessage<unknown>[];
   handler?: SubscriptionHandler;
+  loss?: AbortController;
   on_disconnect?: (error: Error) => void;
 };
 
@@ -29,6 +30,7 @@ export function create_subscription_manager() {
     if (subscriptions.get(subscription.id) === subscription) subscriptions.delete(subscription.id);
     subscription.queue = [];
     subscription.handler = undefined;
+    subscription.loss = undefined;
     subscription.on_disconnect = undefined;
   }
 
@@ -36,7 +38,10 @@ export function create_subscription_manager() {
     acknowledge: (id: string | number, scope: SubscriptionScope) => {
       const subscription = open(id);
       owners.set(scope, subscription);
-      scope.on_ack?.(id, () => release(subscription));
+      if (scope.on_ack) {
+        subscription.loss = new AbortController();
+        scope.on_ack(id, () => release(subscription), subscription.loss.signal);
+      }
     },
     can_unsubscribe: (scope: SubscriptionScope) => {
       const owner = owners.get(scope);
@@ -91,6 +96,7 @@ export function create_subscription_manager() {
     clear: (error?: Error) => {
       closed = true;
       for (const subscription of subscriptions.values()) {
+        if (error) subscription.loss?.abort(error);
         if (error && subscription.on_disconnect) {
           const notify = subscription.on_disconnect;
           queueMicrotask(() => notify(error));

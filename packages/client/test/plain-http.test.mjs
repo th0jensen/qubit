@@ -11,14 +11,18 @@ test('reserved plugin names fail before any operation can dispatch', async () =>
     const { id, method } = JSON.parse(init.body); calls.push(method);
     return Response.json({ jsonrpc: '2.0', id, result: true });
   } });
-  for (const name of ['query', 'mutate', 'subscribe']) {
+  for (const name of ['query', 'mutate', 'subscribe', 'bind', 'call', 'apply']) {
     assert.throws(() => build_client(transport, { [name]: () => 'plugin key' }), new RegExp(`reserved.*${name}`, 'i'));
   }
   const api = build_client(transport, { key: path => path.join('/') });
   assert.equal(api.catalog.mutate.key(), 'catalog/mutate');
   assert.deepEqual(calls, []);
-  assert.equal(await api.catalog.mutate.mutate(), true);
-  assert.deepEqual(calls, ['catalog.mutate']);
+  const write = api.catalog.mutate.mutate;
+  assert.equal(await write.bind(null)(), true);
+  assert.equal(await write.call(null), true);
+  assert.equal(await write.apply(null, []), true);
+  assert.equal(await api.catalog.mutate.bind.mutate(), true);
+  assert.deepEqual(calls, ['catalog.mutate', 'catalog.mutate', 'catalog.mutate', 'catalog.mutate.bind']);
 });
 
 for (const factory of [plain_http, http]) {

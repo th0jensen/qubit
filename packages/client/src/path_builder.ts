@@ -9,15 +9,15 @@ export type HandlerFn<TArgs extends any[], TReturn> = (path: string[], ...args: 
  */
 type StripPath<F> = F extends HandlerFn<infer TArgs, infer TReturn> ? (...args: TArgs) => TReturn : never;
 
-export const operations = ["query", "mutate", "subscribe"] as const;
+export const reserved_plugin_names = ["query", "mutate", "subscribe", "bind", "call", "apply"] as const;
 type HandlerMap = Record<string, HandlerFn<any[], any>>;
 // A string index signature alone cannot prove that a plugin exists at a particular key.
-export type PluginKey<K> = string extends K ? never : K extends (typeof operations)[number] ? never : K;
+export type PluginKey<K> = string extends K ? never : K extends (typeof reserved_plugin_names)[number] ? never : K;
 
 /**
- * Plugins take the path as their first argument. Operation names belong to the transport.
+ * Plugins take the path as their first argument and cannot shadow RPC operations or native call methods.
  */
-export type Plugins = HandlerMap & { [K in (typeof operations)[number]]?: never };
+export type Plugins = HandlerMap & { [K in (typeof reserved_plugin_names)[number]]?: never };
 
 /**
  * For all available handlers, will produce a handler that has the `path` parameter stripped from
@@ -28,7 +28,7 @@ export type Handlers<THandlers extends Plugins> = {
 };
 
 /** A property extends the route. Calling it instead invokes its handler on the parent path. */
-export function create_path_builder<TOut>(handlers: HandlerMap): TOut {
+export function create_path_builder<TOut>(handlers: Partial<HandlerMap>): TOut {
   function branch(path: readonly string[], target: object = {}): object {
     return new Proxy(target, {
       get(target, property) {

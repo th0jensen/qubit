@@ -6,7 +6,7 @@ export type SubscriptionScope = {
   owner?: WebSocket;
   stopping?: boolean;
   setup_signal?: AbortSignal;
-  on_ack?: (id: string | number, release: () => void) => void;
+  on_ack?: (id: string | number, release: () => void, loss?: AbortSignal) => void;
 };
 
 export type RpcRequest = {

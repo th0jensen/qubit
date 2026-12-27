@@ -100,6 +100,34 @@ for (const phase of ['connecting', 'open', 'backoff']) {
   });
 }
 
+for (const registered of [false, true]) {
+  test(`disconnect owns the terminal callback before a same-turn stop (registered: ${registered})`, async t => {
+    const fixture = sockets(t), transport = ws('ws://example.test', fixture);
+    t.after(() => transport.close());
+    const [peer] = fixture.instances, events = [];
+    let removals = 0;
+    const api = build_client({ ...transport, subscribe(...args) {
+      const remove = transport.subscribe(...args);
+      return () => { removals++; remove(); };
+    } });
+    peer.dispatchEvent(new Event('open'));
+    const stop = api.watch.subscribe({ on_end: () => events.push('end'), on_error: e => events.push(e) });
+    peer.message({ id: peer.sent[0].id, result: 7 });
+    if (registered) await new Promise(setImmediate);
+    peer.dispatchEvent(new Event('close'));
+    stop(); stop();
+    assert.deepEqual(events, []);
+    await new Promise(setImmediate);
+    stop();
+    assert.equal(events.length, 1);
+    assert.match(events[0].message, /disconnected/i);
+    assert.equal(removals, Number(registered));
+    t.mock.timers.tick(500);
+    fixture.instances[1].dispatchEvent(new Event('open'));
+    assert.deepEqual(fixture.instances[1].sent, []);
+  });
+}
+
 test('an unexpected disconnect reconnects and serves queued requests', async (t) => {
   const fixture = sockets(t);
   const transport = ws('ws://example.test', fixture);

@@ -2,7 +2,13 @@ import { type SignalOption, take_signal } from "./call_options";
 import type { Mutation, Query, Subscription } from "./handler";
 import type { StreamHandler, StreamHandlers } from "./handler/subscription";
 import { create_payload } from "./jsonrpc";
-import { type Handlers, type PluginKey, type Plugins, create_path_builder, operations } from "./path_builder";
+import {
+  type Handlers,
+  type PluginKey,
+  type Plugins,
+  create_path_builder,
+  reserved_plugin_names,
+} from "./path_builder";
 import type { Transport } from "./transport";
 
 // ESM and CommonJS clients can use the same transport, even when the transport is frozen.
@@ -117,7 +123,7 @@ export function build_client<Server, TPlugins extends Plugins>(
   plugins: TPlugins,
 ): Client<Server, Handlers<TPlugins>>;
 export function build_client(client: Transport, plugins?: Plugins): unknown {
-  for (const name of operations) {
+  for (const name of reserved_plugin_names) {
     if (plugins && Object.hasOwn(plugins, name)) throw new TypeError(`Reserved plugin name: ${name}`);
   }
 
@@ -162,8 +168,18 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
       let remove: (() => void) | undefined;
       let cleanup: (() => void) | undefined;
       const stream = client.for_subscription?.(controller.signal, own) ?? client;
-      function own(id: string | number, release?: () => void) {
+      function disconnect(error: Error) {
+        if (ended) return;
+        ended = true;
+        cleanup = undefined; // The lost socket has no remote subscription to cancel.
+        queueMicrotask(() => {
+          remove?.();
+          on_error(error);
+        });
+      }
+      function own(id: string | number, release?: () => void, loss?: AbortSignal) {
         acknowledged = true;
+        loss?.addEventListener("abort", () => disconnect(loss.reason), { once: true });
         cleanup = () => {
           cleanup = undefined;
           (remove ?? release)?.();
@@ -244,12 +260,7 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
                   finish(terminal_error);
                 }
               },
-              (error) => {
-                if (ended) return;
-                ended = true;
-                // Claim every stream on the lost socket before user callbacks can stop siblings.
-                queueMicrotask(() => on_error(error));
-              },
+              disconnect,
             );
           } finally {
             registering = false;

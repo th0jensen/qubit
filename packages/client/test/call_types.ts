@@ -26,6 +26,14 @@ build_client(http("/rpc"), { query: () => "plugin key" });
 // @ts-expect-error: the subscription operation is also reserved
 build_client(http("/rpc"), { ...plugins, subscribe: () => "plugin key" });
 
+// @ts-expect-error: plugins cannot replace native methods on callable operations
+build_client(http("/rpc"), { bind: () => "plugin key" });
+// @ts-expect-error: call is reserved at construction too
+build_client(http("/rpc"), { call: () => "plugin key" });
+// @ts-expect-error: apply is reserved at construction too
+build_client(http("/rpc"), { apply: () => "plugin key" });
+extended.save.mutate.bind(null)() satisfies Promise<boolean>;
+
 declare const dynamic: Record<string, () => string>;
 const dynamicClient = build_client<Server, typeof dynamic>(http("/rpc"), dynamic);
 dynamicClient.save.mutate() satisfies Promise<boolean>;
