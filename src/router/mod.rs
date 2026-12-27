@@ -4,8 +4,11 @@
 mod codegen;
 mod rpc;
 
+use ts_rs::TypeVisitor;
+
 use crate::{
     FromRequestExtensions, RegisterableHandler,
+    codegen::DependentTypes,
     handler::marker,
     reflection::handler::HandlerMeta,
     router::{codegen::CodegenModule, rpc::RpcModule},
@@ -15,6 +18,7 @@ use crate::{
 /// Qubit router, which will contain all handlers.
 pub struct Router<Ctx> {
     handlers: Graph<String, Handler<Ctx>>,
+    extra_types: Vec<fn(&mut DependentTypes)>,
 }
 
 /// Actual information stored for each handler added to the router. Each [`RpcModule`] will have
@@ -32,7 +36,15 @@ where
     pub fn new() -> Self {
         Self {
             handlers: Graph::new(),
+            extra_types: Vec::new(),
         }
+    }
+
+    /// Export `T` and its dependencies even when this router is nested, without
+    /// registering an RPC method.
+    pub fn with_type<T: ts_rs::TS + 'static + ?Sized>(mut self) -> Self {
+        self.extra_types.push(DependentTypes::visit::<T>);
+        self
     }
 
     /// Register the provided handler to this router.
@@ -73,6 +85,7 @@ where
     pub fn nest(mut self, prefix: impl ToString, other: Self) -> Self {
         let prefix = self.handlers.insert_prefix(None, prefix.to_string());
         self.handlers.nest(prefix, other.handlers);
+        self.extra_types.extend(other.extra_types);
 
         self
     }
@@ -85,7 +98,9 @@ where
     /// Build a [`CodegenModule`] From this router. This is required to generate types for the
     /// server.
     pub fn as_codegen(&self) -> CodegenModule {
-        self.as_module(CodegenModule::new(), |handler| &handler.codegen)
+        self.as_module(CodegenModule::new(&self.extra_types), |handler| {
+            &handler.codegen
+        })
     }
 
     /// Helper to convert this router into the provided [`RouterModule`].

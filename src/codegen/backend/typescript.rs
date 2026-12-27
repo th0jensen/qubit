@@ -10,6 +10,7 @@ pub struct TypeScript {
     /// Whether to include extra items at beginning of generate types (Qubit imports, header
     /// comment).
     include_preamble: bool,
+    include_ts_nocheck: bool,
     /// Name of the router to generate.
     router_name: String,
 }
@@ -19,6 +20,7 @@ impl TypeScript {
     pub fn new() -> Self {
         Self {
             include_preamble: true,
+            include_ts_nocheck: true,
             router_name: "QubitServer".to_string(),
         }
     }
@@ -26,6 +28,12 @@ impl TypeScript {
     /// Set a custom router name.
     pub fn with_router_name(mut self, router_name: impl ToString) -> Self {
         self.router_name = router_name.to_string();
+        self
+    }
+
+    /// Allow TypeScript to check the generated file while keeping the header and imports.
+    pub fn without_ts_nocheck(mut self) -> Self {
+        self.include_ts_nocheck = false;
         self
     }
 
@@ -60,7 +68,9 @@ impl<W: Write> Backend<W> for TypeScript {
     fn begin(&self, writer: &mut W) -> Result<(), std::io::Error> {
         if self.include_preamble {
             writeln!(writer, "/* eslint-disable */")?;
-            writeln!(writer, "// @ts-nocheck")?;
+            if self.include_ts_nocheck {
+                writeln!(writer, "// @ts-nocheck")?;
+            }
 
             writeln!(writer, "/*")?;
             writeln!(writer, "{QUBIT_HEADER}")?;

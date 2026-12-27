@@ -38,6 +38,7 @@ async fn unary_decode_errors_are_private_and_do_not_write() {
     }
     let count = Arc::new(AtomicUsize::new(0));
     let module = Router::new()
+        .with_type::<Checked>()
         .handler(write)
         .handler(save)
         .as_rpc(count.clone())
@@ -107,17 +108,30 @@ fn even_cool_handler() -> u32 {
 }
 
 #[test]
-fn main() {
-    let router = Router::<()>::new()
-        .handler(cool_handler)
-        .handler(even_cool_handler);
+fn nested_extra_types_and_checked_bindings() {
+    #[qubit::ts]
+    #[derive(serde::Serialize)]
+    struct Sample;
+    #[qubit::ts]
+    #[derive(serde::Serialize)]
+    struct History(Vec<Sample>);
 
-    let codegen = router.as_codegen();
-
-    println!(
-        "{}",
-        codegen
-            .generate_type(TypeScript::new().without_preamble())
-            .unwrap()
+    let router = Router::<()>::new().handler(cool_handler).nest(
+        "stats",
+        Router::new()
+            .with_type::<History>()
+            .with_type::<History>()
+            .handler(even_cool_handler),
     );
+
+    assert_eq!(router.as_rpc(()).into_module().method_names().count(), 2);
+    let codegen = router.as_codegen();
+    let default = codegen.generate_type(TypeScript::new()).unwrap();
+    let checked = codegen
+        .generate_type(TypeScript::new().without_ts_nocheck())
+        .unwrap();
+    assert!(default.contains("// @ts-nocheck"));
+    assert_eq!(checked, default.replace("// @ts-nocheck\n", ""));
+    assert_eq!(checked.matches("export type Sample =").count(), 1);
+    assert_eq!(checked.matches("export type History =").count(), 1);
 }

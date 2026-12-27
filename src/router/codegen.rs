@@ -16,12 +16,17 @@ use crate::{
 /// Wrapper around [`Codegen`] for use with a [`Router`].
 ///
 /// [`Router`]: crate::Router
+#[derive(Default)]
 pub struct CodegenModule(Codegen);
 
 impl CodegenModule {
     /// Create a new instance.
-    pub(crate) fn new() -> Self {
-        Self(Codegen::new())
+    pub(super) fn new(extra_types: &[fn(&mut DependentTypes)]) -> Self {
+        let mut codegen = Codegen::new();
+        for visit in extra_types {
+            visit(&mut codegen.dependent_types);
+        }
+        Self(codegen)
     }
 
     /// Generate a type with the provided backend into a string.
@@ -46,12 +51,6 @@ impl CodegenModule {
             .truncate(true)
             .open(output_path)?;
         self.0.generate(&mut file, backend)
-    }
-}
-
-impl Default for CodegenModule {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
