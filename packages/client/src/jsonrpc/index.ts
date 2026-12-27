@@ -1,5 +1,59 @@
-export const encode_request = JSON.stringify;
-export const parse_json = JSON.parse;
+import { LosslessNumber, isInteger, isLosslessNumber, parse, stringify } from "lossless-json";
+
+export function encode_request(value: unknown): string {
+  const text = stringify(value, (_, item) => {
+    if (
+      typeof item === "number" &&
+      (!Number.isFinite(item) || (Number.isInteger(item) && !Number.isSafeInteger(item)))
+    ) {
+      throw new TypeError("Expected a finite number; use bigint for unsafe integers");
+    }
+    if (typeof item === "function" || typeof item === "symbol") {
+      throw new TypeError("Expected JSON data");
+    }
+    if (item && typeof item === "object") {
+      const proto = Object.getPrototypeOf(item);
+      if (
+        isLosslessNumber(item) ||
+        typeof (item as { toJSON?: unknown }).toJSON === "function" ||
+        (!Array.isArray(item) && proto !== null && Object.getPrototypeOf(proto) !== null)
+      ) {
+        throw new TypeError("Expected plain JSON data or primitive bigint");
+      }
+    }
+    return item;
+  });
+  if (text === undefined) throw new TypeError("Expected JSON data");
+  return text;
+}
+
+// Keep floats distinct until the envelope is checked: even 1.00000000000000001 rounds to 1.
+function tokens(text: string): any {
+  return parse(text, null, {
+    onDuplicateKey: ({ newValue }) => newValue,
+    parseNumber(token) {
+      if (!isInteger(token)) return new LosslessNumber(token);
+      const n = Number(token);
+      return Number.isSafeInteger(n) ? n : BigInt(token);
+    },
+  });
+}
+
+function payload(value: any): any {
+  if (value instanceof LosslessNumber) {
+    const n = Number(value.value);
+    if (!Number.isFinite(n)) throw new RangeError("Expected a finite JSON number");
+    return n;
+  }
+  if (value && typeof value === "object") {
+    for (const key of Object.keys(value)) value[key] = payload(value[key]);
+  }
+  return value;
+}
+
+export function parse_json(text: string) {
+  return payload(tokens(text));
+}
 
 export type RpcRequest = {
   jsonrpc: "2.0";
@@ -41,51 +95,48 @@ export type RpcResponse<T> =
   | { type: "error"; id: string | number; value: RpcError }
   | RpcSubscriptionMessage<T>;
 
-export function is_rpc_error(value: any): value is RpcError {
-  return typeof value?.code === "number" && typeof value?.message === "string";
+function is_rpc_error(value: any): value is RpcError {
+  return Number.isSafeInteger(value?.code) && typeof value?.message === "string";
 }
 
-export function parse_response<T>(response: any): RpcResponse<T> | null {
+export function parse_error(text: string): RpcError | null {
+  const error = tokens(text);
+  return is_rpc_error(error) ? payload(error) : null;
+}
+
+export function parse_response(text: string, is_ack?: (id: number) => boolean): RpcResponse<unknown> | null {
   try {
-    if (typeof response === "string") {
-      // biome-ignore lint/style/noParameterAssign: rust-pilled
-      response = parse_json(response);
-    }
+    const response = tokens(text);
+    if (response?.jsonrpc !== "2.0") return null;
 
-    if (response?.jsonrpc !== "2.0") {
-      throw new Error("invalid value for `jsonrpc`");
-    }
-
-    if ("params" in response && "subscription" in response.params && "result" in response.params) {
-      return {
-        type: "message",
-        item: response.method === "qubit.item",
-        id: response.params.subscription,
-        value: response.params.result,
-      };
-    }
-
-    if (typeof response?.id !== "number" && typeof response?.id !== "string" && response?.id !== null) {
-      throw new Error("missing `id` field from response");
-    }
-
-    if ("result" in response && !("error" in response)) {
-      return { type: "ok", id: response.id, value: response.result };
-    }
-
-    if ("error" in response && !("result" in response)) {
-      if (is_rpc_error(response.error)) {
-        // TODO: Validate error.data field when it's decided
-        return { type: "error", id: response.id, value: response.error };
+    if ("params" in response && !("id" in response) && "result" in response.params) {
+      const { subscription: id, result } = response.params;
+      if (typeof id !== "string" && !(Number.isSafeInteger(id) && id >= 0)) return null;
+      const item = response.method === "qubit.item";
+      if (!item && result && typeof result === "object" && "close_stream" in result) {
+        if (
+          result.close_stream !== id ||
+          !Number.isSafeInteger(result.count) ||
+          result.count < 0 ||
+          (result.error != null && !is_rpc_error(result.error))
+        )
+          return null;
       }
-      throw new Error("malformed error object in response");
+      return { type: "message", item, id, value: payload(result) };
     }
 
-    throw new Error("invalid response object");
-  } catch (e) {
-    console.error("Error encountered whilst parsing response");
-    console.error(e);
+    const { id } = response;
+    if (typeof id !== "string" && !Number.isSafeInteger(id)) return null;
+    if ("result" in response && !("error" in response)) {
+      const value = is_ack?.(id) ? response.result : payload(response.result);
+      return { type: "ok", id, value };
+    }
 
-    return null;
+    if (!("result" in response) && is_rpc_error(response.error)) {
+      return { type: "error", id, value: payload(response.error) };
+    }
+  } catch {
+    // The transport handles malformed or uncorrelated replies.
   }
+  return null;
 }

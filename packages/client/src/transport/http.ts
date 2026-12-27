@@ -1,5 +1,5 @@
 import type { Transport } from ".";
-import { encode_request, parse_json, parse_response } from "../jsonrpc";
+import { encode_request, parse_response } from "../jsonrpc";
 
 export type HttpOptions = {
   fetch?: typeof fetch;
@@ -38,7 +38,7 @@ export function http(host: string, http_options?: HttpOptions) {
         mode: "cors",
       });
 
-      return parse_response(parse_json(await res.text()));
+      return parse_response(await res.text());
     },
     mutate: async (_id, payload, signal?: AbortSignal) => {
       const res = await fetch_impl(host, {
@@ -49,7 +49,7 @@ export function http(host: string, http_options?: HttpOptions) {
         body: encode_request(payload),
       });
 
-      return parse_response(parse_json(await res.text()));
+      return parse_response(await res.text());
     },
   } satisfies Transport;
 }

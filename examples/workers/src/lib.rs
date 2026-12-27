@@ -7,6 +7,16 @@ async fn difference(_ctx: (), left: i32, right: i32) -> i32 {
     left - right
 }
 
+#[handler(query)]
+fn echo(_ctx: (), n: i128) -> i128 {
+    n
+}
+
+#[handler(subscription)]
+fn samples(_ctx: (), n: u128) -> impl Stream<Item = (u128, f64)> {
+    stream::iter([(n, 0.25)])
+}
+
 #[handler(mutation)]
 fn greet(_ctx: (), who: String) -> String {
     format!("Hi, {who}!")
@@ -67,6 +77,8 @@ fn watch(_ctx: ()) -> impl Stream<Item = u32> {
 pub fn router() -> Router<()> {
     Router::new()
         .nest("math", Router::new().handler(worker_handler!(difference)))
+        .handler(worker_handler!(echo))
+        .handler(worker_handler!(samples))
         .handler(worker_handler!(greet))
         .handler(worker_handler!(increment))
         .handler(worker_handler!(countdown))

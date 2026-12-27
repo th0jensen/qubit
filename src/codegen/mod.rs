@@ -46,6 +46,7 @@ impl Codegen {
         backend: B,
     ) -> std::io::Result<()> {
         backend.begin(writer)?;
+        backend.write_imports(self, writer)?;
 
         for stage in B::STAGES {
             match stage {

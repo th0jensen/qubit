@@ -1,5 +1,5 @@
 import type { Transport } from ".";
-import { type RpcRequest, type RpcResponse, encode_request, is_rpc_error, parse_json } from "../jsonrpc";
+import { type RpcRequest, type RpcResponse, encode_request, parse_error, parse_json } from "../jsonrpc";
 import { type HttpOptions, http_lifetime } from "./http";
 
 /** Call a plain HTTP router at an absolute URL or a relative mount path. */
@@ -39,8 +39,8 @@ export function plain_http(base: string, options?: HttpOptions) {
       active.throwIfAborted();
       if (response.ok) return { type: "ok", id, value: parse_json(text) };
       try {
-        const value = parse_json(text);
-        if (is_rpc_error(value)) return { type: "error", id, value };
+        const value = parse_error(text);
+        if (value) return { type: "error", id, value };
       } catch {
         // Keep the HTTP status when a proxy sends a malformed error body.
       }

@@ -44,6 +44,7 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
     signal?: AbortSignal,
     on_ack?: (value: unknown) => void,
   ) {
+    if (!Number.isSafeInteger(next_id)) throw new Error("RPC request IDs exhausted");
     const id = next_id++;
     const response = await sender(id, create_payload(id, method, args), signal, on_ack);
     if (!response || response.id !== id || response.type === "message") throw new Error("Malformed RPC response");

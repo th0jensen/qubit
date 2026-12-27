@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
-import { build_client, plain_http, ws } from '../dist/index.js';
+import { build_client, http, plain_http, ws } from '../dist/index.js';
 
 const timeout = setTimeout(() => { throw new Error('Native round trip timed out'); }, 10000);
 const sockets = [], requests = [], frames = [];
@@ -71,6 +71,21 @@ try {
   await done.promise;
   assert.deepEqual(legacy.map(f => f.method), Array(3).fill('events_notif'));
   assert.deepEqual(legacy.map(f => f.params.result), [null, 3, { close_stream: legacy[0].params.subscription, count: 2 }]);
+
+  const max = 2n ** 128n - 1n;
+  for (const client of [plain, api, build_client(http(process.argv[2].replace(/^ws:/, 'http:')))]) {
+    for (const n of [7n, 2n ** 53n - 1n, 2n ** 53n, 2n ** 53n + 1n, 2n ** 63n - 1n, 2n ** 127n - 1n]) {
+      for (const value of [n, -n, -n - 1n]) {
+        const expected = Number.isSafeInteger(Number(value)) ? Number(value) : value;
+        assert.equal(await client.echo.query(value), expected);
+      }
+    }
+    assert.deepEqual(await client.save.mutate(max, 7n, 0.25), [max, 7, 0.25]);
+    await assert.rejects(client.save.mutate(max + 1n, 7, 0.25), { code: -32602 });
+  }
+  const wide = 2n ** 64n - 1n;
+  await subscribe('samples', wide);
+  assert.deepEqual(values.at(-1), [{ id: wide, pair: [7, String(wide)] }]);
 } finally {
   clearTimeout(timeout);
   transport.close();

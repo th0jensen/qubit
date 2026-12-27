@@ -22,6 +22,35 @@ function fixture(t, factory = ws) {
   return { sockets, peer: sockets[0], api: build_client(transport), transport };
 }
 
+test('duplicate payload keys do not disconnect unrelated pending calls', async t => {
+  const { api, peer } = fixture(t);
+  peer.dispatchEvent(new Event('open'));
+  const both = Promise.all([api.read.query(), api.save.mutate()]);
+  peer.dispatchEvent(new MessageEvent('message', {
+    data: '{"jsonrpc":"2.0","id":0,"result":{"id":1,"id":9007199254740993}}',
+  }));
+  peer.reply(1, 'saved');
+  assert.deepEqual(await both, [{ id: 9007199254740993n }, 'saved']);
+  assert.equal(peer.closes, 0);
+});
+
+test('fractional tokens cannot acknowledge, route or close a subscription', async t => {
+  const fraction = '1.00000000000000001';
+  for (const [ack, sub, result] of [
+    [fraction], [1, fraction, '7'], [1, 1, `{"close_stream":1,"count":${fraction}}`],
+    [1, 1, `{"close_stream":${fraction},"count":0}`],
+  ]) {
+    const { api, peer } = fixture(t);
+    peer.dispatchEvent(new Event('open'));
+    const send = body => peer.dispatchEvent(new MessageEvent('message', { data: `{"jsonrpc":"2.0",${body}}` }));
+    const done = Promise.withResolvers();
+    api.watch.subscribe({ on_error: done.resolve, on_end: done.reject, on_data: done.reject });
+    send(`"id":0,"result":${ack}`);
+    if (sub) send(`"method":"watch_notif","params":{"subscription":${sub},"result":${result}}`);
+    assert.match((await done.promise).message, /Invalid subscription ID|cannot correlate/);
+  }
+});
+
 for (const factory of [ws, multi]) {
   test(`${factory.name}: a send failure after close must not schedule a reconnect`, async t => {
     const { peer, transport, api } = fixture(t, factory);
