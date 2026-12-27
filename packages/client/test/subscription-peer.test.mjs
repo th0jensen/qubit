@@ -5,6 +5,72 @@ import { WebSocketServer } from 'ws';
 import commonjs from '../dist/index.cjs';
 import { ws, multi } from '../dist/index.js';
 
+for (const mode of ['buffered', 'live', 'completing', 'disconnect']) {
+  test(`throwing on_data releases its subscription once (${mode})`, { timeout: 5000 }, async t => {
+    const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(peer, 'listening');
+    const transport = ws(`http://127.0.0.1:${peer.address().port}`);
+    t.after(() => { transport.close(); for (const s of peer.clients) s.terminate(); peer.close(); });
+    const [socket] = await once(peer, 'connection');
+    const ready = Promise.withResolvers(), failed = Promise.withResolvers(), release = Promise.withResolvers();
+    const frames = [], events = [], error = new Error('consumer failed');
+    let cleanups = 0, removeProbe;
+    const probe = Promise.withResolvers();
+    function serve(s) {
+      const send = msg => s.send(JSON.stringify({ jsonrpc: '2.0', ...msg }));
+      const item = result => send({ params: { subscription: 7, result } });
+      s.on('message', raw => {
+        const { id, method, params } = JSON.parse(raw); frames.push([method, ...params]);
+        send({ id, result: method === 'watch' ? 7 : true });
+        if (method === 'watch' && mode === 'completing') item({ close_stream: 7, count: 2 });
+        if (method === 'watch' && mode !== 'live') { item('first'); item('second'); }
+      });
+      return item;
+    }
+    const item = serve(socket);
+    const api = commonjs.build_client({ ...transport,
+      async mutate(...args) {
+        const result = await transport.mutate(...args);
+        // The barrier reply follows both items on this socket, before registration.
+        if (mode !== 'live') await commonjs.build_client(transport).barrier.query();
+        return result;
+      },
+      subscribe(...args) { const remove = transport.subscribe(...args); ready.resolve(); return remove; },
+      async query(...args) {
+        if (args[1].method === 'watch_unsub') {
+          cleanups++;
+          if (mode === 'disconnect') await release.promise;
+        }
+        return transport.query(...args);
+      },
+    });
+    const stop = api.watch.subscribe({
+      on_data(value) { events.push(value); throw error; },
+      on_error(e) {
+        events.push(e); stop();
+        // Claim the ID inside the terminal callback, before any further microtask.
+        removeProbe = transport.subscribe(7, value => { if (value === 'probe') probe.resolve(); });
+        failed.resolve();
+      },
+      on_end() { events.push('end'); },
+    });
+    if (mode === 'live') { await ready.promise; item('first'); item('second'); }
+    await failed.promise; stop(); stop();
+    const control = commonjs.build_client(transport);
+    await control.barrier.query();
+    item('probe'); await probe.promise; removeProbe();
+    if (mode === 'disconnect') {
+      const next = once(peer, 'connection'); socket.terminate();
+      const [replacement] = await next; serve(replacement);
+      release.resolve(); await control.barrier.query();
+    }
+    assert.deepEqual(events, ['first', error]);
+    assert.equal(cleanups, mode === 'completing' ? 0 : 1);
+    assert.deepEqual(frames.filter(([m]) => m === 'watch_unsub'),
+      mode === 'disconnect' || mode === 'completing' ? [] : [['watch_unsub', 7]]);
+  });
+}
+
 test('manual cleanup uses the subscribed method after accessing a sibling on the saved namespace', { timeout: 5000 }, async t => {
   const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(peer, 'listening');

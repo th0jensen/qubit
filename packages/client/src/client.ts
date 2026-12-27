@@ -140,14 +140,18 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
       const controller = new AbortController();
       const stream = client.for_subscription?.(controller.signal) ?? client;
       let ended = false;
+      let registering = false;
       let cleanup: (() => void) | undefined;
       function finish(error?: Error) {
         if (ended) return;
         ended = true;
         controller.abort();
         cleanup?.();
-        if (error) on_error(error);
-        else on_end();
+        const notify = () => (error ? on_error(error) : on_end());
+        // Synchronous replay must return its removal handle and clean up before
+        // user terminal callbacks run (they may stop, close or throw).
+        if (registering) queueMicrotask(notify);
+        else notify();
       }
       send(method, stream.mutate, args)
         .then((subscription_id) => {
@@ -165,6 +169,7 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
           }
 
           // Subscribe to incoming requests
+          registering = true;
           const remove = stream.subscribe(
             subscription_id,
             (data, item) => {
@@ -183,9 +188,11 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
                 // Keep a count of incoming messages
                 count += 1;
 
-                // Forward the response onto the user
-                if (on_data) {
+                try {
                   on_data(data);
+                } catch (error) {
+                  finish(subscription_error(error));
+                  return;
                 }
               }
 
@@ -201,6 +208,7 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
               queueMicrotask(() => on_error(error));
             },
           );
+          registering = false;
           cleanup = () => {
             remove();
             if (required_count === null) {
