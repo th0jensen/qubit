@@ -935,6 +935,95 @@ fn ping() -> bool {
 }
 
 #[tokio::test]
+async fn native_http_classifies_the_complete_json_body() {
+    use axum::{
+        body::{Body, Bytes},
+        http::Request,
+    };
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    let (service, _handle) = Router::new().handler(ping).as_rpc(()).into_service();
+    let app = axum::Router::new().fallback_service(service);
+    let call = r#"{"jsonrpc":"2.0","method":"api.ping","id":7}"#;
+    let success = json!({"jsonrpc":"2.0","id":7,"result":true});
+    for (chunks, expected) in [
+        (vec![format!("{}{call}", " ".repeat(160))], success.clone()),
+        (
+            vec!["\r\n".into(), "\t ".into(), format!("[{call}]")],
+            json!([success]),
+        ),
+        (vec!["true".into()], json!(-32600)),
+        (vec!["null".into()], json!(-32600)),
+        (vec!["-2.5".into()], json!(-32600)),
+        (vec![r#""hello""#.into()], json!(-32600)),
+        (vec!["true".into(), "!".into()], json!(-32700)),
+        (vec!["  ".into()], json!(-32700)),
+        (vec![format!("[{call},")], json!(-32700)),
+    ] {
+        let body = Body::from_stream(futures::stream::iter(
+            chunks
+                .into_iter()
+                .map(|chunk| Ok::<_, std::convert::Infallible>(Bytes::from(chunk))),
+        ));
+        let request = Request::post("/")
+            .header("content-type", "application/json")
+            .body(body)
+            .unwrap();
+        let reply = app.clone().oneshot(request).await.unwrap();
+        let body = axum::body::to_bytes(reply.into_body(), 2048).await.unwrap();
+        let reply = serde_json::from_slice::<Value>(&body).unwrap();
+        if expected.is_number() {
+            assert_eq!(reply["error"]["code"], expected);
+            assert_eq!(reply.get("id"), Some(&Value::Null));
+        } else {
+            assert_eq!(reply, expected);
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_http_counts_whitespace_toward_the_body_limit() {
+    use axum::{
+        body::{Body, Bytes},
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt;
+
+    let (service, _handle) = Router::new().handler(ping).as_rpc(()).into_service();
+    let app = axum::Router::new().fallback_service(service);
+    let call = Bytes::from_static(br#"{"jsonrpc":"2.0","method":"api.ping","id":7}"#);
+    let padding = Bytes::from(vec![b' '; 10 * 1024 * 1024 - call.len()]);
+    let oversized = Request::post("/")
+        .header("content-type", "application/json")
+        .header("content-length", 10 * 1024 * 1024 + 1)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(oversized).await.unwrap().status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    for (extra, expected) in [("", StatusCode::OK), (" ", StatusCode::PAYLOAD_TOO_LARGE)] {
+        let chunks = [
+            padding.clone(),
+            call.clone(),
+            Bytes::from_static(extra.as_bytes()),
+        ];
+        let body = Body::from_stream(futures::stream::iter(
+            chunks.map(Ok::<_, std::convert::Infallible>),
+        ));
+        let request = Request::post("/")
+            .header("content-type", "application/json")
+            .body(body)
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(request).await.unwrap().status(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
 async fn unsupported_request_ids_are_not_notifications() {
     use axum::{body::Body, http::Request};
     use serde_json::{Value, json};

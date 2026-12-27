@@ -9,10 +9,7 @@ use http::{Method, Request};
 use hyper_util::rt::TokioIo;
 use jsonrpsee::{
     BatchResponseBuilder, BoundedSubscriptions, ConnectionId, MethodResponse, MethodSink, Methods,
-    core::{
-        TEN_MB_SIZE_BYTES as LIMIT,
-        http_helpers::{HttpError, read_body},
-    },
+    core::TEN_MB_SIZE_BYTES as LIMIT,
     server::{
         ConnectionGuard, HttpBody, HttpResponse, StopHandle,
         http::{content_type_is_json, response},
@@ -123,12 +120,7 @@ impl Dispatch {
                 MethodResponse::error(id, code)
             }
         };
-        match data
-            .iter()
-            .take(128)
-            .find(|byte| !byte.is_ascii_whitespace())
-        {
-            Some(b'{') => entry(data, false).await,
+        match data.trim_ascii_start().first() {
             Some(b'[') => {
                 let Ok(entries) = serde_json::from_slice::<Vec<&RawValue>>(data) else {
                     return MethodResponse::error(Id::Null, ErrorCode::ParseError);
@@ -149,7 +141,9 @@ impl Dispatch {
                     MethodResponse::from_batch(batch.finish())
                 }
             }
-            _ => MethodResponse::error(Id::Null, ErrorCode::ParseError),
+            // Scalars fail Call deserialization, then entry distinguishes valid
+            // JSON from malformed input just as it does for invalid objects.
+            _ => entry(data, false).await,
         }
     }
 }
@@ -335,21 +329,38 @@ pub(crate) async fn serve(
     } else if !content_type_is_json(&req) {
         return Ok(response::unsupported_content_type());
     }
-    let (parts, body) = req.into_parts();
-    Ok(match read_body(&parts.headers, body, LIMIT).await {
-        Ok((bytes, _)) => {
-            let reply = dispatch.message(&bytes, &mut Vec::new(), false).await;
-            if reply.is_notification() {
-                let mut ack = HttpResponse::new(HttpBody::empty());
-                *ack.status_mut() = http::StatusCode::NO_CONTENT;
-                *ack.extensions_mut() = reply.into_parts().2;
-                ack
-            } else {
-                response::from_method_response(reply)
-            }
+    // jsonrpsee's read_body requires an object or array in the first 128 bytes
+    // of the first chunk. Only enforce size here; dispatch needs the full JSON.
+    if req
+        .headers()
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
+        .is_some_and(|size| size > u64::from(LIMIT))
+    {
+        return Ok(response::too_large(LIMIT));
+    }
+    let mut body = req.into_body().into_data_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = body.next().await {
+        let Ok(chunk) = chunk else {
+            return Ok(response::internal_error());
+        };
+        if chunk.len() > LIMIT as usize - bytes.len() {
+            return Ok(response::too_large(LIMIT));
         }
-        Err(HttpError::TooLarge) => response::too_large(LIMIT),
-        Err(HttpError::Malformed) => response::malformed(),
-        Err(HttpError::Stream(_)) => response::internal_error(),
-    })
+        bytes.extend_from_slice(&chunk);
+    }
+    let reply = dispatch.message(&bytes, &mut Vec::new(), false).await;
+    if reply.is_notification() {
+        let mut ack = HttpResponse::new(HttpBody::empty());
+        *ack.status_mut() = http::StatusCode::NO_CONTENT;
+        *ack.extensions_mut() = reply.into_parts().2;
+        Ok(ack)
+    } else if reply.as_error_code() == Some(ErrorCode::ParseError.code())
+        && !matches!(bytes.trim_ascii_start().first(), Some(b'{' | b'['))
+    {
+        Ok(response::malformed())
+    } else {
+        Ok(response::from_method_response(reply))
+    }
 }
