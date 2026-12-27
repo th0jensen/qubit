@@ -25,6 +25,56 @@ fn router() -> Router<()> {
 }
 
 #[test]
+fn invalid_method_names_fail_before_export() {
+    #[handler(query, name = "")]
+    fn unnamed() {}
+    #[handler(query, name = "events.ready")]
+    fn dotted() {}
+    #[handler(query, name = "updates_unsub")]
+    fn taken() {}
+
+    let path = std::env::temp_dir().join(format!("qubit-invalid-router-{}.ts", std::process::id()));
+    std::fs::write(&path, "keep existing bindings").unwrap();
+    for (router, cause) in [
+        (handlers!(ready, ready), "duplicate RPC method `ready`"),
+        (
+            router().nest("events", handlers!(ready)),
+            "duplicate RPC method `events.ready`",
+        ),
+        (
+            router().handler(dotted),
+            "duplicate RPC method `events.ready`",
+        ),
+        (
+            handlers!(taken, updates),
+            "duplicate RPC method `updates_unsub`",
+        ),
+        (handlers!(unnamed), "empty RPC method name"),
+    ] {
+        let codegen = router.as_codegen();
+        for error in [
+            router.try_as_rpc(()).err().expect("invalid router"),
+            codegen.generate_type(qubit::TypeScript::new()).unwrap_err(),
+            codegen
+                .write_type(&path, qubit::TypeScript::new())
+                .unwrap_err(),
+            #[cfg(feature = "openrpc")]
+            router.openrpc("Test", "1").unwrap_err(),
+            #[cfg(feature = "openrpc")]
+            router.openrpc_partial("Test", "1").unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            assert!(error.to_string().contains(cause), "{error}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "keep existing bindings"
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn typescript_follows_callback_shapes() {
     let output = router()
         .as_codegen()
@@ -39,12 +89,33 @@ fn typescript_follows_callback_shapes() {
 
 #[test]
 fn group_registration_preserves_rpc_names() {
-    let rpc = router().as_rpc(()).into_module();
+    let router = router().nest("other", handlers!(ready));
+    let rpc = router.try_as_rpc(()).unwrap().into_module();
     let mut names: Vec<_> = rpc.method_names().collect();
     names.sort();
     assert_eq!(
         names,
-        ["events.ready", "events.updates", "events.updates_unsub"]
+        [
+            "events.ready",
+            "events.updates",
+            "events.updates_unsub",
+            "other.ready"
+        ]
+    );
+    let bindings = router
+        .as_codegen()
+        .generate_type(qubit::TypeScript::new())
+        .unwrap();
+    assert_eq!(bindings.matches("ready: Query").count(), 2);
+    #[cfg(feature = "openrpc")]
+    assert_eq!(
+        router.openrpc("Test", "1").unwrap()["methods"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|method| method["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        names
     );
 }
 

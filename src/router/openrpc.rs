@@ -54,6 +54,7 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
             Subscribe,
             Unsubscribe,
         }
+        self.validate_method_names()?;
         let mut entries = BTreeMap::new();
         for (path, handler) in self.handlers.iter() {
             let name = path
@@ -64,21 +65,12 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
             if handler.openrpc.is_some() {
                 handler.codegen.handler.validate_input(&name)?;
             }
-            let mut insert = |name: String, call| {
-                if entries
-                    .insert(name.clone(), (call, handler.openrpc.as_ref()))
-                    .is_some()
-                {
-                    Err(io::Error::other(format!("duplicate method: {name}")))
-                } else {
-                    Ok(())
-                }
-            };
-            if handler.is_stream {
-                insert(format!("{name}_unsub"), Call::Unsubscribe)?;
-                insert(name, Call::Subscribe)?;
+            let method = handler.openrpc.as_ref();
+            if handler.kind == HandlerKind::Subscription {
+                entries.insert(format!("{name}_unsub"), (Call::Unsubscribe, method));
+                entries.insert(name, (Call::Subscribe, method));
             } else {
-                insert(name, Call::Unary)?;
+                entries.insert(name, (Call::Unary, method));
             }
         }
 

@@ -10,8 +10,9 @@ mod rpc;
 
 use crate::{
     FromRequestExtensions, RegisterableHandler,
+    codegen::Codegen,
     handler::marker,
-    reflection::handler::HandlerMeta,
+    reflection::handler::{HandlerKind, HandlerMeta},
     router::{codegen::CodegenModule, rpc::RpcModule},
     util::Graph,
 };
@@ -19,7 +20,7 @@ use crate::{
 /// Qubit router, which will contain all handlers.
 pub struct Router<Ctx> {
     handlers: Graph<String, Handler<Ctx>>,
-    extra_types: Vec<fn(CodegenModule) -> CodegenModule>,
+    extra_types: Vec<fn(Codegen) -> Codegen>,
 }
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -32,14 +33,11 @@ type HandlerInput<F> = (F, &'static HandlerMeta);
 struct Handler<Ctx> {
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     plain_args: fn() -> plain_http::Arguments,
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    kind: crate::reflection::handler::HandlerKind,
+    kind: HandlerKind,
     rpc: <RpcModule<Ctx> as RouterModule<Ctx>>::Handler,
-    codegen: <CodegenModule as RouterModule<Ctx>>::Handler,
+    codegen: <Codegen as RouterModule<Ctx>>::Handler,
     #[cfg(feature = "openrpc")]
     openrpc: Option<openrpc::Method>,
-    #[cfg(feature = "openrpc")]
-    is_stream: bool,
 }
 
 impl<Ctx> Router<Ctx>
@@ -57,7 +55,7 @@ where
     /// Include `T` and its dependencies whenever this router generates bindings, even
     /// when nested in another router. This does not register an RPC method.
     pub fn with_type<T: ts_rs::TS + 'static + ?Sized>(mut self) -> Self {
-        self.extra_types.push(CodegenModule::with_type::<T>);
+        self.extra_types.push(Codegen::with_type::<T>);
         self
     }
 
@@ -96,9 +94,8 @@ where
         let mut entry = Handler {
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             plain_args: plain_http::Arguments::of::<F::Params>,
-            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             kind: handler_meta.callback_kind(MReturn::IS_STREAM),
-            codegen: <CodegenModule as RouterModule<Ctx>>::Handler::from_handler(
+            codegen: <Codegen as RouterModule<Ctx>>::Handler::from_handler(
                 handler.clone(),
                 handler_meta,
             ),
@@ -108,8 +105,6 @@ where
             ),
             #[cfg(feature = "openrpc")]
             openrpc: None,
-            #[cfg(feature = "openrpc")]
-            is_stream: MReturn::IS_STREAM,
         };
         configure(&mut entry, handler_meta);
         self.handlers.insert_item(prefix, entry);
@@ -127,18 +122,59 @@ where
     }
 
     /// Build an [`RpcModule`] from this router. This is required in order to start the RPC server.
+    /// Panics on invalid method names. Use [`Self::try_as_rpc`] to handle the error.
     pub fn as_rpc(&self, ctx: Ctx) -> RpcModule<Ctx> {
-        self.as_module(RpcModule::new(ctx), |handler| &handler.rpc)
+        self.try_as_rpc(ctx)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Check all wire names before registering any RPC callbacks.
+    pub fn try_as_rpc(&self, ctx: Ctx) -> std::io::Result<RpcModule<Ctx>> {
+        self.validate_method_names()?;
+        Ok(self.as_module(RpcModule::new(ctx), |handler| &handler.rpc))
     }
 
     /// Build a [`CodegenModule`] From this router. This is required to generate types for the
     /// server.
     pub fn as_codegen(&self) -> CodegenModule {
-        let mut module = self.as_module(CodegenModule::new(), |handler| &handler.codegen);
-        for register in &self.extra_types {
-            module = register(module);
+        CodegenModule(self.validate_method_names().map(|()| {
+            let module = self.as_module(Codegen::new(), |handler| &handler.codegen);
+            self.extra_types
+                .iter()
+                .fold(module, |m, register| register(m))
+        }))
+    }
+
+    fn validate_method_names(&self) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind::InvalidInput};
+        let mut names = std::collections::HashSet::new();
+        for (path, handler) in self.handlers.iter() {
+            let name = path
+                .into_iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(".");
+            if name.is_empty() {
+                return Err(Error::new(
+                    InvalidInput,
+                    "empty RPC method name; give the handler a non-empty name",
+                ));
+            }
+            let unsubscribe =
+                (handler.kind == HandlerKind::Subscription).then(|| format!("{name}_unsub"));
+            for method in std::iter::once(name).chain(unsubscribe) {
+                if names.contains(&method) {
+                    return Err(Error::new(
+                        InvalidInput,
+                        format!(
+                            "duplicate RPC method `{method}`; rename or remove a registration (subscriptions also register a `_unsub` method)"
+                        ),
+                    ));
+                }
+                names.insert(method);
+            }
         }
-        module
+        Ok(())
     }
 
     /// Helper to convert this router into the provided [`RouterModule`].

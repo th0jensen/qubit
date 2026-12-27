@@ -1,5 +1,6 @@
 use std::{
     fs::{self, File},
+    io,
     path::Path,
 };
 
@@ -16,23 +17,24 @@ use crate::{
 /// Wrapper around [`Codegen`] for use with a [`Router`].
 ///
 /// [`Router`]: crate::Router
-pub struct CodegenModule(Codegen);
+pub struct CodegenModule(pub(super) io::Result<Codegen>);
 
 impl CodegenModule {
-    /// Create a new instance.
-    pub(crate) fn new() -> Self {
-        Self(Codegen::new())
+    fn codegen(&self) -> io::Result<&Codegen> {
+        self.0
+            .as_ref()
+            .map_err(|err| io::Error::new(err.kind(), err.to_string()))
     }
 
     /// Include `T` and its dependencies even when no handler references them.
     pub fn with_type<T: TS + 'static + ?Sized>(self) -> Self {
-        Self(self.0.with_type::<T>())
+        Self(self.0.map(Codegen::with_type::<T>))
     }
 
     /// Generate a type with the provided backend into a string.
     pub fn generate_type(&self, backend: impl Backend<Vec<u8>>) -> std::io::Result<String> {
         let mut generated_type = Vec::new();
-        self.0.generate(&mut generated_type, backend)?;
+        self.codegen()?.generate(&mut generated_type, backend)?;
         Ok(String::from_utf8(generated_type).unwrap())
     }
 
@@ -46,7 +48,8 @@ impl CodegenModule {
         backend: impl Backend<File>,
     ) -> std::io::Result<()> {
         let path = output_path.as_ref();
-        let bytes = backend.file_bytes(&self.0)?;
+        let codegen = self.codegen()?;
+        let bytes = backend.file_bytes(codegen)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -58,25 +61,25 @@ impl CodegenModule {
             }
             fs::write(path, bytes)
         } else {
-            self.0.generate(&mut File::create(path)?, backend)
+            codegen.generate(&mut File::create(path)?, backend)
         }
     }
 }
 
 impl Default for CodegenModule {
     fn default() -> Self {
-        Self::new()
+        Self(Ok(Codegen::new()))
     }
 }
 
-impl<Ctx> RouterModule<Ctx> for CodegenModule {
+impl<Ctx> RouterModule<Ctx> for Codegen {
     type Handler = HandlerRegister;
 
     fn visit_handler(&mut self, path: &[&str], handler: &Self::Handler) {
         // Save all dependent types.
-        (handler.visit_dependent_types)(&mut self.0.dependent_types);
+        (handler.visit_dependent_types)(&mut self.dependent_types);
         // Insert the handler into the graph.
-        self.0.tree.insert(path, handler.handler.clone());
+        self.tree.insert(path, handler.handler.clone());
     }
 }
 
