@@ -25,6 +25,45 @@ test("native RPC normalizes only omitted params before running a mutation", asyn
   }
 });
 
+test("immediate subscriptions acknowledge once before items, including in a batch", async (t) => {
+  const socket = new WebSocket(process.env.QUBIT_TEST_URL);
+  t.after(() => socket.close());
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  const frames = [];
+  const call = { jsonrpc: "2.0", id: 1, method: "sequence", params: [7] };
+  const fence = { jsonrpc: "2.0", id: 3, method: "subtract", params: [9, 2] };
+  let lastId = 0;
+  for (const batch of [false, true, false]) {
+    frames.length = 0;
+    const done = Promise.withResolvers();
+    socket.onmessage = ({ data }) => {
+      const frame = JSON.parse(data);
+      if (frame.id === fence.id) return done.resolve();
+      frames.push(frame);
+      if (frame.params?.result?.close_stream !== undefined) socket.send(JSON.stringify(fence));
+    };
+    socket.send(JSON.stringify(batch ? [call, { ...call, id: 2, params: ["bad"] }] : call));
+    await done.promise;
+    const [ack, ...items] = frames;
+    assert.equal(Array.isArray(ack), batch, JSON.stringify(frames));
+    const accepted = batch ? ack[0] : ack;
+    assert.equal(accepted.id, call.id);
+    if (batch) {
+      assert.equal(ack.length, 2);
+      assert.equal(ack[1].id, 2);
+      assert.equal(ack[1].error.code, -32602);
+    }
+    const id = accepted.result;
+    assert.ok(Number.isSafeInteger(id) && id > lastId);
+    lastId = id;
+    assert.deepEqual(items.map((frame) => frame.params), [
+      { subscription: id, result: 7 },
+      { subscription: id, result: 6 },
+      { subscription: id, result: { close_stream: id, count: 2 } },
+    ]);
+  }
+});
+
 test("subscription rejection and serialization failure each report one error and keep the socket usable", async (t) => {
   let connections = 0;
   const replies = [];

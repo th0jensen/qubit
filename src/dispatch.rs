@@ -2,7 +2,10 @@
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub(crate) mod native;
 
-use std::borrow::Cow;
+use std::{
+    borrow::Cow,
+    sync::{Arc, Mutex},
+};
 
 use jsonrpsee::{
     ConnectionId, Extensions, MethodCallback, MethodResponse, Methods,
@@ -10,6 +13,31 @@ use jsonrpsee::{
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
+
+// One counter per socket, shared by every method and concurrent dispatch. A late
+// notification from a retired producer must never address a newer subscription.
+#[derive(Clone, Default)]
+pub(crate) struct SubscriptionIds(Arc<Mutex<u64>>);
+
+#[derive(Debug)]
+struct ReservedId(u64);
+
+impl SubscriptionIds {
+    fn reserve(&self) -> Option<ReservedId> {
+        let mut last = self.0.lock().unwrap();
+        if *last >= (1 << 53) - 1 {
+            return None;
+        }
+        *last += 1;
+        Some(ReservedId(*last))
+    }
+}
+
+impl jsonrpsee::core::traits::IdProvider for ReservedId {
+    fn next_id(&self) -> jsonrpsee::types::SubscriptionId<'static> {
+        self.0.into()
+    }
+}
 
 #[derive(Deserialize)]
 pub(crate) struct Call<'a> {
@@ -69,13 +97,25 @@ impl Dispatch {
                     )
                     .with_extensions(ext);
                 };
+                let reserved;
+                let provider: &dyn jsonrpsee::core::traits::IdProvider =
+                    if let Some(ids) = ext.get::<SubscriptionIds>() {
+                        let Some(next) = ids.reserve() else {
+                            return MethodResponse::error(id, ErrorCode::InternalError)
+                                .with_extensions(ext);
+                        };
+                        reserved = next;
+                        &reserved
+                    } else {
+                        &jsonrpsee::core::id_providers::RandomIntegerIdProvider
+                    };
                 cb(
                     id,
                     params,
                     sink.clone(),
                     jsonrpsee::SubscriptionState {
                         conn_id: self.conn,
-                        id_provider: &jsonrpsee::core::id_providers::RandomIntegerIdProvider,
+                        id_provider: provider,
                         subscription_permit: permit,
                     },
                     ext,
@@ -89,4 +129,13 @@ impl Dispatch {
             None => MethodResponse::error(id, ErrorCode::MethodNotFound).with_extensions(ext),
         }
     }
+}
+
+#[test]
+fn subscription_ids_stop_at_the_last_safe_integer() {
+    let ids = SubscriptionIds::default();
+    *ids.0.lock().unwrap() = 9_007_199_254_740_990;
+    assert_eq!(ids.clone().reserve().unwrap().0, 9_007_199_254_740_991);
+    assert!(ids.reserve().is_none());
+    assert!(ids.reserve().is_none());
 }

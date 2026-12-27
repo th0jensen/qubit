@@ -55,13 +55,35 @@ impl Drop for ShutdownGuard {
 }
 
 impl Dispatch {
-    async fn message(&self, data: &[u8]) -> MethodResponse {
-        let entry = async |data: &[u8], batch: bool| {
+    async fn message(
+        &self,
+        data: &[u8],
+        streams: &mut Vec<tokio::sync::mpsc::Receiver<Box<RawValue>>>,
+    ) -> MethodResponse {
+        let mut entry = async |data: &[u8], batch: bool| {
             if batch && !data.starts_with(b"{") {
                 MethodResponse::error(Id::Null, ErrorCode::InvalidRequest)
             } else if let Ok(call) = serde_json::from_slice::<super::Call>(data) {
                 // Only an absent id denotes a notification. A present null still needs a reply.
                 if call.id.is_some() {
+                    if batch
+                        && let Some((_, limit)) = &self.subscriptions
+                        && matches!(
+                            self.methods.method(&call.method),
+                            Some(jsonrpsee::MethodCallback::Subscription(_))
+                        )
+                    {
+                        // jsonrpsee both sends and returns the handshake. Keep its sent
+                        // copy in the only slot so items wait for the batch response.
+                        let (tx, rx) = tokio::sync::mpsc::channel(1);
+                        let mut dispatch = self.clone();
+                        dispatch.subscriptions = Some((MethodSink::new(tx), limit.clone()));
+                        let reply = dispatch.call(call).await;
+                        if reply.is_subscription() && reply.is_success() {
+                            streams.push(rx);
+                        }
+                        return reply;
+                    }
                     self.call(call).await
                 } else {
                     MethodResponse::notification().with_extensions(self.extensions.clone())
@@ -149,6 +171,9 @@ pub(crate) async fn serve(
             let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
             let sink = MethodSink::new(tx);
             dispatch.subscriptions = Some((sink.clone(), BoundedSubscriptions::new(1024)));
+            dispatch
+                .extensions
+                .insert(super::SubscriptionIds::default());
             let (cancel, subscriptions) = tokio::sync::watch::channel(());
             let subscriptions = Arc::new(subscriptions);
             dispatch
@@ -187,15 +212,33 @@ pub(crate) async fn serve(
                     let pending = pending.clone();
                     tokio::spawn(async move {
                         let _pending = pending;
-                        let reply = dispatch.message(&data).await;
-                        // The subscription callback has already sent its own handshake.
-                        if reply.is_method_call() || reply.is_batch() {
+                        let mut streams = Vec::new();
+                        let reply = dispatch.message(&data, &mut streams).await;
+                        // Standalone subscriptions send their own handshake.
+                        let batch = reply.is_batch();
+                        if reply.is_method_call() || batch {
                             let success = reply.is_success();
                             let (json, notify, _) = reply.into_parts();
-                            if sink.send(json).await.is_ok()
-                                && let Some(n) = notify
-                            {
+                            if sink.send(json).await.is_err() {
+                                return;
+                            }
+                            if let Some(n) = notify {
                                 n.notify(success);
+                            }
+                            // An oversized batch returns a single error instead. Drop
+                            // its receivers so unacknowledged producers are cancelled.
+                            if batch {
+                                for mut stream in streams {
+                                    let sink = sink.clone();
+                                    tokio::spawn(async move {
+                                        let _handshake = stream.recv().await;
+                                        while let Some(item) = stream.recv().await {
+                                            if sink.send(item).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                    });
+                                }
                             }
                         }
                     });
@@ -255,7 +298,9 @@ pub(crate) async fn serve(
     }
     let (parts, body) = req.into_parts();
     Ok(match read_body(&parts.headers, body, LIMIT).await {
-        Ok((bytes, _)) => response::from_method_response(dispatch.message(&bytes).await),
+        Ok((bytes, _)) => {
+            response::from_method_response(dispatch.message(&bytes, &mut Vec::new()).await)
+        }
         Err(HttpError::TooLarge) => response::too_large(LIMIT),
         Err(HttpError::Malformed) => response::malformed(),
         Err(HttpError::Stream(_)) => response::internal_error(),
