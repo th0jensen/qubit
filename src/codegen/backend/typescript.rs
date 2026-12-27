@@ -340,7 +340,8 @@ fn validate_flattened_maps(
         let inner = body[start..end]
             .strip_prefix(MAP_PREFIX)?
             .strip_suffix(" }")?;
-        let (key, tail) = inner.split_once(']')?;
+        let (end, _) = code_chars(inner).find(|&(_, ch)| ch == ']')?;
+        let (key, tail) = (&inner[..end], &inner[end + 1..]);
         let value = tail.trim_start_matches('?').strip_prefix(": ")?;
         Some((resolve_alias(key, aliases), resolve_alias(value, aliases)))
     };
@@ -349,12 +350,28 @@ fn validate_flattened_maps(
     let covers = |domain: &str, key: &str| match domain {
         "string" => true,
         "number" | "bigint" => {
+            // A `${bigint}` index includes signed integer literals, but not
+            // arbitrary strings that parse as integers (e.g. "01" or "+7").
+            let literal = key.trim_matches('"');
+            let digits = literal.strip_prefix('-').unwrap_or(literal);
+            let radix = match digits.as_bytes() {
+                [b'0', b'x' | b'X', ..] => 16,
+                [b'0', b'o' | b'O', ..] => 8,
+                [b'0', b'b' | b'B', ..] => 2,
+                _ => 10,
+            };
             matches!(key, "number" | "bigint")
-                || key
-                    .trim_matches('"')
-                    .trim_start_matches('-')
-                    .parse::<u128>()
-                    .is_ok()
+                || if radix == 10 {
+                    !digits.is_empty()
+                        && (digits == "0" || !digits.starts_with('0'))
+                        && digits.bytes().all(|b| b.is_ascii_digit())
+                } else {
+                    digits.len() > 2 && digits[2..].chars().all(|c| c.is_digit(radix))
+                }
+                || (domain == "number"
+                    && literal
+                        .parse::<f64>()
+                        .is_ok_and(|n| n.to_string() == literal))
         }
         "boolean" => matches!(key, "boolean" | "\"true\"" | "\"false\""),
         _ => domain == key,
@@ -372,7 +389,7 @@ fn validate_flattened_maps(
                 break;
             };
             cursor = last;
-            let (record, value) = match (left, index(next, last)) {
+            let (record, domain, value) = match (left, index(next, last)) {
                 (Some((a, first)), Some((b, second))) => {
                     if first != second
                         && top_level_parts(a, '|')
@@ -387,8 +404,8 @@ fn validate_flattened_maps(
                     }
                     continue;
                 }
-                (Some(("string", value)), None) => (&body[next..last], value),
-                (None, Some(("string", value))) => (&body[start..end], value),
+                (Some((domain, value)), None) => (&body[next..last], domain, value),
+                (None, Some((domain, value))) => (&body[start..end], domain, value),
                 _ => continue,
             };
 
@@ -397,6 +414,22 @@ fn validate_flattened_maps(
                 let (Some(field), Some(ty)) = (parts.next(), parts.next()) else {
                     continue;
                 };
+                // Compare a JSON key literal, not a TS identifier or an optional marker.
+                let field = field.trim_end_matches('?');
+                let start = code_chars(field)
+                    .find(|&(i, ch)| !ch.is_whitespace() && !field[i..].starts_with("/*"))
+                    .map_or(0, |(i, _)| i);
+                let field = &field[start..];
+                let quoted;
+                let key = if field.starts_with('"') {
+                    field
+                } else {
+                    quoted = format!("\"{field}\"");
+                    &quoted
+                };
+                if !top_level_parts(domain, '|').any(|part| covers(part, key)) {
+                    continue;
+                }
                 let resolved = resolve_alias(ty, aliases);
                 if matches!(value, "unknown" | "any")
                     || value == ty
@@ -408,7 +441,7 @@ fn validate_flattened_maps(
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!(
-                        "cannot represent `{name}` in TypeScript: field `{field}` has type `{ty}`, but the flattened string map requires `{value}` for every key; remove #[serde(flatten)] and nest the map"
+                        "cannot represent `{name}` in TypeScript: field `{field}` has type `{ty}`, but the flattened `{domain}` map requires `{value}` for this key; remove #[serde(flatten)] and nest the map"
                     ),
                 ));
             }

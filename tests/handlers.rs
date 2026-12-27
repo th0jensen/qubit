@@ -505,6 +505,71 @@ fn incompatible_flattened_map_leaves_bindings_intact() {
     std::fs::write(&path, "previous bindings").unwrap();
     #[qubit::ts]
     #[derive(serde::Serialize)]
+    struct Collision<K> {
+        /// The name, not the Rust identifier, overlaps a boolean key.
+        #[serde(rename = "true")]
+        flag: u32,
+        #[serde(rename = "-7")]
+        count: u32,
+        #[serde(rename = "Red")]
+        color: u32,
+        #[serde(flatten)]
+        labels: BTreeMap<K, String>,
+    }
+    #[qubit::ts]
+    #[derive(serde::Serialize)]
+    enum Color {
+        Red,
+        Blue,
+    }
+    assert_eq!(
+        serde_json::to_value([Color::Red, Color::Blue]).unwrap(),
+        serde_json::json!(["Red", "Blue"])
+    );
+    let row = Collision {
+        flag: 1,
+        count: 2,
+        color: 3,
+        labels: BTreeMap::from([(false, "no".to_owned())]),
+    };
+    assert_eq!(
+        serde_json::to_value(row).unwrap(),
+        serde_json::json!({"true":1,"-7":2,"Red":3,"false":"no"})
+    );
+    for (codegen, field) in [
+        (
+            Router::<()>::new()
+                .as_codegen()
+                .with_type::<Collision<bool>>(),
+            "true",
+        ),
+        (
+            Router::<()>::new()
+                .as_codegen()
+                .with_type::<Collision<i32>>(),
+            "-7",
+        ),
+        (
+            Router::<()>::new()
+                .as_codegen()
+                .with_type::<Collision<i64>>(),
+            "-7",
+        ),
+        (
+            Router::<()>::new()
+                .as_codegen()
+                .with_type::<Collision<Color>>(),
+            "Red",
+        ),
+    ] {
+        let error = codegen.write_type(&path, TypeScript::new()).unwrap_err();
+        for detail in ["Collision", field, "number", "string", "flatten"] {
+            assert!(error.to_string().contains(detail), "{error}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "previous bindings");
+    }
+    #[qubit::ts]
+    #[derive(serde::Serialize)]
     struct Text(String);
     #[qubit::ts]
     #[derive(serde::Serialize)]

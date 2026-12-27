@@ -1422,6 +1422,11 @@ fn strict_map_bindings() {
     #[qubit::ts]
     #[derive(serde::Serialize)]
     struct Disjoint {
+        #[serde(rename = "true")]
+        enabled: String,
+        #[serde(rename = "01")]
+        label: String,
+        boolean: bool,
         #[serde(flatten)]
         labels: BTreeMap<bool, String>,
         #[serde(flatten)]
@@ -1555,7 +1560,7 @@ fn strict_map_bindings() {
             matching.y?.toFixed();
             // @ts-expect-error Both maps require numeric entries.
             const mixed: Matching = { x: 2, y: 'hi' };
-            const disjoint: Disjoint = { true: 'yes', 7: 2 };
+            const disjoint: Disjoint = { true: 'yes', false: 'no', '01': 'one', boolean: true, 7: 2 };
             disjoint.true?.toUpperCase();
             disjoint[7]?.toFixed();
             const scalar: ScalarKeys = { text: { abc: 'a' }, wide: { '18446744073709551615': 'b' }, flags: { true: 'yes' } };
