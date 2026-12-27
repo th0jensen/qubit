@@ -510,6 +510,11 @@ fn readings(_ctx: ()) -> impl futures::Stream<Item = Reading> {
     futures::stream::iter([Reading(7), Reading(0), Reading(9)])
 }
 
+#[qubit::handler(subscription)]
+fn measurements() -> impl futures::Stream<Item = Vec<Option<f64>>> {
+    futures::stream::iter([vec![None, Some(3.5)], vec![Some(f64::NAN)], vec![Some(9.0)]])
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Node.js 24+ and a built workspace client; see CONTRIBUTING.md"]
 async fn websocket_client() {
@@ -519,6 +524,7 @@ async fn websocket_client() {
         .handler(sequence)
         .handler(events::events)
         .handler(readings)
+        .handler(measurements)
         .handler(subtract)
         .as_rpc(())
         .into_service();

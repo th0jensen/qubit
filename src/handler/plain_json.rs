@@ -1,11 +1,19 @@
-//! Tag string values, never keys, so JSON normalization preserves wide integers.
+//! Check floats before serde_json can turn them into null. Only tagged plain
+//! HTTP needs binding metadata to distinguish wide integers from numbers.
 use std::{
     any::TypeId,
     collections::{HashMap, HashSet},
     io::{self, Write},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
-use jsonrpsee::types::ResponsePayload;
+use jsonrpsee::{
+    MethodCallback, MethodResponse,
+    types::{ErrorObjectOwned, ResponsePayload},
+};
 use serde::ser::*;
 use serde_json::{ser::Formatter, value::RawValue};
 use ts_rs::{TS, TypeVisitor};
@@ -15,16 +23,56 @@ pub(crate) struct PlainHttp {
     pub wide: bool,
 }
 
+const NONFINITE: &str = "Cannot serialize a non-finite number as JSON";
+
+#[derive(Clone, Default)]
+pub(super) struct NonFinite(Arc<AtomicBool>);
+
+impl NonFinite {
+    pub(super) fn error(&self) -> ErrorObjectOwned {
+        let code = crate::ErrorCode::InternalError;
+        if self.0.load(Ordering::Relaxed) {
+            ErrorObjectOwned::owned(code.code(), NONFINITE, None::<()>)
+        } else {
+            code.into()
+        }
+    }
+}
+
+// jsonrpsee serializes into its bounded writer and masks all Serde errors.
+// Carry only our own failure flag across that boundary, never user error text.
+pub(super) fn report_nonfinite(callback: &mut MethodCallback) {
+    let MethodCallback::Async(call) = callback else {
+        unreachable!()
+    };
+    let inner = call.clone();
+    *call = Arc::new(move |id, params, conn, limit, mut ext| {
+        let failure = NonFinite::default();
+        ext.insert(failure.clone());
+        let reply = inner(id.clone(), params, conn, limit, ext);
+        Box::pin(async move {
+            let mut response = reply.await;
+            response.extensions_mut().remove::<NonFinite>();
+            if failure.0.load(Ordering::Relaxed) {
+                return MethodResponse::error(id, failure.error())
+                    .with_extensions(std::mem::take(response.extensions_mut()));
+            }
+            response
+        })
+    });
+}
+
 #[derive(Clone)]
-pub(crate) struct Reply<T>(T, bool);
+pub(super) struct Reply<T>(pub T, pub bool, pub NonFinite);
 
 pub(super) fn encode<T: Clone>(
     payload: ResponsePayload<'static, T>,
     wide: bool,
+    failure: NonFinite,
 ) -> ResponsePayload<'static, Reply<T>> {
     match payload {
         ResponsePayload::Success(value) => {
-            ResponsePayload::success(Reply(value.into_owned(), wide))
+            ResponsePayload::success(Reply(value.into_owned(), wide, failure))
         }
         ResponsePayload::Error(error) => ResponsePayload::Error(error),
     }
@@ -33,15 +81,28 @@ pub(super) fn encode<T: Clone>(
 impl<T: Serialize + TS + 'static> Serialize for Reply<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if !self.1 {
-            return self.0.serialize(serializer);
+            return Typed(
+                &self.0,
+                Encoding {
+                    wide: None,
+                    failure: &self.2,
+                },
+            )
+            .serialize(serializer);
         }
         let mut json = Vec::new();
         let mut encoder = serde_json::Serializer::with_formatter(&mut json, WideJson::default());
         let mut types = Bindings::default();
         types.visit::<T>();
-        Typed(&self.0, &types)
-            .serialize(&mut encoder)
-            .map_err(S::Error::custom)?;
+        Typed(
+            &self.0,
+            Encoding {
+                wide: Some(&types),
+                failure: &self.2,
+            },
+        )
+        .serialize(&mut encoder)
+        .map_err(S::Error::custom)?;
         let raw: &RawValue = serde_json::from_slice(&json).map_err(S::Error::custom)?;
         raw.serialize(serializer)
     }
@@ -248,6 +309,7 @@ impl Bindings {
             .flat_map(record_fields)
     }
 
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub(crate) fn prepare(&self, id: TypeId, raw: &mut Box<RawValue>) -> Option<()> {
         // The binding `number` loses the distinction between usize and f64.
         // Restore the client's float token after JSON normalization and let
@@ -276,6 +338,7 @@ impl Bindings {
 
     // Walk the JSON, not the declaration. An unknown container must not let
     // unsafe digits through just because its spelling wasn't recognized.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     fn numeric_tokens<'a, 'v>(
         &'a self,
         types: Vec<&'a str>,
@@ -431,8 +494,14 @@ impl Bindings {
     }
 }
 
-struct Typed<'a, T>(T, &'a Bindings);
-struct FieldSerializer<'a, S>(S, &'a Bindings, TypeId);
+#[derive(Clone, Copy)]
+struct Encoding<'a> {
+    wide: Option<&'a Bindings>,
+    failure: &'a NonFinite,
+}
+
+struct Typed<'a, T>(T, Encoding<'a>);
+struct FieldSerializer<'a, S>(S, Encoding<'a>, TypeId);
 
 impl<T: ?Sized + Serialize> Serialize for Typed<'_, &T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -464,22 +533,32 @@ impl<'a, S: Serializer> Serializer for FieldSerializer<'a, S> {
 
     // Route only known fixed-width 64-bit fields through the formatter's wide path.
     fn serialize_i64(self, v: i64) -> Result<Self::Ok, Self::Error> {
-        if self.1.is_wide::<S::Error>(self.2, v.unsigned_abs())? {
+        if let Some(types) = self.1.wide
+            && types.is_wide::<S::Error>(self.2, v.unsigned_abs())?
+        {
             self.0.serialize_i128(v.into())
         } else {
             self.0.serialize_i64(v)
         }
     }
     fn serialize_u64(self, v: u64) -> Result<Self::Ok, Self::Error> {
-        if self.1.is_wide::<S::Error>(self.2, v)? {
+        if let Some(types) = self.1.wide
+            && types.is_wide::<S::Error>(self.2, v)?
+        {
             self.0.serialize_u128(v.into())
         } else {
             self.0.serialize_u64(v)
         }
     }
+    fn serialize_f32(self, v: f32) -> Result<Self::Ok, Self::Error> {
+        self.check_float(v.is_finite())?;
+        self.0.serialize_f32(v)
+    }
     fn serialize_f64(self, v: f64) -> Result<Self::Ok, Self::Error> {
+        self.check_float(v.is_finite())?;
         // Without arbitrary_precision, Number already decoded decimals as f64.
-        if v.abs() >= (1u64 << 53) as f64
+        if self.1.wide.is_some()
+            && v.abs() >= (1u64 << 53) as f64
             && [
                 TypeId::of::<serde_json::Number>(),
                 TypeId::of::<&serde_json::Number>(),
@@ -507,7 +586,6 @@ impl<'a, S: Serializer> Serializer for FieldSerializer<'a, S> {
         serialize_u16(v: u16),
         serialize_u32(v: u32),
         serialize_u128(v: u128),
-        serialize_f32(v: f32),
         serialize_none(),
         serialize_unit(),
         serialize_unit_struct(name: &'static str),
@@ -580,7 +658,18 @@ fields!(SerializeTupleVariant, serialize_field);
 fields!(SerializeStructVariant, serialize_field, key);
 
 impl<S> FieldSerializer<'_, S> {
+    fn check_float<E: Error>(&self, finite: bool) -> Result<(), E> {
+        if !finite {
+            self.1.failure.0.store(true, Ordering::Relaxed);
+            return Err(E::custom(NONFINITE));
+        }
+        Ok(())
+    }
+
     fn check_field<T: ?Sized, E: Error>(&self, key: &str) -> Result<(), E> {
+        let Some(types) = self.1.wide else {
+            return Ok(());
+        };
         let id = typeid::of::<T>();
         if [
             TypeId::of::<u64>(),
@@ -589,9 +678,8 @@ impl<S> FieldSerializer<'_, S> {
             TypeId::of::<i128>(),
         ]
         .contains(&id)
-            && let Some(body) = self.1.record(self.2)
-            && self
-                .1
+            && let Some(body) = types.record(self.2)
+            && types
                 .fields(body)
                 .any(|(name, ty)| name.trim_matches('"') == key && ty == "number")
         {
@@ -629,7 +717,7 @@ impl<S: SerializeMap> SerializeMap for FieldSerializer<'_, S> {
         key: &K,
         value: &V,
     ) -> Result<(), Self::Error> {
-        if self.1.record(self.2).is_some()
+        if self.1.wide.and_then(|types| types.record(self.2)).is_some()
             && let serde_json::Value::String(name) =
                 serde_json::to_value(key).map_err(S::Error::custom)?
         {

@@ -161,6 +161,14 @@ and its modification time unchanged when the output matches.
 
 ## JSON-RPC numbers (checkout)
 
+Rust handlers must emit finite `f32` and `f64` values. If a result contains `NaN`
+or either infinity, even in a nested field, Qubit returns `-32603` with the message
+`Cannot serialize a non-finite number as JSON`. This applies to native and Worker
+JSON-RPC and to plain HTTP (HTTP 500, with or without tags). A bad subscription
+item stops the stream with `on_error` without delivering that item. Use `Option::None`
+or a custom serializer to emit an intentional `null`. Qubit cannot detect a float
+that your handler already converted to JSON `null`.
+
 `http()`, `ws()` and `multi()` read ordinary JSON, including nested results and subscription
 items. Integer tokens from `-9007199254740991` through `9007199254740991` remain JavaScript
 `number` values. Outside that range the client reads the original digits as `bigint`, so
@@ -337,8 +345,9 @@ setup. Native and Worker WebSockets then send each item as `qubit.item` and use
 `<method>_notif` only for completion. Both carry `params: {subscription, result}`.
 For items, `result` is the original value. For completion it is `{close_stream, count}`
 with the subscription ID and number of delivered items. A serialization failure
-adds `error: {code: -32603, message: "Internal error"}` and calls `on_error` instead
-of `on_end`. Transport decorators must forward both notification callback arguments.
+adds an `error` with code `-32603` and calls `on_error` instead of `on_end`.
+Except for the non-finite number message above, the public message is `Internal error`.
+Transport decorators must forward both notification callback arguments.
 
 **Upgrade both ends before streaming objects that look like close markers.**
 Older servers ignore the extra field. Older clients omit it. In either case, and

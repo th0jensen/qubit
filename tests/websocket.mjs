@@ -167,6 +167,18 @@ test("subscription rejection and serialization failure each report one error and
     7, { close_stream: id, count: 1, error: failure },
   ]);
 
+  const measurements = [];
+  await new Promise((resolve, reject) => {
+    api.measurements.subscribe({
+      on_data: (item) => measurements.push(item),
+      on_error: (err) => { measurements.push(err.cause); resolve(); },
+      on_end: () => reject(new Error("non-finite item ended normally")),
+    });
+  });
+  assert.deepEqual(measurements, [
+    [null, 3.5], { code: -32603, message: "Cannot serialize a non-finite number as JSON" },
+  ]);
+
   const items = [];
   const completed = Promise.withResolvers();
   api.sequence.subscribe(7, {

@@ -2,7 +2,6 @@ pub mod ctx;
 pub mod marker;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub(crate) mod plain_input;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub(crate) mod plain_json;
 pub mod response;
 pub mod ts;
@@ -196,14 +195,14 @@ where
     /// These handlers will be registered using [`RpcModule::register_blocking_method`], so that
     /// the handler can be run on a new thread without blocking the server.
     fn register(self, module: &mut RpcModule<Ctx>, method_name: String) {
-        module
+        let callback = module
             .register_async_method(
                 Box::leak(method_name.into_boxed_str()),
-                move |params, ctx, extensions| {
+                move |params, ctx, mut extensions| {
                     let handler = self.clone();
 
                     async move {
-                        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+                        let failure = extensions.remove::<plain_json::NonFinite>().unwrap();
                         let plain = extensions.get::<plain_json::PlainHttp>().copied();
                         let ctx =
                             match Self::Ctx::from_request_extensions((*ctx).clone(), extensions)
@@ -214,22 +213,19 @@ where
                                     return ResponsePayload::error(e);
                                 }
                             };
-                        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-                        let plain = None::<()>;
                         match handler.prepare_unary(ctx, params, plain.is_some()) {
-                            Ok(call) => {
-                                let payload = call().into_payload();
-                                #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-                                let payload =
-                                    plain_json::encode(payload, plain.is_some_and(|p| p.wide));
-                                payload
-                            }
+                            Ok(call) => plain_json::encode(
+                                call().into_payload(),
+                                plain.is_some_and(|p| p.wide),
+                                failure,
+                            ),
                             Err(err) => ResponsePayload::error(err),
                         }
                     }
                 },
             )
             .unwrap();
+        plain_json::report_nonfinite(callback);
     }
 }
 
@@ -250,14 +246,14 @@ where
 
     /// These handlers will be registered using [`RpcModule::register_async_method`].
     fn register(self, module: &mut RpcModule<Ctx>, method_name: String) {
-        module
+        let callback = module
             .register_async_method(
                 Box::leak(method_name.into_boxed_str()),
-                move |params, ctx, extensions| {
+                move |params, ctx, mut extensions| {
                     let f = self.clone();
 
                     async move {
-                        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+                        let failure = extensions.remove::<plain_json::NonFinite>().unwrap();
                         let plain = extensions.get::<plain_json::PlainHttp>().copied();
                         let ctx =
                             match Self::Ctx::from_request_extensions((*ctx).clone(), extensions)
@@ -268,22 +264,19 @@ where
                                     return ResponsePayload::error(e);
                                 }
                             };
-                        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-                        let plain = None::<()>;
                         match f.prepare_unary(ctx, params, plain.is_some()) {
-                            Ok(call) => {
-                                let payload = call().await.into_payload();
-                                #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-                                let payload =
-                                    plain_json::encode(payload, plain.is_some_and(|p| p.wide));
-                                payload
-                            }
+                            Ok(call) => plain_json::encode(
+                                call().await.into_payload(),
+                                plain.is_some_and(|p| p.wide),
+                                failure,
+                            ),
                             Err(err) => ResponsePayload::error(err),
                         }
                     }
                 },
             )
             .unwrap();
+        plain_json::report_nonfinite(callback);
     }
 }
 
@@ -374,16 +367,19 @@ fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
             let produce = async {
                 let mut count = 0;
                 let mut stream = pin!(into_future(call()).await);
+                let failure = plain_json::NonFinite::default();
                 while let Some(item) = stream.next().await {
-                    let item = if separate_items {
-                        SubscriptionMessage::new(
-                            crate::dispatch::ITEM_METHOD,
-                            sink.subscription_id(),
-                            &item.transform(),
-                        )
-                    } else {
-                        serde_json::value::to_raw_value(&item.transform())
-                            .map(SubscriptionMessage::from)
+                    let item = {
+                        let value = plain_json::Reply(item.transform(), false, failure.clone());
+                        if separate_items {
+                            SubscriptionMessage::new(
+                                crate::dispatch::ITEM_METHOD,
+                                sink.subscription_id(),
+                                &value,
+                            )
+                        } else {
+                            serde_json::value::to_raw_value(&value).map(SubscriptionMessage::from)
+                        }
                     };
                     let Ok(item) = item else {
                         // Report only the public error, never the serializer's private cause.
@@ -391,7 +387,7 @@ fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
                             serde_json::value::to_raw_value(&json!({
                                 "close_stream": sink.subscription_id(),
                                 "count": count,
-                                "error": ErrorObjectOwned::from(crate::ErrorCode::InternalError),
+                                "error": failure.error(),
                             }))
                             .unwrap(),
                         );

@@ -6,6 +6,92 @@ struct Page<T> {
     item: T,
 }
 
+#[tokio::test]
+async fn nonfinite_results_are_errors_not_null() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    #[qubit::handler(query)]
+    fn nan() -> f64 {
+        f64::NAN
+    }
+    #[qubit::handler(query)]
+    async fn nested() -> Page<Vec<Option<f32>>> {
+        Page {
+            item: vec![None, Some(f32::NEG_INFINITY)],
+        }
+    }
+    #[qubit::handler(query)]
+    fn infinite() -> qubit::QubitResult<f64> {
+        Ok(f64::INFINITY)
+    }
+    #[derive(Clone, ts_rs::TS)]
+    struct Missing(f64);
+    impl serde::Serialize for Missing {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            assert!(self.0.is_nan());
+            s.serialize_none()
+        }
+    }
+    #[qubit::handler(query)]
+    fn valid() -> (Option<f64>, Missing, f32, u128) {
+        (None, Missing(f64::NAN), 1.25, u128::MAX)
+    }
+    let router = Router::new()
+        .handler(nan)
+        .handler(nested)
+        .handler(infinite)
+        .handler(valid);
+    let module = router.as_rpc(()).into_module();
+    let app = router.as_plain_http(());
+    #[cfg(feature = "workers")]
+    let worker = router.as_rpc(()).into_unary();
+    let error = json!({"code":-32603,"message":"Cannot serialize a non-finite number as JSON"});
+    for method in ["nan", "nested", "infinite", "valid"] {
+        let request = json!({"jsonrpc":"2.0","id":3,"method":method,"params":[]});
+        let (raw, _) = module
+            .raw_json_request(&request.to_string(), 1)
+            .await
+            .unwrap();
+        #[cfg(feature = "workers")]
+        assert_eq!(worker.call(&request.to_string()).await, raw.get());
+        let valid = format!("[null,null,1.25,{}]", u128::MAX);
+        if method == "valid" {
+            assert!(raw.get().contains(&valid), "{raw}");
+        } else {
+            assert_eq!(
+                serde_json::from_str::<Value>(raw.get()).unwrap(),
+                json!({"jsonrpc":"2.0","id":3,"error":error})
+            );
+        }
+        for accept in ["application/json", "application/vnd.qubit.tagged+json"] {
+            let req = Request::get(format!("/{method}"))
+                .header("accept", accept)
+                .body(Body::empty())
+                .unwrap();
+            let res = app.clone().oneshot(req).await.unwrap();
+            let status = res.status();
+            let body = to_bytes(res.into_body(), 1024).await.unwrap();
+            if method == "valid" {
+                assert_eq!(status, 200);
+                let expected = if accept == "application/json" {
+                    valid.clone()
+                } else {
+                    format!(r#"[null,null,1.25,"i{}"]"#, u128::MAX)
+                };
+                assert_eq!(body.as_ref(), expected.as_bytes());
+            } else {
+                assert_eq!(status, 500, "{method} {accept}: {body:?}");
+                assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), error);
+            }
+        }
+    }
+}
+
 #[cfg(feature = "workers")]
 #[tokio::test]
 async fn unary_dispatch_excludes_both_stream_methods() {
