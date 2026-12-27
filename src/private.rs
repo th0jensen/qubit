@@ -12,9 +12,20 @@ pub use qubit_macros::CheckTypeScriptNames;
 #[derive(ts_rs::TS)]
 pub struct Transparent<T>(pub T);
 
-// ts-rs visits only transitive dependencies for inline fields. A primitive
-// has none, so pass its resolved Rust type to the numeric visitors directly.
+// ts-rs visits only transitive dependencies for inline fields. Containers
+// report their inner types separately through visit_generics, recursively.
 pub struct Inline<T: ?Sized>(std::marker::PhantomData<T>);
+
+// Forward numeric leaves without exporting named types that were inlined.
+struct InlineNumbers<'a, V>(&'a mut V);
+
+impl<V: ts_rs::TypeVisitor> ts_rs::TypeVisitor for InlineNumbers<'_, V> {
+    fn visit<T: ts_rs::TS + ?Sized + 'static>(&mut self) {
+        if T::output_path().is_none() && T::name(&ts_rs::Config::default()) == "number" {
+            self.0.visit::<T>();
+        }
+    }
+}
 
 impl<T: ts_rs::TS + ?Sized> ts_rs::TS for Inline<T> {
     type WithoutGenerics = Inline<T::WithoutGenerics>;
@@ -33,10 +44,12 @@ impl<T: ts_rs::TS + ?Sized> ts_rs::TS for Inline<T> {
     where
         Self: 'static,
     {
+        use ts_rs::TypeVisitor;
+
         T::visit_dependencies(visitor);
-        if T::output_path().is_none() && T::name(&ts_rs::Config::default()) == "number" {
-            visitor.visit::<T>();
-        }
+        let mut numbers = InlineNumbers(visitor);
+        numbers.visit::<T>();
+        T::visit_generics(&mut numbers);
     }
 }
 

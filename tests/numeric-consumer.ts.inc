@@ -58,11 +58,26 @@ for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${or
     const count: number = await rpc.narrow.mutate(7, echoedSize, 1.25);
     if (count !== 7 || echoedSize !== size) throw new Error("wrong size echo");
     for (const n of [16777217, 1e50]) {
+        await rpc.reading.mutate({ kind: "V", id: 7, n, off: null }).then(
+            () => { throw new Error("lossy optional float"); },
+            error => { if (error.code !== -32602) throw error; },
+        );
         await rpc.replay_choice.mutate({ id: 7, n, offset: 9 }).then(
             () => { throw new Error("lossy inline float"); },
             error => { if (error.code !== -32602) throw error; },
         );
     }
+    const expected = maxSize >= large ? large : 9;
+    const reading = await rpc.reading.mutate({ kind: "V", id: 7, n: 16777218, off: expected });
+    // @ts-expect-error Even after removing null, the offset can be bigint.
+    if (false) reading.off! + 1;
+    const echoedReading = await rpc.reading.mutate(reading);
+    if (reading.off !== expected || echoedReading.off !== expected || echoedReading.n !== 16777218)
+        throw new Error("wrong optional replay");
+    const samples = await rpc.samples.query({ kind: "V", id: 7, n: [null, 3], off: [expected] });
+    // @ts-expect-error Nested offsets also require narrowing.
+    if (false) samples.off![0]! + 1;
+    if ((await rpc.samples.query(samples)).off?.[0] !== expected) throw new Error("wrong nested replay");
     if (maxSize >= large) {
         const choice = await rpc.replay_choice.mutate({ id: 7, n: 16777218, offset: large });
         if (typeof choice === "string") throw new Error("wrong variant");
@@ -125,6 +140,18 @@ for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${or
     }
 }
 const plain = build_client<QubitServer>(plain_http(`${origin}/plain`));
+for (const n of [16777217, 1e50]) {
+    await plain.reading.mutate({ kind: "V", id: 7, n, off: null }).then(
+        () => { throw new Error("lossy tagged optional float"); },
+        error => { if (error.code !== -32602) throw error; },
+    );
+}
+const reading = await plain.reading.mutate({ kind: "V", id: 7, n: null, off: 9 });
+if (reading.n !== null || reading.off! + 1 !== 10) throw new Error("wrong tagged reading");
+if (false) {
+    // @ts-expect-error Tagged optional offsets cannot accept bigint.
+    await plain.reading.mutate({ kind: "V", id: 7, n: null, off: large });
+}
 const local = await plain.replay_choice.mutate({ id: 7, n: 3, offset: 9 });
 if (typeof local === "string" || local.offset + 1 !== 10) throw new Error("wrong tagged alias");
 if (false) {

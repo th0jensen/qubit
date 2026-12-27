@@ -30,6 +30,34 @@ enum InlineChoice {
     B(String),
 }
 
+#[qubit::ts]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "kind")]
+enum OptionalReading {
+    V {
+        id: u32,
+        #[ts(inline)]
+        n: Option<Rate>,
+        #[ts(inline)]
+        off: Option<Offset>,
+    },
+}
+
+type Samples<T> = Option<Box<Vec<Option<T>>>>;
+
+#[qubit::rpc_type]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "kind")]
+enum Readings {
+    V {
+        id: u32,
+        #[ts(inline)]
+        n: Samples<Rate>,
+        #[ts(inline)]
+        off: Samples<Offset>,
+    },
+}
+
 #[qubit::rpc_type]
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(transparent)]
@@ -495,6 +523,22 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
             InlineChoice::B(value) => value,
         }
     }
+    #[qubit::handler(mutation)]
+    fn optional_reading(_ctx: (), row: OptionalReading) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        let OptionalReading::V { id, n, off } = row;
+        format!("{id}:{}:{}", n.unwrap(), off.unwrap())
+    }
+    #[qubit::handler(mutation)]
+    fn nested_readings(_ctx: (), row: Readings) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        let Readings::V { id, n, off } = row;
+        format!(
+            "{id}:{}:{}",
+            n.unwrap()[1].unwrap(),
+            off.unwrap()[0].unwrap()
+        )
+    }
     let router = Router::new()
         .handler(save)
         .handler(nested)
@@ -510,6 +554,8 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
         .handler(scales)
         .handler(mixed_scale)
         .handler(inline_choice)
+        .handler(optional_reading)
+        .handler(nested_readings)
         .handler(ledger);
     let (service, _handle) = router.as_rpc(()).into_service();
     let app = axum::Router::new().fallback_service(service);
@@ -524,6 +570,16 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
         ("1e50", None),
         ("16777218", Some("16777217:16777218:9")),
     ] {
+        cases.push((
+            "optional_reading",
+            format!(r#"{{"kind":"V","id":16777217,"n":{n},"off":9}}"#),
+            expected.map(str::to_owned),
+        ));
+        cases.push((
+            "nested_readings",
+            format!(r#"{{"kind":"V","id":16777217,"n":[null,{n}],"off":[9]}}"#),
+            expected.map(str::to_owned),
+        ));
         cases.push((
             "inline_choice",
             format!(r#"{{"id":16777217,"n":{n},"offset":9}}"#),
@@ -1186,6 +1242,16 @@ async fn strict_typescript_bindings() {
         CHOICE_WRITES.fetch_add(1, Ordering::SeqCst);
         row
     }
+    static READING_WRITES: AtomicUsize = AtomicUsize::new(0);
+    #[qubit::handler(mutation)]
+    fn reading(_ctx: (), row: OptionalReading) -> OptionalReading {
+        READING_WRITES.fetch_add(1, Ordering::SeqCst);
+        row
+    }
+    #[qubit::handler(query)]
+    fn samples(_ctx: (), row: Readings) -> Readings {
+        row
+    }
 
     #[qubit::handler(query)]
     fn wide() -> u64 {
@@ -1304,6 +1370,8 @@ async fn strict_typescript_bindings() {
         .handler(numbers)
         .handler(points)
         .handler(replay_choice)
+        .handler(reading)
+        .handler(samples)
         .handler(save_id)
         .handler(metrics)
         .handler(memo)
@@ -1407,6 +1475,7 @@ async fn strict_typescript_bindings() {
     // One valid batch per HTTP, WebSocket and multi client.
     assert_eq!(BATCH_WRITES.load(Ordering::SeqCst), 3);
     assert_eq!(ID_WRITES.load(Ordering::SeqCst), 4);
+    assert_eq!(READING_WRITES.load(Ordering::SeqCst), 7);
     // One tagged call, plus an exact offset and its replay per JSON-RPC client.
     assert_eq!(
         CHOICE_WRITES.load(Ordering::SeqCst),

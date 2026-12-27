@@ -244,8 +244,8 @@ JSON-RPC clients expose wide results as `number | bigint`, including nested fiel
 subscription items. A `u64` can arrive as `7` or `9007199254740993n`. The generator also
 flags results containing `usize` or `isize`, or where numeric metadata is missing.
 Repeated `u32` or `f64` fields alone stay `number`. Use `#[qubit::ts]` or
-`#[qubit::rpc_type]` for inline numeric primitives, including Rust aliases such as
-`type Rate = f32` and `type Offset = usize`. A bare ts-rs derive can hide an inline
+`#[qubit::rpc_type]` to retain numeric widths through inline aliases and nested
+containers such as `Option<f32>` and `Vec<Option<usize>>`. A bare ts-rs derive can hide an inline
 `usize` beside a `u32`. The client widens all numeric fields in flagged results. For integer
 arithmetic, use `BigInt(value) + 1n` or narrow first with `typeof value === "bigint"`.
 Convert bigints to strings before calling `JSON.stringify`.
