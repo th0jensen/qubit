@@ -21,7 +21,7 @@ function sockets(t) {
 }
 
 for (const factory of [http, plain_http, ws, multi]) {
-  test(`${factory.name}: reject nonfinite arguments without dispatching or leaving calls pending`, async t => {
+  test(`${factory.name}: reject nonfinite arguments and encode boxed numbers like primitives`, async t => {
     const fixture = sockets(t);
     const sent = [];
     const fetch = async (url, init) => {
@@ -48,8 +48,9 @@ for (const factory of [http, plain_http, ws, multi]) {
       await assert.rejects(api.save.mutate(value, with_signal(signal)), error);
       await assert.rejects(api.save.mutate({ rows: [{ value }] }), error);
       await assert.rejects(api.read.query([value]), error);
+      await assert.rejects(api.save.mutate(Object(value)), error);
+      await assert.rejects(api.save.mutate({ rows: [{ value: Object(value) }] }), error);
     }
-    await assert.rejects(api.save.mutate({ value: Object(Infinity) }), error);
     await assert.rejects(api.save.mutate({ toJSON: () => NaN }), error);
     if (peer) {
       const failure = await new Promise(resolve => api.watch.subscribe({ value: Infinity }, { on_error: resolve }));
@@ -62,6 +63,9 @@ for (const factory of [http, plain_http, ws, multi]) {
     assert.equal(sent.length, 2);
     assert.match(sent[0], /\[null\]/);
     assert.match(sent[1], /\[7,-1\.25,9007199254740993\]/);
+    const rounded = Number('9007199254740993');
+    await api.save.mutate(Object(rounded), { rows: [Object(-rounded), Object(7), Object(-1.25), 9007199254740993n] });
+    assert.ok(sent[2].includes('[9.007199254740992e+15,{"rows":[-9.007199254740992e+15,7,-1.25,9007199254740993]}]'));
   });
 }
 

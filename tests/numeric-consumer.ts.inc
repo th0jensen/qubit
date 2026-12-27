@@ -5,8 +5,21 @@ const maxSize = BigInt(process.argv[3]);
 const large = 9007199254740993n;
 const names = { "18446744073709551615": "exact" };
 const positions = { 9007199254740991: 1, "9007199254740992": 2, "9007199254740993": 3 };
+const plain = build_client<QubitServer>(plain_http(`${origin}/plain`));
+const checkBoxes = async (client: typeof plain | ReturnType<typeof build_client<QubitServer>>) => {
+    const rounded = Object(Number("9007199254740993"));
+    for (const call of [() => client.save_id.mutate(rounded), () => client.batch.mutate({ index: rounded, amount: 1 })]) {
+        await call().then(
+            () => { throw new Error("rounded boxed integer reached mutation"); },
+            error => { if (error.code !== -32602) throw error; },
+        );
+    }
+    if (BigInt(await client.save_id.mutate(Object(7))) !== 7n || await client.save_id.mutate(large) !== large)
+        throw new Error("wrong boxed or exact integer");
+};
 for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${origin}/rpc`)]) {
     const rpc = build_client<QubitServer>(transport);
+    await checkBoxes(rpc);
     const [point, others] = await rpc.points.mutate({ x: 3, y: 7 }, { item: [{ x: 9, y: 11 }] });
     const sum: number = point.x + others.item[0].y;
     if (sum !== 14) throw new Error("wrong point widths");
@@ -139,7 +152,7 @@ for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${or
         transport.close();
     }
 }
-const plain = build_client<QubitServer>(plain_http(`${origin}/plain`));
+await checkBoxes(plain);
 for (const n of [16777217, 1e50]) {
     await plain.reading.mutate({ kind: "V", id: 7, n, off: null }).then(
         () => { throw new Error("lossy tagged optional float"); },

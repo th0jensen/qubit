@@ -1563,7 +1563,8 @@ async fn strict_typescript_bindings() {
     assert!(status.success());
     // One valid batch per HTTP, WebSocket and multi client.
     assert_eq!(BATCH_WRITES.load(Ordering::SeqCst), 3);
-    assert_eq!(ID_WRITES.load(Ordering::SeqCst), 4);
+    // Each client saves a safe box and two exact bigints, never a rounded box.
+    assert_eq!(ID_WRITES.load(Ordering::SeqCst), 12);
     assert_eq!(READING_WRITES.load(Ordering::SeqCst), 7);
     // One tagged call, plus an exact offset and its replay per JSON-RPC client.
     assert_eq!(
