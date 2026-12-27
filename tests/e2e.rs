@@ -172,6 +172,38 @@ fn variants(_ctx: (), input: Variants) -> Variants {
     input
 }
 
+#[allow(non_snake_case)]
+#[qubit::rpc_type]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+struct AccountFields {
+    userID: String,
+    #[serde(rename = "as-is")]
+    name: String,
+    changes: Vec<AccountChange>,
+}
+
+#[allow(non_snake_case)]
+#[qubit::rpc_type]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all_fields = "kebab-case")]
+enum AccountChange {
+    Added {
+        userID_code: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Edited {
+        userID_code: String,
+        #[serde(rename = "as-is")]
+        name: String,
+    },
+}
+
+#[qubit::handler(mutation)]
+fn account_fields(_ctx: (), input: AccountFields) -> AccountFields {
+    input
+}
+
 #[tokio::test]
 async fn serde_wire_shapes() {
     use axum::{
@@ -193,7 +225,15 @@ async fn serde_wire_shapes() {
         WRITES.fetch_add(1, SeqCst);
         id
     }
-    let router = qubit::handlers!(save_id, memo, wrap, metrics, entry, variants);
+    let router = qubit::handlers!(
+        save_id,
+        memo,
+        wrap,
+        metrics,
+        entry,
+        variants,
+        account_fields
+    );
     let bindings = router
         .as_codegen()
         .generate_type(TypeScript::new())
@@ -215,6 +255,11 @@ async fn serde_wire_shapes() {
         assert!(rpc.call::<_, Value>("entry", [invalid]).await.is_err());
     }
     for (method, value, tagged) in [
+        (
+            "account_fields",
+            json!({"userID":"a","as-is":"b","changes":[{"Added":{"userID-code":"c"}},{"Edited":{"userIDCode":"d","as-is":"e"}}]}),
+            json!({"userID":"sa","as-is":"sb","changes":[{"Added":{"userID-code":"sc"}},{"Edited":{"userIDCode":"sd","as-is":"se"}}]}),
+        ),
         (
             "variants",
             json!(["in_Progress", "a\\b", {"kind":"line\n\r\t","text":"v"}, {"tag\\b":"\u{8}\u{c}\x007","data\\n":"v"}]),
@@ -295,6 +340,11 @@ async fn serde_wire_shapes() {
             }
         }
         let schemas = &doc["components"]["schemas"];
+        for direction in ["Input", "Output"] {
+            let fields = &schemas[format!("{direction}AccountFields")]["properties"];
+            assert!(fields.get("userID").is_some(), "{fields}");
+            assert!(fields.get("as-is").is_some(), "{fields}");
+        }
         let request = &schemas["InputEntryRequest"];
         assert_eq!(request["required"], json!(["secret", "items"]));
         let reply = &schemas["OutputEntryReply"];
@@ -1428,6 +1478,7 @@ fn strict_map_bindings() {
         .handler(labels)
         .handler(properties)
         .handler(variants)
+        .handler(account_fields)
         .handler(totals)
         .handler(flags)
         .with_type::<ScalarKeys>()
@@ -1467,6 +1518,12 @@ fn strict_map_bindings() {
             local.value.toUpperCase();
             person.value.id.toFixed();
             const status: External = 'in_Progress';
+            const account = await rpc.account_fields.mutate({ userID: 'a', 'as-is': 'b', changes: [
+                { Added: { 'userID-code': 'c' } }, { Edited: { userIDCode: 'd', 'as-is': 'e' } }
+            ] });
+            account.userID.toUpperCase();
+            // @ts-expect-error Serde snake_case leaves field names unchanged.
+            account.user_i_d;
             // @ts-expect-error Serde preserves the underscore.
             const incorrect: External = 'inProgress';
             await rpc.variants.mutate(['a\\b', { 'say"hi': 'v' }, { kind: 'line\n\r\t', text: 'v' }, { 'tag\\b': '\b\f\u00007', 'data\\n': 'v' }]);

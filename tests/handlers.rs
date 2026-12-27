@@ -811,7 +811,7 @@ fn generic_parameter_cannot_hide_a_named_dependency() {
 }
 
 #[test]
-fn enum_casing_matches_serde() {
+fn casing_matches_serde() {
     macro_rules! check {
         ($case:tt) => {{
             #[allow(non_camel_case_types)]
@@ -824,11 +824,33 @@ fn enum_casing_matches_serde() {
                 #[serde(rename = "as-is")]
                 Explicit,
             }
+            #[allow(non_snake_case)]
+            #[qubit::ts]
+            #[derive(serde::Serialize)]
+            #[serde(rename_all = $case)]
+            struct Fields {
+                userID_code: u32,
+                r#type: u32,
+            }
             let bindings = Router::<()>::new()
                 .with_type::<Status>()
+                .with_type::<Fields>()
                 .as_codegen()
                 .generate_type(TypeScript::new())
                 .unwrap();
+            let fields = serde_json::to_value(Fields {
+                userID_code: 1,
+                r#type: 2,
+            })
+            .unwrap();
+            for key in fields.as_object().unwrap().keys() {
+                assert!(
+                    bindings.contains(&format!("{key}:"))
+                        || bindings.contains(&format!("\"{key}\":")),
+                    "{}: {key} missing from {bindings}",
+                    $case
+                );
+            }
             for status in [Status::In_Progress, Status::HttpURL2, Status::Explicit] {
                 let wire = serde_json::to_string(&status).unwrap();
                 assert!(

@@ -74,7 +74,8 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
                         .push(parse_quote!(#[schemars(with = #field_schema)]));
                 }
             }
-            prepare_fields(&mut data.fields, schema, false);
+            let rule = rename_rule(&item.attrs, "rename_all", None);
+            prepare_fields(&mut data.fields, schema, false, rule);
         }
         Data::Enum(data) => {
             // Adjacent tags also buffer when the content precedes the tag.
@@ -87,9 +88,8 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
                     .any(|v| options(&v.attrs, "serde").any(|m| m.path().is_ident("untagged")));
             // Serde preserves underscores and acronym boundaries differently
             // from ts-rs. Give ts-rs the final variant spelling directly.
-            let rule = serde_string(&item.attrs, "rename_all")
-                .filter(|_| !has_ts_option(&item.attrs, &["rename_all"]))
-                .and_then(|rule| RenameRule::from_str(&rule).ok());
+            let rule = rename_rule(&item.attrs, "rename_all", None);
+            let fields = rename_rule(&item.attrs, "rename_all_fields", None);
             for variant in &mut data.variants {
                 if let Some(rule) = rule
                     && !has_ts_option(&variant.attrs, &["rename", "skip"])
@@ -100,7 +100,8 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
                 } else {
                     escape_name(&mut variant.attrs, "rename");
                 }
-                prepare_fields(&mut variant.fields, schema, buffered);
+                let field_rule = rename_rule(&variant.attrs, "rename_all", fields);
+                prepare_fields(&mut variant.fields, schema, buffered, field_rule);
             }
         }
         Data::Union(_) => {}
@@ -196,6 +197,16 @@ fn serde_string(attrs: &[Attribute], key: &str) -> Option<String> {
     }
 }
 
+// A variant's own rule takes precedence over the enum's rename_all_fields.
+fn rename_rule(attrs: &[Attribute], key: &str, fallback: Option<RenameRule>) -> Option<RenameRule> {
+    if has_ts_option(attrs, &[key]) {
+        return None;
+    }
+    serde_string(attrs, key)
+        .and_then(|rule| RenameRule::from_str(&rule).ok())
+        .or(fallback)
+}
+
 // ts-rs supplies the surrounding double quotes but interpolates the name
 // verbatim. Escape only the TS literal, leaving Serde and schemars untouched.
 fn escape_name(attrs: &mut Vec<Attribute>, key: &str) {
@@ -242,7 +253,7 @@ fn retain_number_override(attrs: &mut [Attribute]) {
     }
 }
 
-fn prepare_fields(fields: &mut Fields, schema: bool, buffered: bool) {
+fn prepare_fields(fields: &mut Fields, schema: bool, buffered: bool, rule: Option<RenameRule>) {
     // Only Rust can resolve an alias to the primitive behind it.
     for field in fields.iter_mut() {
         if schema
@@ -304,7 +315,20 @@ fn prepare_fields(fields: &mut Fields, schema: bool, buffered: bool) {
         return;
     };
     for field in &mut fields.named {
-        escape_name(&mut field.attrs, "rename");
+        // Serde treats fields as already snake_case, even for names like userID.
+        if let Some(rule) = rule
+            && !has_ts_option(&field.attrs, &["rename", "skip", "flatten"])
+            && !options(&field.attrs, "serde").any(|m| {
+                m.path().is_ident("rename")
+                    || m.path().is_ident("skip")
+                    || m.path().is_ident("flatten")
+            })
+        {
+            let name = rule.apply_to_field(&field.ident.as_ref().unwrap().unraw().to_string());
+            field.attrs.push(parse_quote!(#[ts(rename = #name)]));
+        } else {
+            escape_name(&mut field.attrs, "rename");
+        }
         if !skips_none(&field.attrs) {
             continue;
         }
