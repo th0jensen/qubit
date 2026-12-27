@@ -17,7 +17,7 @@ use jsonrpsee::{
         ConnectionGuard, HttpBody, HttpResponse, StopHandle,
         http::{content_type_is_json, response},
     },
-    types::{ErrorCode, Id, Notification, error::reject_too_big_request},
+    types::{ErrorCode, Id, error::reject_too_big_request},
 };
 use serde_json::value::RawValue;
 use tokio_util::compat::TokioAsyncReadCompatExt;
@@ -59,22 +59,22 @@ impl Dispatch {
         let entry = async |data: &[u8], batch: bool| {
             if batch && !data.starts_with(b"{") {
                 MethodResponse::error(Id::Null, ErrorCode::InvalidRequest)
-            } else if let Ok(call) = serde_json::from_slice::<super::Call>(data)
-                && call.id.is_some()
-            {
-                self.call(call).await
-            } else if serde_json::from_slice::<Notification<Option<&RawValue>>>(data).is_ok() {
-                MethodResponse::notification().with_extensions(self.extensions.clone())
+            } else if let Ok(call) = serde_json::from_slice::<super::Call>(data) {
+                // Only an absent id denotes a notification. A present null still needs a reply.
+                if call.id.is_some() {
+                    self.call(call).await
+                } else {
+                    MethodResponse::notification().with_extensions(self.extensions.clone())
+                }
             } else {
-                let (id, code) = jsonrpsee::prepare_error(data);
-                MethodResponse::error(
-                    id,
-                    if batch {
-                        ErrorCode::InvalidRequest
-                    } else {
-                        code
-                    },
-                )
+                // prepare_error treats an undecodable id as a syntax error, even in valid JSON.
+                let (id, _) = jsonrpsee::prepare_error(data);
+                let code = if batch || serde_json::from_slice::<&RawValue>(data).is_ok() {
+                    ErrorCode::InvalidRequest
+                } else {
+                    ErrorCode::ParseError
+                };
+                MethodResponse::error(id, code)
             }
         };
         match data

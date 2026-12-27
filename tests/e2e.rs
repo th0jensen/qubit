@@ -45,6 +45,47 @@ fn ping() -> bool {
 }
 
 #[tokio::test]
+async fn unsupported_request_ids_are_not_notifications() {
+    use axum::{body::Body, http::Request};
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    let router = Router::new().handler(ping);
+    let (service, _handle) = router.as_rpc(()).into_service();
+    let app = axum::Router::new().fallback_service(service);
+    #[cfg(feature = "workers")]
+    let worker = router.as_rpc(()).into_unary();
+    let call = |id: Value| json!({"jsonrpc":"2.0","method":"api.ping","id":id});
+    let invalid =
+        json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid request"}});
+    let batch = json!([
+        call(json!(-1)), {"jsonrpc":"2.0","method":"api.ping"},
+        call(json!(null)), call(json!(false)), call(json!("-1")),
+        call(json!([])), call(json!({})), call(json!(1.5)), call(json!(u64::MAX))
+    ]);
+    let expected = json!([
+        invalid, {"jsonrpc":"2.0","id":null,"result":true}, invalid,
+        {"jsonrpc":"2.0","id":"-1","result":true}, invalid, invalid, invalid,
+        {"jsonrpc":"2.0","id":u64::MAX,"result":true}
+    ]);
+    for (input, expected) in [(call(json!(-1)), invalid), (batch, expected)] {
+        let input = input.to_string();
+        #[cfg(feature = "workers")]
+        assert_eq!(
+            serde_json::from_str::<Value>(&worker.call(&input).await).unwrap(),
+            expected
+        );
+        let request = Request::post("/")
+            .header("content-type", "application/json")
+            .body(Body::from(input))
+            .unwrap();
+        let reply = app.clone().oneshot(request).await.unwrap();
+        let body = axum::body::to_bytes(reply.into_body(), 2048).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
+    }
+}
+
+#[tokio::test]
 async fn http_notification_ack_preserves_request_extensions() {
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
