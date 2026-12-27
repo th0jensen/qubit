@@ -1,4 +1,4 @@
-import { isInteger, parse, stringify } from "lossless-json";
+import { isInteger, parse } from "lossless-json";
 
 // Local routing metadata survives object spread in decorators but never enters JSON.
 export const subscription_rpc = Symbol.for("@qubit-rs/client/subscription-rpc");
@@ -20,19 +20,35 @@ export type RpcRequest = {
 // Emit bigint digits directly. Unsafe JS numbers must stay on Serde's float
 // path, so an already rounded number cannot be mistaken for an exact integer.
 export function encode_request(value: unknown): string {
-  const json = stringify(value, null, undefined, [
-    {
-      test: (value) => typeof value === "number" || value instanceof Number,
-      stringify: (value) => {
-        const n = typeof value === "number" ? value : Number.prototype.valueOf.call(value);
-        // The default encoder turns nonfinite numbers into null, which can clear an optional field.
-        if (!Number.isFinite(n)) throw new TypeError("RPC number arguments must be finite");
-        return Number.isInteger(n) && !Number.isSafeInteger(n) ? n.toExponential() : String(n);
-      },
-    },
-  ]);
+  const { rawJSON } = JSON as JSON & { rawJSON?: (digits: string) => unknown };
+  const numbers: string[] = [];
+  // Native stringify calls toJSON once with the property key before the replacer,
+  // including on arrays. Validate the result, not the original argument.
+  const json = JSON.stringify(value, (_, item) => {
+    const n = item instanceof Number ? +item : item instanceof BigInt ? BigInt.prototype.valueOf.call(item) : item;
+    let digits: string;
+    if (typeof n === "bigint") digits = String(n);
+    else if (typeof n === "number") {
+      if (!Number.isFinite(n)) throw new TypeError("RPC number arguments must be finite");
+      if (n === 0 && !rawJSON) digits = "0";
+      else if (Number.isInteger(n) && !Number.isSafeInteger(n)) digits = n.toExponential();
+      else return n;
+    } else return n;
+    if (rawJSON) return rawJSON(digits);
+    numbers.push(digits);
+    return 0;
+  });
   if (json === undefined) throw new TypeError("RPC arguments must be JSON serializable");
-  return json;
+  if (!numbers.length) return json;
+  // Older engines lack rawJSON. Replay every zero token in order, including
+  // genuine zeros. Skip whole strings and other numbers so user text is inert.
+  let index = 0;
+  return json.replace(/"(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*/g, (token) => {
+    if (token !== "0") return token;
+    const digits = numbers[index++];
+    if (digits === undefined) throw new TypeError("Unexpected zero in RPC arguments");
+    return digits;
+  });
 }
 
 export function create_payload(id: string | number, method: string, params: any): RpcRequest {

@@ -21,7 +21,7 @@ function sockets(t) {
 }
 
 for (const factory of [http, plain_http, ws, multi]) {
-  test(`${factory.name}: reject nonfinite arguments and encode boxed numbers like primitives`, async t => {
+  test(`${factory.name}: preserve toJSON and validate numbers after serialization`, async t => {
     const fixture = sockets(t);
     const sent = [];
     const fetch = async (url, init) => {
@@ -66,6 +66,26 @@ for (const factory of [http, plain_http, ws, multi]) {
     const rounded = Number('9007199254740993');
     await api.save.mutate(Object(rounded), { rows: [Object(-rounded), Object(7), Object(-1.25), 9007199254740993n] });
     assert.ok(sent[2].includes('[9.007199254740992e+15,{"rows":[-9.007199254740992e+15,7,-1.25,9007199254740993]}]'));
+
+    const keys = [];
+    const rows = Object.assign([1], { toJSON(key) { keys.push(key); return [2]; } });
+    await api.save.mutate({ nested: { toJSON(key) { keys.push(key); return 9007199254740993n; } }, rows });
+    assert.deepEqual(keys, ['nested', 'rows']);
+    assert.ok(sent[3].includes('[{"nested":9007199254740993,"rows":[2]}]'));
+    await api.save.mutate({ toJSON: key => ({ key, toJSON: () => 'called twice' }) });
+    assert.ok(sent[4].includes('[{"key":"0"}]'));
+    await assert.rejects(api.save.mutate(Object.assign([1], { toJSON: () => [Infinity] })), error);
+    assert.equal(sent.length, 5);
+
+    const native = JSON.rawJSON;
+    try {
+      JSON.rawJSON = undefined;
+      const text = '0,"0",\\0';
+      await api.save.mutate([0, text, { toJSON: key => BigInt(key) + 9007199254740993n }, -0, 0.01, rounded]);
+      assert.ok(sent[5].includes(`[0,${JSON.stringify(text)},9007199254740995,0,0.01,9.007199254740992e+15]`));
+    } finally {
+      JSON.rawJSON = native;
+    }
   });
 }
 
