@@ -28,6 +28,7 @@ export type RpcError = {
  */
 export type RpcSubscriptionMessage<T> = {
   type: "message";
+  item: boolean;
   id: string | number;
   value: T;
 };
@@ -51,6 +52,7 @@ export function parse_response<T>(response: any): RpcResponse<T> | null {
     if ("params" in response && "subscription" in response.params && "result" in response.params) {
       return {
         type: "message",
+        item: response.method === "qubit.item",
         id: response.params.subscription,
         value: response.params.result,
       };

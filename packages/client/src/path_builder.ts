@@ -22,70 +22,19 @@ export type Handlers<THandlers extends Plugins> = {
   [K in keyof THandlers]: StripPath<THandlers[K]>;
 };
 
-/**
- * Creates a proxied object that will call the provided builder method when accessed. This is
- * useful for building a new 'instance' any time it's accessed.
- */
-function proxy_builder<T, TOut extends Record<any, any>>(builder: (property: string | symbol) => T) {
-  return new Proxy({} as TOut, {
-    get(_target, property) {
-      return builder(property);
-    },
-  });
-}
-
-/**
- * Converts an object of raw handlers into handlers suitable for end-users. It requires a
- * reference to the path array which will be captured by all handlers.
- */
-function wrap_handlers<THandlers extends Plugins>(handlers: THandlers, path: string[]): Handlers<THandlers> {
-  const wrapped: Partial<Handlers<THandlers>> = {};
-
-  for (const [key, handler] of Object.entries(handlers)) {
-    // @ts-ignore: Indexing into wrapped object with known key
-    wrapped[key] = (...args: unknown[]) => {
-      return handler(path, ...args);
-    };
-  }
-
-  // Will contain all keys after loop is done.
-  return wrapped as Handlers<THandlers>;
-}
-
-/**
- * Create a proxy that will collect property accessing into an array of strings, and upon
- * accessing an item from the `handlers` parameter, return the method with the traversed path
- * provided.
- */
-export function create_path_builder<TOut, THandlers extends Plugins>(handlers: THandlers): TOut {
-  return proxy_builder((property) => {
-    const path = [];
-
-    // If the accessed property isn't a string, just skip adding it to the path
-    if (typeof property === "string") {
-      path.push(property);
-    }
-
-    // Build the underlying proxy from the user's handlers
-    const proxy = new Proxy(wrap_handlers(handlers, path), {
-      get: (target, property, proxy) => {
-        // If the accessed property wasn't a string, ignore it.
-        if (typeof property !== "string") {
-          console.warn("attempted to access non-string property:", property);
-          return proxy;
+/** Reusing a router must not change a sibling's request or unsubscribe path. */
+export function create_path_builder(handlers: Plugins, path: string[] = []): object {
+  return new Proxy(
+    {},
+    {
+      get(_, key) {
+        if (typeof key !== "string") return undefined;
+        const handler = handlers[key];
+        if (path.length && Object.hasOwn(handlers, key) && handler) {
+          return (...args: unknown[]) => handler([...path], ...args);
         }
-
-        // The requested item is an underlying handler
-        if (property in target) {
-          return target[property];
-        }
-
-        // Track this item in the path and continue
-        path.push(property);
-        return proxy;
+        return create_path_builder(handlers, [...path, key]);
       },
-    });
-
-    return proxy;
-  });
+    },
+  );
 }

@@ -1,46 +1,106 @@
 import type { Transport } from ".";
-import type { RpcResponse } from "../jsonrpc";
-import { type SocketOptions, create_promise_manager, create_socket, create_subscription_manager } from "../util";
+import { type RpcResponse, parse_response } from "../jsonrpc";
+import { type SocketOptions, create_socket, create_subscription_manager } from "../util";
+
+const capacity = 1024;
 
 export function ws(host: string, socket_options?: SocketOptions) {
   const subscriptions = create_subscription_manager();
-  const requests = create_promise_manager();
+  const pending = new Map<
+    number,
+    {
+      reply: (response: RpcResponse<unknown>) => void;
+      reject: (error: unknown) => void;
+    }
+  >();
+  const cancelled = new Set<number>();
+  let next_id = 0;
+  let closed: Error | undefined;
 
-  // Create a WS client
+  function disconnect(error: Error) {
+    cancelled.clear();
+    for (const [id, call] of pending) {
+      if (!socket.queue.has(id)) call.reject(error);
+    }
+    subscriptions.clear(error);
+  }
+
   const socket = create_socket(
     host,
-    (message) => {
-      if (message.type === "message") {
-        subscriptions.handle(message);
-      } else if ("id" in message) {
-        requests.resolve(message);
+    (data) => {
+      const message = parse_response(data);
+      if (message?.type === "message") return subscriptions.handle(message);
+      if (message && typeof message.id === "number" && !socket.queue.has(message.id)) {
+        const call = pending.get(message.id);
+        if (call) return call.reply(message);
+        if (cancelled.delete(message.id)) return;
       }
+      socket.disconnect(
+        new Error("WebSocket disconnected: cannot correlate RPC reply", {
+          cause: message?.type === "error" ? message.value : undefined,
+        }),
+      );
     },
+    disconnect,
     socket_options,
   );
 
-  const send_request = (id: string | number, payload: string): Promise<RpcResponse<any>> => {
-    // Send the data to the socket
-    socket.send(payload);
+  const request: Transport["mutate"] = async (id, payload, signal, on_ack) => {
+    if (closed) throw closed;
+    signal?.throwIfAborted();
+    // Different clients sharing this transport may use the same request ID.
+    const wire = next_id++;
+    const data = JSON.stringify({ ...payload, id: wire, "x-qubit-stream": on_ack ? 2 : undefined });
+    if (closed) throw closed;
+    signal?.throwIfAborted();
+    if (pending.size + cancelled.size >= capacity) throw new Error("WebSocket request capacity exhausted");
 
-    // Return a promise to wait for the request
-    return requests.wait_for(id);
+    return new Promise((resolve, reject) => {
+      function release() {
+        pending.delete(wire);
+        signal?.removeEventListener("abort", abort);
+      }
+      function abort() {
+        if (!socket.queue.delete(wire)) {
+          // A sent setup still needs its acknowledgement to unsubscribe remotely.
+          if (on_ack) return;
+          cancelled.add(wire);
+        }
+        release();
+        reject(signal?.reason);
+      }
+      pending.set(wire, {
+        reject(error) {
+          release();
+          reject(error);
+        },
+        reply(message) {
+          release();
+          try {
+            if (message.type === "ok") on_ack?.(message.value);
+            resolve({ ...message, id });
+          } catch (error) {
+            reject(error);
+          }
+        },
+      });
+      signal?.addEventListener("abort", abort, { once: true });
+      socket.send(wire, data);
+    });
   };
 
   return {
-    query: (id, payload) => send_request(id, JSON.stringify(payload)),
-    mutate: (id, payload) => send_request(id, JSON.stringify(payload)),
-    subscribe: (id, on_data) => {
-      if (on_data) {
-        // Subscribe to the events
-        subscriptions.register(id, on_data);
-      }
-
-      // Return an unsubscribe handler
-      return () => {
-        // Remove the subscription
-        subscriptions.remove(id);
-      };
+    query: request,
+    mutate: request,
+    subscribe: (id, data, lost) => {
+      if (closed) throw closed;
+      return subscriptions.register(id, data, lost);
+    },
+    close() {
+      if (closed) return;
+      closed = new Error("Transport is closed");
+      socket.close();
+      disconnect(closed);
     },
   } satisfies Transport;
 }

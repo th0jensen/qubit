@@ -7,9 +7,17 @@ export type HttpOptions = {
 
 export function http(host: string, http_options?: HttpOptions) {
   const fetch_impl = http_options?.fetch || fetch;
+  const lifetime = new AbortController();
+
+  function request_signal(signal?: AbortSignal) {
+    lifetime.signal.throwIfAborted();
+    signal?.throwIfAborted();
+    return signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
+  }
 
   return {
-    query: async (_id, payload) => {
+    close: () => lifetime.abort(new Error("Transport is closed")),
+    query: async (_id, payload, signal?: AbortSignal) => {
       // Create a temporary URL with a fallback host to appease the URL constructor
       const temp_url = new URL(host, "http://example.com");
 
@@ -21,6 +29,7 @@ export function http(host: string, http_options?: HttpOptions) {
 
       const res = await fetch_impl(url, {
         method: "GET",
+        signal: request_signal(signal),
         mode: "cors",
       });
 
@@ -28,9 +37,10 @@ export function http(host: string, http_options?: HttpOptions) {
 
       return parse_response(body);
     },
-    mutate: async (_id, payload) => {
+    mutate: async (_id, payload, signal?: AbortSignal) => {
       const res = await fetch_impl(host, {
         method: "POST",
+        signal: request_signal(signal),
         mode: "cors",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),

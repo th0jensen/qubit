@@ -351,3 +351,36 @@ async fn websocket_limits_reconnect_and_guard_drain() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Node and a built packages/client"]
+async fn native_client_lifecycle() {
+    #[qubit::handler(subscription)]
+    fn events(_ctx: (), n: u32) -> impl futures::Stream<Item = Option<u32>> {
+        futures::stream::iter([None, Some(n)])
+    }
+    #[qubit::handler(query)]
+    fn empty() {}
+
+    let (service, handle) = Router::new()
+        .handler(events)
+        .handler(empty)
+        .as_rpc(())
+        .into_service();
+    let _guard = qubit::ShutdownGuard::new(handle);
+    let app = axum::Router::new().fallback_service(service);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(axum::serve(listener, app).into_future());
+    let status = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("node")
+            .arg("packages/client/test/native.mjs")
+            .arg(format!("ws://{addr}"))
+            .status()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    server.abort();
+    assert!(status.success());
+}

@@ -1,180 +1,146 @@
-import type { StreamHandler, StreamHandlers } from "./handler/subscription";
-import { type RpcRequest, type RpcResponse, create_payload } from "./jsonrpc";
+import type { StreamHandler } from "./handler/subscription";
+import { create_payload } from "./jsonrpc";
 import { type Handlers, type Plugins, create_path_builder } from "./path_builder";
 import type { Transport } from "./transport";
 
-/**
- * Convert promise that resolves into a callback into a callback that can be called synchronously.
- */
-function sync_promise(implementation: () => Promise<() => void>): () => void {
-  // Run the implementation, save the promise
-  const callback_promise = implementation();
+const signal_tag = "@qubit-rs/client/call-signal";
 
-  // Synchronously return a callback that will call the asynchronous callback
-  return () => {
-    callback_promise.then((callback) => {
-      callback();
-    });
-  };
+/** A trailing option distinct from any JSON argument, including { signal: ... }. */
+export function with_signal(signal: AbortSignal) {
+  return { [Symbol.toStringTag]: signal_tag, signal } as const;
+}
+type SignalOption = ReturnType<typeof with_signal>;
+
+// Keep the original handler signatures and add cancellable overloads on the proxy only.
+export type Client<T, P = Record<never, never>> = T &
+  (T extends Record<keyof T, (...args: any[]) => any>
+    ? P & {
+        [K in keyof T & ("query" | "mutate")]: T[K] extends (...args: infer A) => infer R
+          ? (...args: [...A, SignalOption]) => R
+          : never;
+      }
+    : { [K in keyof T]: Client<T[K], P> });
+
+function subscription_error(cause: unknown) {
+  if (cause instanceof Error) return cause;
+  const message = cause && typeof cause === "object" && "message" in cause ? cause.message : undefined;
+  const error = new Error(typeof message === "string" ? message : "Subscription failed", { cause });
+  if (cause && typeof cause === "object" && "code" in cause) Object.assign(error, { code: cause.code });
+  return error;
 }
 
-/**
- * Destructure user handlers, and ensure that they all exist.
- */
-function get_handlers(handler: StreamHandler<unknown>): StreamHandlers<unknown> {
-  let on_data = (_: unknown) => {};
-  let on_error = (_: Error) => {};
-  let on_end = () => {};
-
-  if (typeof handler === "function") {
-    on_data = handler;
-  } else {
-    if (handler?.on_data) {
-      on_data = handler.on_data;
-    }
-    if (handler?.on_error) {
-      on_error = handler.on_error;
-    }
-    if (handler?.on_end) {
-      on_end = handler.on_end;
-    }
-  }
-
-  return { on_data, on_error, on_end };
-}
-
-/**
- * Determines if the provided type has a nested object, or is just made up of functions.
- */
-type HasNestedObject<T> = {
-  [K in keyof T]: T[K] extends (...args: any[]) => any ? T[K] : never;
-};
-type AtEdge<T, Yes, No> = T extends HasNestedObject<T> ? Yes : No;
-
-/**
- * Inject the provided plugins into the edges of the server.
- */
-type InjectPlugins<TServer, TPlugins extends Plugins> = AtEdge<
-  TServer,
-  // Is at edge, merge with plugins
-  TServer & TPlugins,
-  // Not at edge, recurse
-  { [K in keyof TServer]: InjectPlugins<TServer[K], TPlugins> }
->;
-
-/**
- * Build a new client for a server.
- */
-export function build_client<Server>(client: Transport): Server;
-/**
- * Build a new client and inject the following plugins.
- */
+export function build_client<Server>(client: Transport): Client<Server>;
 export function build_client<Server, TPlugins extends Plugins>(
   transport: Transport,
   plugins: TPlugins,
-): InjectPlugins<Server, Handlers<TPlugins>>;
-export function build_client<Server, TPlugins extends Plugins>(
-  client: Transport,
-  plugins?: TPlugins,
-): InjectPlugins<Server, Handlers<TPlugins>> {
+): Client<Server, Handlers<TPlugins>>;
+export function build_client(client: Transport, plugins?: Plugins): unknown {
   let next_id = 0;
 
   async function send(
-    method: string[],
-    sender: (id: string | number, payload: RpcRequest) => Promise<RpcResponse<unknown> | null>,
-    args: unknown,
-  ): Promise<unknown> {
+    method: string,
+    sender: Transport["mutate"],
+    args: unknown[],
+    signal?: AbortSignal,
+    on_ack?: (value: unknown) => void,
+  ) {
     const id = next_id++;
-
-    const payload = create_payload(id, method.join("."), args);
-    const response = await sender(id, payload);
-
-    if (response === null) {
-      throw new Error("malformed response from the API");
-    }
-    if (response.type !== "ok") {
-      // API returned an error, pass it on
-      throw response.value;
-    }
-
+    const response = await sender(id, create_payload(id, method, args), signal, on_ack);
+    if (!response || response.id !== id || response.type === "message") throw new Error("Malformed RPC response");
+    if (response.type === "error") throw response.value;
     return response.value;
   }
 
+  function unary(sender: Transport["query"]) {
+    return (method: string[], ...args: unknown[]) => {
+      const last = args.at(-1);
+      let signal: AbortSignal | undefined;
+      if (last && typeof last === "object" && Symbol.toStringTag in last && last[Symbol.toStringTag] === signal_tag) {
+        signal = (args.pop() as SignalOption).signal;
+      }
+      return send(method.join("."), sender, args, signal);
+    };
+  }
+
   return create_path_builder({
-    ...(plugins ?? {}),
-    query: (method, ...args: unknown[]) => {
-      return send(method, client.query, args);
-    },
-    mutate: async (method, ...args: unknown[]) => {
-      return send(method, client.mutate, args);
-    },
-    subscribe: (method, ...args: unknown[]) => {
-      const { on_data, on_error, on_end } = get_handlers(args.pop() as StreamHandler<unknown>);
-      const report_error = (error: Error | { message: string }) => {
-        on_error(error instanceof Error ? error : Object.assign(new Error(error?.message), error));
-      };
-      // Setup and early unsubscribe share one acknowledgement. Report a
-      // rejection once and never send an unsubscribe for a failed request.
-      const p = send(method, client.mutate, args).catch(report_error);
+    ...plugins,
+    query: unary(client.query),
+    mutate: unary(client.mutate),
+    subscribe: (path: string[], ...args: unknown[]) => {
+      const method = path.join(".");
+      const handler = args.pop() as StreamHandler<unknown>;
+      const { on_data, on_error, on_end } = typeof handler === "function" ? { on_data: handler } : handler;
+      const stream = client.subscription_transport ?? client;
+      const setup = new AbortController();
+      let ended = false;
+      let remove: (() => void) | undefined;
+      let count = 0;
+      let expected: number | undefined;
+      let failure: Error | undefined;
+      let unsubscribe: (() => void) | undefined;
 
-      const transport_unsubscribe = sync_promise(async () => {
-        // Get the response of the request
-        const subscription_id = await p;
-        if (subscription_id === undefined) return () => {};
-
-        let count = 0;
-        let required_count: number | null = null;
-
-        // Result should be a subscription ID
-        if (typeof subscription_id !== "string" && typeof subscription_id !== "number") {
-          // TODO: Throw an error
-          on_error(new Error("cannot subscribe to subscription"));
-          return () => {};
+      function finish(error?: Error, remote = false) {
+        if (ended) return;
+        ended = true;
+        setup.abort();
+        remove?.();
+        if (!remote) unsubscribe?.();
+        if (error) on_error?.(error);
+        else on_end?.();
+      }
+      function acknowledge(id: unknown) {
+        if (remove) return;
+        if (typeof id !== "string" && !(typeof id === "number" && Number.isSafeInteger(id) && id >= 0)) {
+          throw new Error("Invalid subscription ID in acknowledgement");
         }
-
-        if (!client.subscribe) {
-          on_error(new Error("client does not support subscriptions"));
-          return () => {};
-        }
-
-        // Subscribe to incoming requests
-        return client.subscribe(subscription_id, (data) => {
-          if (typeof data === "object" && "close_stream" in data && data.close_stream === subscription_id) {
-            // Prepare to start closing the subscription
-            required_count = data.count;
-          } else {
-            // Keep a count of incoming messages
-            count += 1;
-
-            // Forward the response onto the user
-            if (on_data) {
-              on_data(data);
+        if (!stream.subscribe) throw new Error("Client does not support subscriptions");
+        // Claim the ID before sending any cleanup: a duplicate may belong to a live stream.
+        remove = stream.subscribe(
+          id,
+          (data, item) => {
+            if (setup.signal.aborted) return;
+            if (!item && data !== null && typeof data === "object" && data.close_stream === id) {
+              if (
+                !Number.isSafeInteger(data.count) ||
+                data.count < count ||
+                (expected !== undefined && expected !== data.count)
+              ) {
+                return finish(new Error("Invalid subscription close count"));
+              }
+              expected = data.count;
+              if (data.error) failure = subscription_error(data.error);
+            } else {
+              count++;
+              try {
+                on_data?.(data);
+              } catch (cause) {
+                return finish(subscription_error(cause));
+              }
             }
-          }
+            if (count === expected) finish(failure, true);
+          },
+          (error) => finish(error, true),
+        );
+        unsubscribe = () => send(`${method}_unsub`, stream.query, [id]).catch(() => {});
+        if (ended) {
+          remove();
+          if (expected === undefined) unsubscribe();
+        } else if (setup.signal.aborted) finish();
+      }
 
-          if (count === required_count) {
-            // The expected amount of messages have been recieved, so it is safe to terminate the connection
-            unsubscribe();
-          }
-        });
+      // Custom transports may only return the acknowledgement through the promise.
+      const start = stream.subscribe
+        ? send(method, stream.mutate, args, setup.signal, acknowledge)
+        : Promise.reject(new Error("Client does not support subscriptions"));
+      start.then(acknowledge).catch((cause) => {
+        if (setup.signal.aborted && cause === setup.signal.reason) finish();
+        else finish(subscription_error(cause));
       });
-
-      const unsubscribe = async () => {
-        // Send an unsubscribe message so the server knows we're not interested in the subscription
-        const unsubscribe_method = method.slice(0, -1);
-        const subscription_id = await p;
-        if (subscription_id === undefined) return;
-        unsubscribe_method.push(`${method.at(-1)}_unsub`);
-        send(unsubscribe_method, client.query, [subscription_id]).catch(report_error);
-
-        // Allow the transport to clean up
-        transport_unsubscribe();
-
-        // Notify the user
-        on_end();
+      return () => {
+        // A queued setup aborts locally. A sent one can still reject or need an unsubscribe.
+        if (remove) finish();
+        else setup.abort();
       };
-
-      return unsubscribe;
     },
   });
 }
