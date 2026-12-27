@@ -293,6 +293,60 @@ for (const mode of ['reject', 'reject-after-close', 'resolve-after-close', 'stop
   });
 }
 
+for (const mode of ['complete', 'server error', 'missing item', 'missing terminal']) {
+  test(`disconnect while on_data is pending: ${mode}`, async t => {
+    const fixture = sockets(t), transport = ws('ws://example.test', fixture);
+    t.after(() => transport.close());
+    const [peer] = fixture.instances, gate = Promise.withResolvers(), events = [];
+    peer.dispatchEvent(new Event('open'));
+    const stop = build_client(transport).watch.subscribe({
+      async on_data(x) { events.push(x); await gate.promise; },
+      on_error(e) { events.push(e); }, on_end() { events.push('end'); },
+    });
+    peer.message({ id: peer.sent[0].id, result: 7 });
+    await new Promise(setImmediate);
+    const notify = (method, result) => peer.message({ method, params: { subscription: 7, result } });
+    const failure = { code: -32603, message: 'Internal error' };
+    const close = { close_stream: 7, count: mode === 'missing item' ? 2 : 1 };
+    if (mode === 'server error') notify('watch_notif', { ...close, error: failure });
+    notify('qubit.item', 'item');
+    if (mode !== 'server error' && mode !== 'missing terminal') notify('watch_notif', close);
+    peer.dispatchEvent(new Event('close'));
+    await new Promise(setImmediate);
+    const incomplete = mode.startsWith('missing');
+    if (incomplete) assert.match(events[1]?.message, /disconnected/i);
+    else assert.deepEqual(events, ['item']);
+    gate.resolve(); await new Promise(setImmediate); stop();
+    assert.equal(events.length, 2);
+    if (mode === 'server error') assert.deepEqual(events[1].cause, failure);
+    if (mode === 'complete') assert.equal(events[1], 'end');
+    assert.deepEqual(peer.sent.map(p => p.method), ['watch']);
+  });
+}
+
+test('subscription acknowledgements accept exactly the IDs a notification can carry', async t => {
+  const fixture = sockets(t), transport = ws('ws://example.test', fixture);
+  t.after(() => transport.close());
+  const [peer] = fixture.instances, api = build_client(transport);
+  peer.dispatchEvent(new Event('open'));
+  for (const id of [-1, 1.5, 2 ** 53, null, false, 0, Number.MAX_SAFE_INTEGER, 'stream']) {
+    const events = [], stop = api.watch.subscribe({ on_data: x => events.push(x),
+      on_end: () => events.push('end'), on_error: e => events.push(e) });
+    peer.message({ id: peer.sent.at(-1).id, result: id });
+    await new Promise(setImmediate);
+    if ([0, Number.MAX_SAFE_INTEGER, 'stream'].includes(id)) {
+      peer.message({ method: 'qubit.item', params: { subscription: id, result: 'item' } });
+      peer.message({ method: 'watch_notif', params: { subscription: id, result: { close_stream: id, count: 1 } } });
+      assert.deepEqual(events, ['item', 'end']);
+    } else {
+      assert.equal(events.length, 1);
+      assert.match(events[0].message, /invalid subscription id/i);
+    }
+    stop();
+  }
+  assert.ok(peer.sent.every(p => p.method === 'watch'));
+});
+
 test('a rejected subscription delivers an Error with the JSON-RPC rejection as its cause', async (t) => {
   const fixture = sockets(t);
   const transport = ws('ws://example.test', fixture);

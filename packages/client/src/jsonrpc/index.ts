@@ -114,6 +114,10 @@ export function is_rpc_error(error: any): error is RpcError {
   return typeof error?.code === "number" && typeof error.message === "string";
 }
 
+export function is_subscription_id(id: unknown): id is string | number {
+  return typeof id === "string" || (typeof id === "number" && Number.isSafeInteger(id) && id >= 0);
+}
+
 export function parse_response<T>(response: any): RpcResponse<T> | "ignored-notification" | null {
   try {
     if (typeof response === "string") {
@@ -135,10 +139,7 @@ export function parse_response<T>(response: any): RpcResponse<T> | "ignored-noti
         typeof params !== "object" ||
         Array.isArray(params) ||
         !("result" in params) ||
-        !(
-          typeof params.subscription === "string" ||
-          (Number.isSafeInteger(params.subscription) && params.subscription >= 0)
-        )
+        !is_subscription_id(params.subscription)
       ) {
         return "ignored-notification";
       }

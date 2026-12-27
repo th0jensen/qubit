@@ -1,7 +1,7 @@
 import { type SignalOption, take_signal } from "./call_options";
 import type { Mutation, Query, Subscription } from "./handler";
 import type { StreamHandler, StreamHandlers } from "./handler/subscription";
-import { create_payload } from "./jsonrpc";
+import { create_payload, is_subscription_id } from "./jsonrpc";
 import {
   type Handlers,
   type PluginKey,
@@ -164,12 +164,14 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
       let ended = false;
       let registering = false;
       let acknowledged = false;
+      let count = 0;
       let required_count: number | null = null;
       let remove: (() => void) | undefined;
       let cleanup: (() => void) | undefined;
       const stream = client.for_subscription?.(controller.signal, own) ?? client;
       function disconnect(error: Error) {
-        if (ended) return;
+        // Once every declared item arrived, only local callbacks remain outstanding.
+        if (ended || count === required_count) return;
         ended = true;
         cleanup = undefined; // The lost socket has no remote subscription to cancel.
         queueMicrotask(() => {
@@ -203,14 +205,10 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
       }
       send(method, stream.mutate, args)
         .then((subscription_id) => {
-          let count = 0;
           let pending = 0;
           let terminal_error: Error | undefined;
 
-          // Result should be a subscription ID
-          if (typeof subscription_id !== "string" && typeof subscription_id !== "number") {
-            throw new Error("cannot subscribe to subscription");
-          }
+          if (!is_subscription_id(subscription_id)) throw new Error("Invalid subscription ID in acknowledgement");
           if (!acknowledged) own(subscription_id);
           if (ended) return;
 

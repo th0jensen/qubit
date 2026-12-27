@@ -4,6 +4,7 @@ import {
   type RpcResponse,
   type SubscriptionScope,
   encode_request,
+  is_subscription_id,
   subscription_rpc,
 } from "../jsonrpc";
 import { type SocketOptions, create_promise_manager, create_socket, create_subscription_manager } from "../util";
@@ -71,7 +72,7 @@ export function ws(host: string, socket_options?: SocketOptions) {
       wire_id,
       scope && !scope.stopping
         ? (response) => {
-            if (response.type === "ok" && (typeof response.value === "number" || typeof response.value === "string")) {
+            if (response.type === "ok" && is_subscription_id(response.value)) {
               scope.owner = socket.connection();
               subscriptions.acknowledge(response.value, scope);
             }
