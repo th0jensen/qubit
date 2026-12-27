@@ -28,5 +28,9 @@ export type Transport = {
    * Start a subscription, calling `on_data` for every message from the server. An unsubscribe
    * method must be returned, which must terminate the subscription when called.
    */
-  subscribe?: (id: string | number, on_data?: (value: any) => void) => () => void;
+  subscribe?: (
+    id: string | number,
+    on_data?: (value: any) => void,
+    on_disconnect?: (error: Error) => void,
+  ) => () => void;
 };

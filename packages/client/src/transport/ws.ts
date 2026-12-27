@@ -19,7 +19,7 @@ export function ws(host: string, socket_options?: SocketOptions) {
       }
     },
     (queued) => {
-      subscriptions.clear();
+      subscriptions.clear(new Error("WebSocket disconnected"));
       subscriptions = create_subscription_manager();
       requests.reject_all(new Error("WebSocket disconnected before a reply was received"), queued);
     },
@@ -69,10 +69,10 @@ export function ws(host: string, socket_options?: SocketOptions) {
     }
   };
 
-  const subscribe = (id: string | number, on_data?: (value: any) => void) => {
+  const subscribe = (id: string | number, on_data?: (value: any) => void, on_disconnect?: (error: Error) => void) => {
     if (closed) throw closed;
     const owner = subscriptions;
-    if (on_data) owner.register(id, on_data);
+    if (on_data) owner.register(id, on_data, on_disconnect);
     return () => owner.remove(id);
   };
 
@@ -91,10 +91,10 @@ export function ws(host: string, socket_options?: SocketOptions) {
       const scope: SubscriptionScope = {};
       return {
         mutate: (id, payload, signal) => this.mutate(id, { ...payload, [subscription_rpc]: scope }, signal),
-        subscribe: (id, on_data) => {
+        subscribe: (id, on_data, on_disconnect) => {
           if (!scope.owner || scope.owner !== socket.connection()) throw new Error("WebSocket disconnected");
           if (!this.subscribe) throw new Error("Transport does not support subscriptions");
-          return this.subscribe(id, on_data);
+          return this.subscribe(id, on_data, on_disconnect);
         },
         query: (id, payload, signal) => {
           scope.stopping = true;

@@ -128,32 +128,41 @@ export function build_client<Server, TPlugins extends Plugins>(
           }
 
           // Subscribe to incoming requests
-          const remove = stream.subscribe(subscription_id, (data) => {
-            if (ended) return;
-            if (
-              data !== null &&
-              typeof data === "object" &&
-              "close_stream" in data &&
-              data.close_stream === subscription_id
-            ) {
-              // Prepare to start closing the subscription
-              required_count = data.count;
-              if (data.error) terminal_error = subscription_error(data.error);
-            } else {
-              // Keep a count of incoming messages
-              count += 1;
+          const remove = stream.subscribe(
+            subscription_id,
+            (data) => {
+              if (ended) return;
+              if (
+                data !== null &&
+                typeof data === "object" &&
+                "close_stream" in data &&
+                data.close_stream === subscription_id
+              ) {
+                // Prepare to start closing the subscription
+                required_count = data.count;
+                if (data.error) terminal_error = subscription_error(data.error);
+              } else {
+                // Keep a count of incoming messages
+                count += 1;
 
-              // Forward the response onto the user
-              if (on_data) {
-                on_data(data);
+                // Forward the response onto the user
+                if (on_data) {
+                  on_data(data);
+                }
               }
-            }
 
-            if (count === required_count) {
-              // The expected amount of messages have been recieved, so it is safe to terminate the connection
-              unsubscribe();
-            }
-          });
+              if (count === required_count) {
+                // The expected amount of messages have been recieved, so it is safe to terminate the connection
+                unsubscribe();
+              }
+            },
+            (error) => {
+              if (ended) return;
+              ended = true;
+              // Claim every stream on the lost socket before user callbacks can stop siblings.
+              queueMicrotask(() => on_error(error));
+            },
+          );
           return () => {
             remove();
             if (required_count === null) {

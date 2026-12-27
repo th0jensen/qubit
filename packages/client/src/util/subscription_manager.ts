@@ -1,7 +1,7 @@
 import type { RpcSubscriptionMessage } from "../jsonrpc";
 
 type SubscriptionHandler = (value: unknown) => void;
-type Subscription = { queue: unknown[]; handler?: SubscriptionHandler };
+type Subscription = { queue: unknown[]; handler?: SubscriptionHandler; on_disconnect?: (error: Error) => void };
 
 /**
  * Collects incoming messages until a handler is registered for them. Once a handler is
@@ -41,7 +41,7 @@ export function create_subscription_manager() {
     },
 
     /** Register a handler for when new data arrives for a given subscription. */
-    register: (id: string | number, handler: SubscriptionHandler) => {
+    register: (id: string | number, handler: SubscriptionHandler, on_disconnect?: (error: Error) => void) => {
       const subscription = get_subscription(id);
 
       // Make sure the handler won't be over written
@@ -52,6 +52,7 @@ export function create_subscription_manager() {
 
       // Save the handler
       subscription.handler = handler;
+      subscription.on_disconnect = on_disconnect;
 
       // Empty out anything that's currently in the queue
       for (const value of subscription.queue) {
@@ -65,7 +66,15 @@ export function create_subscription_manager() {
     remove: (id: string | number) => {
       subscriptions.set(id, null);
     },
-    clear: () => {
+    clear: (error?: Error) => {
+      if (error) {
+        for (const subscription of subscriptions.values()) {
+          if (subscription?.on_disconnect) {
+            const notify = subscription.on_disconnect;
+            queueMicrotask(() => notify(error));
+          }
+        }
+      }
       subscriptions.clear();
     },
   };
