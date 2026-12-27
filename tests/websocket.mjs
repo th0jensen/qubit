@@ -9,25 +9,45 @@ test("terminal lookalikes are data", async (t) => {
   await checkFraming(build_client(transport));
 });
 
-test("native RPC normalizes only omitted params before running a mutation", async (t) => {
+async function nativeSenders(t) {
   const socket = new WebSocket(process.env.QUBIT_TEST_URL);
   t.after(() => socket.close());
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
   const url = process.env.QUBIT_TEST_URL.replace(/^ws:/, "http:");
-  let count = 0;
-  for (const send of [
+  return [
     async payload => (await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })).json(),
     payload => new Promise(resolve => {
       socket.addEventListener("message", event => resolve(JSON.parse(event.data)), { once: true });
       socket.send(JSON.stringify(payload));
     }),
-  ]) {
+  ];
+}
+
+test("native RPC normalizes only omitted params before running a mutation", async (t) => {
+  let count = 0;
+  for (const send of await nativeSenders(t)) {
     const call = { jsonrpc: "2.0", id: "count", method: "increment" };
     const invalid = await send({ ...call, params: null });
     assert.equal(invalid.error.code, -32602);
     assert.deepEqual(await send(call), { jsonrpc: "2.0", id: "count", result: ++count });
     const batch = await send([{ ...call, params: null }, { ...call, params: [] }, { ...call, params: [false] }, call]);
     assert.deepEqual(batch.map(r => r.error?.code ?? r.result), [-32602, ++count, -32602, ++count]);
+  }
+});
+
+test("native batch overflow discards replies but runs every entry in order", async (t) => {
+  const expected = [];
+  for (const send of await nativeSenders(t)) {
+    const call = (method, value, id) => ({ jsonrpc: "2.0", method, params: [value], id });
+    const reply = await send([
+      call("record", 1), call("large", 2, 2), call("large", 3, 3),
+      call("record", 4, 4), call("large", 5, 5), call("record", 6),
+    ]);
+    assert.equal(reply.id, null);
+    assert.equal(reply.error.code, -32011);
+    expected.push(1, 2, 3, 4, 5, 6);
+    assert.deepEqual(await send({ jsonrpc: "2.0", id: 7, method: "batch_log" }),
+      { jsonrpc: "2.0", id: 7, result: expected });
   }
 });
 

@@ -567,7 +567,28 @@ fn measurements() -> impl futures::Stream<Item = Vec<Option<f64>>> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Node.js 24+ and a built workspace client; see CONTRIBUTING.md"]
 async fn websocket_client() {
+    static BATCH_LOG: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+    #[qubit::handler(mutation)]
+    fn record(_ctx: (), value: u32) {
+        BATCH_LOG.lock().unwrap().push(value);
+    }
+
+    #[qubit::handler(query)]
+    fn large(_ctx: (), value: u32) -> String {
+        BATCH_LOG.lock().unwrap().push(value);
+        "x".repeat(6 * 1024 * 1024)
+    }
+
+    #[qubit::handler(query)]
+    fn batch_log() -> Vec<u32> {
+        BATCH_LOG.lock().unwrap().clone()
+    }
+
     let (service, _handle) = Router::new()
+        .handler(record)
+        .handler(large)
+        .handler(batch_log)
         .handler(increment)
         .handler(current_count)
         .handler(sequence)

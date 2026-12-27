@@ -81,12 +81,19 @@ impl Dispatch {
                 let mut batch = String::from("[");
                 let mut extensions = http::Extensions::new();
                 let mut streams = Vec::new();
-                for raw in entries {
+                let mut entries = entries.into_iter();
+                for raw in entries.by_ref() {
                     let Some(reply) = entry(raw.get().as_bytes(), true).await else {
                         continue;
                     };
                     // Account for the comma or closing bracket after the restored ID.
                     if batch.len() + reply.json.get().len() + 1 > self.response_limit {
+                        // Overflow limits the reply, not execution. Release buffered
+                        // replies and unacknowledged streams before dispatching the rest.
+                        drop((batch, extensions, streams, reply));
+                        for remaining in entries {
+                            drop(entry(remaining.get().as_bytes(), true).await);
+                        }
                         let error = reject_too_big_batch_response(self.response_limit);
                         return Some(Reply::new(MethodResponse::error(Id::Null, error), None));
                     }

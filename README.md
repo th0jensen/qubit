@@ -124,6 +124,13 @@ of a `POST` with `Content-Type: application/json`, or use a WebSocket for indivi
 `http()` and `multi()` already use POST for `.mutate()`. Custom Worker adapters must use
 `UnaryRpc::call_get` for GET and reserve `UnaryRpc::call` for POST.
 
+## Native batch response limits (checkout)
+
+If a native HTTP or WebSocket batch response exceeds 10 MiB, the server returns one
+`-32011` error with `id: null` instead of individual replies. It still dispatches all
+entries in order, including later calls and notifications. It does not roll back writes.
+Do not retry the whole batch blindly: you could run mutations twice.
+
 ## Axum shutdown (checkout)
 
 The [hello-world example](./examples/hello-world/src/main.rs) uses Tokio's `signal` feature
