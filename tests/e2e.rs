@@ -6,6 +6,121 @@ struct Page<T> {
     item: T,
 }
 
+#[qubit::ts]
+#[derive(serde::Deserialize)]
+struct Batch {
+    index: usize,
+    amount: f64,
+}
+
+#[tokio::test]
+async fn float_arguments_are_checked_before_writing() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tower::ServiceExt;
+
+    static WRITES: AtomicUsize = AtomicUsize::new(0);
+    #[qubit::handler(mutation)]
+    fn store(_ctx: (), rows: Page<Vec<Option<Batch>>>, id: u128, rate: f32) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        let row = rows.item[1].as_ref().unwrap();
+        format!("{}:{}:{id}:{rate}", row.index, row.amount)
+    }
+    let router = Router::new().handler(store);
+    let (service, _handle) = router.as_rpc(()).into_service();
+    let app = axum::Router::new().fallback_service(service);
+    let plain = router.as_plain_http(());
+    #[cfg(feature = "workers")]
+    let worker = router.as_rpc(()).into_unary();
+    for (amount, rate, expected) in [
+        ("9007199254740993", "1", None),
+        ("-9007199254740993", "1", None),
+        ("18446744073709551617", "1", None),
+        ("1", "1e50", None),
+        ("1", "-1e50", None),
+        ("1", "3.4028236e38", None),
+        ("1e309", "1", None),
+        ("1", "16777217", None),
+        ("1", "-16777217", None),
+        ("1", "9007199254740994", None),
+        ("1.25", "16777217e0", Some((1.25, 16777216.))),
+        (
+            "18446744073709551616",
+            "-0",
+            Some((18446744073709551616., -0.)),
+        ),
+        (
+            "9007199254740992",
+            "16777216",
+            Some((9007199254740992., 16777216.)),
+        ),
+        (
+            "-9007199254740994",
+            "16777218",
+            Some((-9007199254740994., 16777218.)),
+        ),
+        ("1.25", "3.4028235e38", Some((1.25, f32::MAX))),
+        ("1e50", "-3.4028235e38", Some((1e50, f32::MIN))),
+        ("-3.5", "0.1", Some((-3.5, 0.1))),
+    ] {
+        let id = u128::MAX;
+        let params = format!(r#"[{{"item":[null,{{"index":7,"amount":{amount}}}]}},{id},{rate}]"#);
+        let input = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"store","params":{params}}}"#);
+        let check = |before, reply: &str, prefix: &str| {
+            assert_eq!(
+                WRITES.load(Ordering::SeqCst) - before,
+                usize::from(expected.is_some()),
+                "{input}: {reply}"
+            );
+            let value: serde_json::Value = serde_json::from_str(reply).unwrap();
+            let result = value.get("result").unwrap_or(&value);
+            if let Some((amount, rate)) = expected {
+                assert_eq!(
+                    result,
+                    &format!("{prefix}7:{amount}:{id}:{rate}"),
+                    "{input}"
+                );
+            } else {
+                assert_eq!(
+                    value.get("error").unwrap_or(&value)["code"],
+                    -32602,
+                    "{input}"
+                );
+            }
+        };
+        #[cfg(feature = "workers")]
+        check(
+            WRITES.load(Ordering::SeqCst),
+            &worker.call(&input).await,
+            "",
+        );
+        for (server, path, body, accept, prefix) in [
+            (&app, "/", &input, "application/json", ""),
+            (&plain, "/store", &params, "application/json", ""),
+            (
+                &plain,
+                "/store",
+                &params,
+                "application/vnd.qubit.tagged+json",
+                "s",
+            ),
+        ] {
+            let before = WRITES.load(Ordering::SeqCst);
+            let req = Request::post(path)
+                .header("content-type", "application/json")
+                .header("accept", accept)
+                .body(Body::from(body.clone()))
+                .unwrap();
+            let response = server.clone().oneshot(req).await.unwrap();
+            let bytes = to_bytes(response.into_body(), 2048).await.unwrap();
+            check(before, std::str::from_utf8(&bytes).unwrap(), prefix);
+        }
+    }
+}
+
 #[cfg(feature = "ts-serde-json")]
 #[tokio::test]
 async fn integer_arguments_are_exact_or_rejected_before_writing() {
@@ -445,6 +560,14 @@ async fn strict_typescript_bindings() {
         count
     }
 
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static BATCH_WRITES: AtomicUsize = AtomicUsize::new(0);
+    #[qubit::handler(mutation)]
+    fn batch(_ctx: (), row: Batch) -> String {
+        BATCH_WRITES.fetch_add(1, Ordering::SeqCst);
+        format!("{}:{}", row.index, row.amount)
+    }
+
     #[cfg(feature = "ts-serde-json")]
     #[qubit::handler(query)]
     fn json_echo(_ctx: (), value: serde_json::Value) -> serde_json::Value {
@@ -528,6 +651,7 @@ async fn strict_typescript_bindings() {
         .handler(echo_size)
         .handler(offsets)
         .handler(narrow)
+        .handler(batch)
         .handler(counts)
         .handler(echo)
         .handler(round_trip)
@@ -615,6 +739,8 @@ async fn strict_typescript_bindings() {
     std::fs::remove_file(path).unwrap();
     std::fs::remove_file(consumer).unwrap();
     assert!(status.success());
+    // One valid batch per HTTP, WebSocket and multi client.
+    assert_eq!(BATCH_WRITES.load(Ordering::SeqCst), 3);
     assert_eq!(
         rejected.unwrap_err().kind(),
         std::io::ErrorKind::InvalidInput

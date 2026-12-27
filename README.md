@@ -195,6 +195,16 @@ accepts safe numbers or bigint for wide integer arguments and sends ordinary JSO
 Use `9007199254740993n` for an exact argument. Unsafe JavaScript numbers go over the wire
 in exponent notation so integer parameters reject them instead of accepting rounded digits.
 
+On JSON-RPC and plain HTTP, Qubit rejects a conversion to `f32` or `f64` that would
+produce infinity or round an integer token (`-32602` before the handler runs). For
+example, a generated `{ index: usize, amount: f64 }` argument can accept `bigint` in
+both fields. On a 64-bit server, JSON-RPC accepts `9007199254740993n` for `index` but
+rejects it for `amount`. `9007199254740994n` is exactly representable in `f64`.
+Decimal and exponent inputs still use floating-point arithmetic: `1e50` fits `f64`
+but overflows `f32`. Plain HTTP reserves the `e0` suffix on large integer digits
+for its normalized integer check. Use concrete float fields: custom deserializers
+and Serde variants that buffer values before choosing a type control their own casts.
+
 For native and Worker JSON-RPC, `serde_json::Value` and `Number` arguments accept integer
 tokens from `-9223372036854775808` through `18446744073709551615` by default. Outside
 that range, even inside arrays or objects, Qubit returns `-32602` before the handler runs.

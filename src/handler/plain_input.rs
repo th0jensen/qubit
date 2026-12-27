@@ -115,12 +115,44 @@ macro_rules! forward {
     )*};
 }
 
+macro_rules! checked_float {
+    ($method:ident, $ty:ty, $visit:ident) => {
+        fn $method<V: Visitor<'de>>(self, v: V) -> Result<V::Value, D::Error> {
+            let raw = <&RawValue>::deserialize(self.0)?.get();
+            let value = raw.parse::<$ty>().map_err(de::Error::custom)?;
+            if !value.is_finite() {
+                return Err(de::Error::custom("float outside finite range"));
+            }
+            // Bindings::prepare appends e0 to large plain HTTP integers so
+            // usize rejects them. Keep checking the original digits here.
+            let digits = if self.1.plain && value.abs() >= (1u64 << 53) as $ty {
+                raw.strip_suffix("e0").unwrap_or(raw)
+            } else {
+                raw
+            };
+            // Above the contiguous integer range, compare the actual digits.
+            // A cast back to an integer can saturate and hide rounding at MAX.
+            if value.abs() >= (1u64 << <$ty>::MANTISSA_DIGITS) as $ty
+                && !digits.contains(['.', 'e', 'E'])
+                && format!("{value:.0}") != digits
+            {
+                return Err(de::Error::custom(
+                    "integer not exactly representable as a float",
+                ));
+            }
+            v.$visit(value)
+        }
+    };
+}
+
 impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<D> {
     type Error = D::Error;
+    checked_float!(deserialize_f32, f32, visit_f32);
+    checked_float!(deserialize_f64, f64, visit_f64);
     forward! {
         deserialize_bool, deserialize_i8, deserialize_i16, deserialize_i32, deserialize_i64,
         deserialize_i128, deserialize_u8, deserialize_u16, deserialize_u32, deserialize_u64,
-        deserialize_u128, deserialize_f32, deserialize_f64, deserialize_char, deserialize_str,
+        deserialize_u128, deserialize_char, deserialize_str,
         deserialize_string, deserialize_bytes, deserialize_byte_buf, deserialize_unit,
         deserialize_unit_struct(name: &'static str), deserialize_identifier, deserialize_ignored_any,
     }

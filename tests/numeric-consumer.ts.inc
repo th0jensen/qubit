@@ -24,6 +24,12 @@ for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${or
     const small = await rpc.wide.query();
     const size = await rpc.size.query(0);
     const echoedSize = await rpc.echo_size.mutate(size);
+    const row = await rpc.batch.mutate({ index: size, amount: 1.25 });
+    if (row !== `${maxSize}:1.25`) throw new Error("rounded batch index");
+    await rpc.batch.mutate({ index: 7, amount: large }).then(
+        () => { throw new Error("rounded batch amount"); },
+        error => { if (error.code !== -32602) throw error; },
+    );
     const count: number = await rpc.narrow.mutate(7, echoedSize, 1.25);
     if (count !== 7 || echoedSize !== size) throw new Error("wrong size echo");
     if (maxSize >= large) {
