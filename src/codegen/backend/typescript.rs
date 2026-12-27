@@ -157,6 +157,20 @@ impl<W: Write> Backend<W> for TypeScript {
         }
         for (name, body, source) in codegen.dependent_types.definitions.values() {
             register(name.identifier(), *source)?;
+            // Only built-ins can be reached through globalThis. A local alias
+            // hidden by a type parameter needs a different parameter name.
+            for param in name.parameters() {
+                if !codegen.dependent_types.builtins.contains(param)
+                    && count_references(body, &format!("{param}<")) > 0
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "TypeScript parameter `{param}` in `{name}` shadows `{param}<...>`; rename the Rust type parameter"
+                        ),
+                    ));
+                }
+            }
             // A bare ts-rs derive can emit `"abc"xyz"` for a Serde rename.
             // Reject it before writing even when the formatter is disabled.
             let mut chars = code_chars(body).peekable();
@@ -581,6 +595,35 @@ impl<W: Write> TypeBackend<W> for TypeScript {
         definition: &str,
         writer: &mut W,
     ) -> std::io::Result<()> {
-        writeln!(writer, "export type {name} = {definition};")
+        write!(writer, "export type {name} = ")?;
+        let mut copied = 0;
+        let mut previous = None;
+        for (i, ch) in code_chars(definition) {
+            if ch.is_whitespace() || definition[i..].starts_with("/*") {
+                continue;
+            }
+            // ts-rs treats the empty string as a valid unquoted identifier.
+            if matches!(previous, Some('{' | ','))
+                && (ch == ':' || definition[i..].starts_with("?:"))
+            {
+                write!(writer, "{}\"\"", &definition[copied..i])?;
+                copied = i;
+            }
+            // A bare `Array` can be the user's parameter. Only an applied
+            // `Array<T>` in that same declaration refers to the global helper.
+            if ch == '<' {
+                let helper = definition[..i]
+                    .rsplit(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '$' | '.'))
+                    .next()
+                    .unwrap();
+                if matches!(helper, "Array" | "Record") && name.parameters().any(|p| p == helper) {
+                    let start = i - helper.len();
+                    write!(writer, "{}globalThis.", &definition[copied..start])?;
+                    copied = start;
+                }
+            }
+            previous = Some(ch);
+        }
+        writeln!(writer, "{};", &definition[copied..])
     }
 }

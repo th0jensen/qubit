@@ -723,6 +723,30 @@ fn conflicting_types_leave_existing_bindings_intact() {
 }
 
 #[test]
+fn generic_parameter_cannot_hide_a_local_type_constructor() {
+    #[derive(serde::Serialize, ts_rs::TS)]
+    #[ts(rename = "Local")]
+    struct Wrapper<T>(T);
+    #[derive(serde::Serialize, ts_rs::TS)]
+    struct Shadow<Local> {
+        item: Local,
+        wrapped: Wrapper<u32>,
+    }
+    let path = std::env::temp_dir().join(format!("qubit-shadow-{}.ts", std::process::id()));
+    std::fs::write(&path, "previous bindings").unwrap();
+    let error = Router::<()>::new()
+        .with_type::<Shadow<String>>()
+        .as_codegen()
+        .write_type(&path, TypeScript::new())
+        .unwrap_err();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "previous bindings");
+    std::fs::remove_file(path).unwrap();
+    for detail in ["Shadow", "Local", "rename"] {
+        assert!(error.to_string().contains(detail), "{error}");
+    }
+}
+
+#[test]
 fn builtins_are_reserved_only_when_used() {
     #[derive(Clone, ts_rs::TS, serde::Serialize)]
     struct Array<T> {

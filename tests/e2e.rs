@@ -1218,6 +1218,18 @@ fn strict_map_bindings() {
         title: String,
         #[serde(rename = "path\\key")]
         path: String,
+        #[serde(rename = "")]
+        empty: String,
+    }
+    #[qubit::ts]
+    #[derive(serde::Serialize)]
+    struct Scoped<Array> {
+        /// Array<string> is part of the wire name.
+        #[serde(rename = "Array<string>")]
+        item: Array,
+        values: Vec<u32>,
+        #[serde(rename = "", skip_serializing_if = "Option::is_none")]
+        empty: Option<Array>,
     }
     #[qubit::ts]
     #[derive(Clone, serde::Serialize)]
@@ -1303,6 +1315,7 @@ fn strict_map_bindings() {
         .handler(totals)
         .handler(flags)
         .with_type::<ScalarKeys>()
+        .with_type::<Scoped<String>>()
         .with_type::<Matching>()
         .with_type::<Disjoint>()
         .with_type::<Sparse>();
@@ -1329,12 +1342,20 @@ fn strict_map_bindings() {
             await rpc.variants.mutate(['a\\b', { 'say"hi': 'v' }, { kind: 'line\n\r\t', text: 'v' }, { kind: '\b\f\u00007', data: 'v' }]);
             // @ts-expect-error A backspace is not a literal backslash followed by b.
             const wrong: External = 'a\b';
-            const quoted = { 'abc"xyz': 'title', 'path\\key': 'value' };
+            const quoted = { 'abc"xyz': 'title', 'path\\key': 'value', '': 'empty' };
             const [record, fields] = await rpc.properties.query({ name: 'n', extra: 'v' }, quoted);
             record.name.toUpperCase();
             record.extra?.toUpperCase();
             fields['abc"xyz'].toUpperCase();
             fields['path\\key'].toUpperCase();
+            fields[''].toUpperCase();
+            // @ts-expect-error The empty key is required.
+            const missing: Quoted = { 'abc"xyz': 'title', 'path\\key': 'value' };
+            const scoped: Scoped<string> = { 'Array<string>': 'item', values: [1] };
+            scoped[''] = scoped['Array<string>'].toUpperCase();
+            scoped.values.push(2);
+            // @ts-expect-error The parameter only controls the item and optional empty key.
+            scoped.values.push('wrong');
             // @ts-expect-error The concrete flattened map requires string values.
             await rpc.properties.query({ name: 'n', extra: 1 }, quoted);
             // @ts-expect-error The quote is part of the wire name.

@@ -29,6 +29,13 @@ impl CodegenType {
         self.0.split('<').next().unwrap().trim()
     }
 
+    pub(crate) fn parameters(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .split_once('<')
+            .into_iter()
+            .flat_map(|(_, params)| params.trim_end_matches('>').split(',').map(str::trim))
+    }
+
     pub fn from_type<T: TS + 'static + ?Sized>() -> Self {
         Self(T::name(&Config::default()))
     }
