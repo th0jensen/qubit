@@ -1,10 +1,37 @@
 //! Implementation for values that may be returned as a response from
 //! [`QubitHandler`](super::QubitHandler). See [`ResponseValue`].
 
+use jsonrpsee::types::ResponsePayload;
 use serde::Serialize;
 use ts_rs::TS;
 
 use super::marker::*;
+
+/// Unary dispatch and codegen share the same success type. Streams continue
+/// to require `ResponseValue` items and cannot opt into this failure path.
+pub trait UnaryResponse<M: ResponseMarker, Mode> {
+    type Success: ResponseValue<M>;
+    fn into_payload(self) -> ResponsePayload<'static, <Self::Success as ResponseValue<M>>::Value>;
+}
+
+impl<T: ResponseValue<M>, M: ResponseMarker> UnaryResponse<M, M> for T {
+    type Success = T;
+    fn into_payload(self) -> ResponsePayload<'static, T::Value> {
+        ResponsePayload::success(self.transform())
+    }
+}
+
+impl<T: ResponseValue<M>, M: ResponseMarker> UnaryResponse<M, MFallible<M>>
+    for crate::QubitResult<T>
+{
+    type Success = T;
+    fn into_payload(self) -> ResponsePayload<'static, T::Value> {
+        match self {
+            Ok(value) => ResponsePayload::success(value.transform()),
+            Err(error) => ResponsePayload::error(error),
+        }
+    }
+}
 
 /// Any Rust value that can be returned from a handler. It may require a transform function
 /// to turn it into a serialisable value.

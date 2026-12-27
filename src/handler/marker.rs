@@ -11,6 +11,10 @@ pub trait ResponseMarker {}
 pub struct MTs;
 impl ResponseMarker for MTs {}
 
+/// A unary result that can fail at the protocol level.
+pub struct MFallible<M: ResponseMarker>(PhantomData<M>);
+impl<M: ResponseMarker> ResponseMarker for MFallible<M> {}
+
 /// Marker for anything that implements [`Iterator`]. [`Iterator::Item`] (represented with the
 /// `MItem` generic) can be any type that implements [`ResponseMarker`].
 pub struct MIter<MItem: ResponseMarker>(PhantomData<MItem>);

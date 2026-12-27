@@ -16,12 +16,17 @@ use crate::{
 /// Wrapper around [`Codegen`] for use with a [`Router`].
 ///
 /// [`Router`]: crate::Router
+#[derive(Default)]
 pub struct CodegenModule(Codegen);
 
 impl CodegenModule {
     /// Create a new instance.
-    pub(crate) fn new() -> Self {
-        Self(Codegen::new())
+    pub(super) fn new(extra_types: &[fn(&mut DependentTypes)]) -> Self {
+        let mut codegen = Codegen::new();
+        for visit in extra_types {
+            visit(&mut codegen.dependent_types);
+        }
+        Self(codegen)
     }
 
     /// Generate a type with the provided backend into a string.
@@ -49,30 +54,19 @@ impl CodegenModule {
     }
 }
 
-impl Default for CodegenModule {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl<Ctx> RouterModule<Ctx> for CodegenModule {
     type Handler = HandlerRegister;
 
     fn visit_handler(&mut self, path: &[&str], handler: &Self::Handler) {
-        // Save all dependent types.
-        (handler.visit_dependent_types)(&mut self.0.dependent_types);
-        // Insert the handler into the graph.
-        self.0.tree.insert(path, handler.handler.clone());
+        let reflected = (handler.reflect)(&mut self.0.dependent_types);
+        self.0.tree.insert(path, reflected);
     }
 }
 
 /// All information required to generate the handler type at runtime.
 pub struct HandlerRegister {
-    /// Reflected information about the handler.
-    handler: HandlerCodegen,
-    /// Callback to register dependent types for this handler into the provided [`DependentTypes`]
-    /// instance.
-    visit_dependent_types: Box<dyn Fn(&mut DependentTypes)>,
+    /// Only render types when the caller requests code generation.
+    reflect: Box<dyn Fn(&mut DependentTypes) -> HandlerCodegen>,
 }
 
 impl<Ctx> RouterModuleHandler<Ctx> for HandlerRegister {
@@ -85,12 +79,12 @@ impl<Ctx> RouterModuleHandler<Ctx> for HandlerRegister {
         F::Ctx: FromRequestExtensions<Ctx>,
     {
         Self {
-            handler: HandlerCodegen::from_handler(meta, &handler),
-            visit_dependent_types: Box::new(move |dependent_types: &mut DependentTypes| {
+            reflect: Box::new(move |dependent_types| {
                 // Add all parameter types into the dependent types.
                 <F::Params as TsTypeTuple>::visit_tys(dependent_types);
                 // Add the return type into the dependent types.
                 dependent_types.visit::<<F::Response as ResponseValue<MValue>>::Value>();
+                HandlerCodegen::from_handler(meta, &handler)
             }),
         }
     }
