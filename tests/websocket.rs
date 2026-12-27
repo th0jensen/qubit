@@ -176,23 +176,30 @@ fn shutdown_guard_tolerates_an_already_stopped_service() {
 }
 
 #[rstest::rstest]
-#[case::manual(false)]
-#[case::guard(true)]
+#[case::manual(false, false)]
+#[case::guard(true, false)]
+#[case::manual_disconnect(false, true)]
+#[case::guard_disconnect(true, true)]
 #[tokio::test]
-async fn stopped_waits_for_the_final_websocket_to_drain(#[case] guarded: bool) {
+async fn stopped_waits_for_the_final_websocket_to_drain(
+    #[case] guarded: bool,
+    #[case] disconnect: bool,
+) {
+    use futures::FutureExt;
     use std::{sync::Arc, time::Duration};
     use tokio::{sync::Notify, time::timeout};
     use tokio_util::compat::TokioAsyncReadCompatExt;
 
     #[qubit::handler(query)]
-    async fn held(gate: Arc<(Notify, Notify)>) -> u32 {
+    async fn held(gate: Arc<(Notify, Notify, Notify)>) -> u32 {
         gate.0.notify_one();
         gate.1.notified().await;
+        gate.2.notify_one();
         31
     }
 
     timeout(Duration::from_secs(5), async {
-        let gate = Arc::new((Notify::new(), Notify::new()));
+        let gate = Arc::new((Notify::new(), Notify::new(), Notify::new()));
         let (service, handle) = Router::new()
             .handler(held)
             .as_rpc(gate.clone())
@@ -215,7 +222,7 @@ async fn stopped_waits_for_the_final_websocket_to_drain(#[case] guarded: bool) {
             client.handshake().await.unwrap(),
             soketto::handshake::ServerResponse::Accepted { .. }
         ));
-        let (mut tx, mut rx) = client.into_builder().finish();
+        let (mut tx, rx) = client.into_builder().finish();
         drop(spare);
         tx.send_text(r#"{"jsonrpc":"2.0","id":1,"method":"held"}"#)
             .await
@@ -227,23 +234,27 @@ async fn stopped_waits_for_the_final_websocket_to_drain(#[case] guarded: bool) {
         if !guarded {
             handle.stop().unwrap();
         }
+        let peer = (!disconnect).then_some((tx, rx));
         assert!(
             timeout(Duration::from_millis(100), handle.clone().stopped())
                 .await
                 .is_err()
         );
         gate.1.notify_one();
-        let mut reply = Vec::new();
-        rx.receive_data(&mut reply).await.unwrap();
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&reply).unwrap()["result"],
-            31
-        );
-        assert!(matches!(
-            rx.receive(&mut Vec::new()).await.unwrap(),
-            soketto::Incoming::Closed(_)
-        ));
+        if let Some((_tx, mut rx)) = peer {
+            let mut reply = Vec::new();
+            rx.receive_data(&mut reply).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&reply).unwrap()["result"],
+                31
+            );
+            assert!(matches!(
+                rx.receive(&mut Vec::new()).await.unwrap(),
+                soketto::Incoming::Closed(_)
+            ));
+        }
         handle.stopped().await;
+        assert!(gate.2.notified().now_or_never().is_some());
     })
     .await
     .unwrap();

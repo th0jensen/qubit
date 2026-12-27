@@ -183,6 +183,9 @@ pub(crate) async fn serve(
             // Track accepted calls separately from open subscription sinks. On shutdown
             // they may still have replies to send, even after we stop reading new requests.
             let (pending, mut finished) = tokio::sync::mpsc::channel::<()>(1);
+            // A disconnect can end the writer before an accepted call finishes.
+            // Keep stopped() waiting for each call even after `finished` is dropped.
+            let pending = (pending, stop.clone());
             // Keep an in-progress frame read alive when switching to shutdown mode.
             let messages = futures::stream::unfold(receiver, |mut receiver| async move {
                 let mut data = Vec::new();
