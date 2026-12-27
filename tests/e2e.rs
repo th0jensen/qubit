@@ -1148,23 +1148,31 @@ async fn request_ids_round_trip_without_confusing_invalid_ids_and_notifications(
         {"jsonrpc":"2.0","id":"-1","result":true}, invalid, invalid, invalid,
         {"jsonrpc":"2.0","id":u64::MAX,"result":true}
     ]);
+    // Construct the wire token directly: json!(-0) would already be zero.
+    let raw = |id| format!(r#"{{"jsonrpc":"2.0","method":"api.ping","id":{id}}}"#);
+    let zero = json!({"jsonrpc":"2.0","id":0,"result":true});
     for (input, expected) in [
+        (raw("-0"), zero.clone()),
+        (raw("0"), zero),
         (
-            call(json!(-1)),
-            json!({"jsonrpc":"2.0","id":-1,"result":true}),
+            raw(r#""-0""#),
+            json!({"jsonrpc":"2.0","id":"-0","result":true}),
         ),
+        (raw("-0.0"), invalid.clone()),
+        (raw("-0e0"), invalid.clone()),
+        (raw("-9223372036854775809"), invalid.clone()),
+        (raw("-1"), json!({"jsonrpc":"2.0","id":-1,"result":true})),
         (
-            call(json!(i64::MIN)),
+            call(json!(i64::MIN)).to_string(),
             json!({"jsonrpc":"2.0","id":i64::MIN,"result":true}),
         ),
         (
-            json!({"jsonrpc":"2.0","method":"api.ping","id":-7,"params":null}),
+            json!({"jsonrpc":"2.0","method":"api.ping","id":-7,"params":null}).to_string(),
             json!({"jsonrpc":"2.0","id":-7,"error":{"code":-32602,"message":"Invalid params"}}),
         ),
-        (call(json!(false)), invalid),
-        (batch, expected),
+        (raw("false"), invalid),
+        (batch.to_string(), expected),
     ] {
-        let input = input.to_string();
         #[cfg(feature = "workers")]
         assert_eq!(
             serde_json::from_str::<Value>(&worker.call(&input).await).unwrap(),

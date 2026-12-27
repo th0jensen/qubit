@@ -48,11 +48,28 @@ pub(crate) const ITEM_METHOD: &str = "qubit.item";
 
 // jsonrpsee only accepts unsigned numeric IDs. Pass the magnitude to its
 // callback and keep the sign local to this request, never in a shared ID map.
-#[derive(Deserialize)]
-#[serde(untagged)]
 pub(crate) enum RequestId<'a> {
-    Standard(#[serde(borrow)] Id<'a>),
+    Standard(Id<'a>),
     Negative(i64),
+}
+
+impl<'de: 'a, 'a> Deserialize<'de> for RequestId<'a> {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+
+        let token = <&RawValue>::deserialize(de)?.get();
+        // serde_json normally reads -0 as a float, but arbitrary_precision reads
+        // it as an integer. Parse signed tokens before that distinction is lost.
+        if token.starts_with('-') {
+            return match token.parse::<i64>().map_err(D::Error::custom)? {
+                0 => Ok(Self::Standard(Id::Number(0))),
+                id => Ok(Self::Negative(id)),
+            };
+        }
+        serde_json::from_str(token)
+            .map(Self::Standard)
+            .map_err(D::Error::custom)
+    }
 }
 
 impl<'a> RequestId<'a> {
