@@ -4,7 +4,7 @@ import test from 'node:test';
 import { WebSocket, WebSocketServer } from 'ws';
 import { build_client, http, multi, with_signal, ws } from '../dist/index.js';
 
-function fixture(t) {
+function fixture(t, factory = ws) {
   const sockets = [];
   class Peer extends EventTarget {
     sent = [];
@@ -16,9 +16,29 @@ function fixture(t) {
       this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ jsonrpc: '2.0', id, result }) }));
     }
   }
-  const transport = ws('/rpc', { WebSocket: Peer });
+  const options = { WebSocket: Peer };
+  const transport = factory('/rpc', factory === multi ? { ws: options } : options);
   t.after(() => transport.close());
   return { sockets, peer: sockets[0], api: build_client(transport), transport };
+}
+
+for (const factory of [ws, multi]) {
+  test(`${factory.name}: close stops reconnects both while open and during backoff`, t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const open = fixture(t, factory);
+    const backoff = fixture(t, factory);
+    const lost = fixture(t, factory);
+    for (const { peer } of [open, backoff, lost]) peer.dispatchEvent(new Event('open'));
+    open.transport.close();
+    for (const { peer } of [open, backoff, lost]) peer.dispatchEvent(new Event('close'));
+    t.mock.timers.tick(250);
+    assert.equal(lost.sockets.length, 1);
+    backoff.transport.close();
+    t.mock.timers.tick(1000);
+    assert.equal(open.sockets.length, 1);
+    assert.equal(backoff.sockets.length, 1);
+    assert.equal(lost.sockets.length, 2);
+  });
 }
 
 test('queued aborts cost nothing, sparse sent cancellations cannot displace a live write', async t => {
