@@ -11,7 +11,11 @@ function upgrade() {
     if (!session) return;
     session.free();
     session = null;
-    server.close(code);
+    try {
+      server.close(code);
+    } catch {
+      // The peer may already have closed the socket.
+    }
   }
   server.addEventListener("message", ({ data }) => {
     if (typeof data !== "string") return close(1003);
