@@ -5,6 +5,38 @@ import { WebSocketServer } from 'ws';
 import commonjs from '../dist/index.cjs';
 import { ws, multi } from '../dist/index.js';
 
+test('subscription close counts must be valid and consistent with delivered items', { timeout: 5000 }, async t => {
+  const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(peer, 'listening');
+  const transport = ws(`http://127.0.0.1:${peer.address().port}`);
+  t.after(() => { transport.close(); for (const s of peer.clients) s.terminate(); peer.close(); });
+  const [socket] = await once(peer, 'connection');
+  const api = commonjs.build_client(transport), cleanups = [];
+  const item = result => socket.send(JSON.stringify({ jsonrpc: '2.0', params: { subscription: 8, result } }));
+  socket.on('message', raw => {
+    const { id, method, params } = JSON.parse(raw);
+    if (method === 'watch_unsub') cleanups.push(params);
+    socket.send(JSON.stringify({ jsonrpc: '2.0', id, result: method === 'watch' ? 8 : true }));
+    if (method === 'watch') item('first');
+  });
+  for (const counts of [[0], [-1], [1.5], ['2'], [null], [undefined], [2 ** 53], [3, 2], [2]]) {
+    const ready = Promise.withResolvers(), events = [];
+    const stop = api.watch.subscribe({
+      on_data(x) { events.push(x); ready.resolve(); },
+      on_end() { events.push('end'); },
+      on_error(e) { events.push(e.message); },
+    });
+    await ready.promise;
+    for (const count of counts) item({ close_stream: 8, count });
+    item('second'); item('extra');
+    await api.barrier.query();
+    stop(); stop(); await api.barrier.query();
+    const valid = counts.length === 1 && counts[0] === 2;
+    assert.deepEqual(events, valid ? ['first', 'second', 'end'] : ['first', 'Invalid subscription close count']);
+    assert.deepEqual(cleanups.splice(0), valid ? [] : [[8]]);
+  }
+});
+
 for (const mode of ['buffered', 'live', 'completing', 'disconnect']) {
   test(`throwing on_data releases its subscription once (${mode})`, { timeout: 5000 }, async t => {
     const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });

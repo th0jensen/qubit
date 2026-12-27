@@ -194,7 +194,16 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
                 "close_stream" in data &&
                 data.close_stream === subscription_id
               ) {
-                // Prepare to start closing the subscription
+                if (
+                  !Number.isSafeInteger(data.count) ||
+                  data.count < count ||
+                  (required_count !== null && required_count !== data.count)
+                ) {
+                  // An invalid terminal cannot confirm remote completion, even after an earlier close.
+                  required_count = null;
+                  finish(new Error("Invalid subscription close count"));
+                  return;
+                }
                 required_count = data.count;
                 if (data.error) terminal_error = subscription_error(data.error);
               } else {
