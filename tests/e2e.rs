@@ -187,13 +187,58 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
         WRITES.fetch_add(1, Ordering::SeqCst);
         format!("{:.2}", row.values["rate"])
     }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    #[serde(untagged)]
+    enum Choice<T> {
+        Account { id: u64, owner: String },
+        Rates(std::collections::BTreeMap<String, T>),
+    }
+    #[qubit::handler(mutation)]
+    fn choose(_ctx: (), row: Choice<f32>) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        match row {
+            Choice::Account { id, owner } => format!("{owner}:{id}"),
+            Choice::Rates(values) => format!("rate:{}", values.values().next().unwrap()),
+        }
+    }
+    #[qubit::handler(mutation)]
+    fn prices(_ctx: (), row: Choice<f64>) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        match row {
+            Choice::Account { id, owner } => format!("{owner}:{id}"),
+            Choice::Rates(values) => format!("price:{}", values["id"]),
+        }
+    }
+    #[qubit::handler(mutation)]
+    fn sizes(_ctx: (), row: Choice<usize>) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        match row {
+            Choice::Account { id, owner } => format!("{owner}:{id}"),
+            Choice::Rates(values) => format!("size:{}", values["id"]),
+        }
+    }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    struct Ledger {
+        id: u64,
+        #[serde(flatten)]
+        rates: std::collections::BTreeMap<String, f32>,
+    }
+    #[qubit::handler(mutation)]
+    fn ledger(_ctx: (), row: Ledger) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        format!("{}:{}", row.id, row.rates["rate"])
+    }
     let router = Router::new()
         .handler(save)
         .handler(nested)
         .handler(typed)
         .handler(pay)
         .handler(readings)
-        .handler(rates);
+        .handler(rates)
+        .handler(choose)
+        .handler(prices)
+        .handler(sizes)
+        .handler(ledger);
     let (service, _handle) = router.as_rpc(()).into_service();
     let app = axum::Router::new().fallback_service(service);
     let plain = router.as_plain_http(());
@@ -202,6 +247,39 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
     let precise = Number::from_u128(u128::MAX).is_some();
     let limits = format!("{},{}", i128::MIN, u128::MAX);
     let mut cases = vec![("typed", limits.clone(), Some(limits))];
+    let unsafe_size = r#"{"id":9007199254740993}"#;
+    for (method, params, expected) in [
+        ("choose", r#"{"id":16777217}"#, None),
+        ("choose", r#"{"id":1e50}"#, None),
+        ("choose", r#"{"id":16777217,"owner":1}"#, None),
+        ("choose", r#"{"rate":16777217}"#, None),
+        ("choose", r#"{"id":16777218}"#, Some("rate:16777218")),
+        ("prices", r#"{"id":9007199254740993}"#, None),
+        ("prices", r#"{"id":16777217}"#, Some("price:16777217")),
+        (
+            "choose",
+            r#"{"id":18446744073709551615,"owner":"Ada"}"#,
+            Some("Ada:18446744073709551615"),
+        ),
+        (
+            "sizes",
+            r#"{"id":9007199254740991}"#,
+            cfg!(target_pointer_width = "64").then_some("size:9007199254740991"),
+        ),
+        (
+            "sizes",
+            unsafe_size,
+            cfg!(target_pointer_width = "64").then_some("size:9007199254740993"),
+        ),
+        (
+            "ledger",
+            r#"{"id":18446744073709551615,"rate":7}"#,
+            Some("18446744073709551615:7"),
+        ),
+        ("ledger", r#"{"id":7,"rate":16777217}"#, None),
+    ] {
+        cases.push((method, params.to_owned(), expected.map(str::to_owned)));
+    }
     let exact_refund = r#"{"kind":"Refund","amount":9007199254740992}"#;
     for (params, expected) in [
         (exact_refund, Some("refund:9007199254740992.00")),
@@ -321,11 +399,13 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
                 .await
                 .unwrap();
             let reply: Value = serde_json::from_slice(&bytes).unwrap();
-            // Tagged HTTP restores e0 above MAX_SAFE_INTEGER. With arbitrary
-            // precision Serde would buffer that exponent as a private map.
-            let expected = expected
-                .as_ref()
-                .filter(|_| !(precise && !prefix.is_empty() && params == exact_refund));
+            // Tagged HTTP excludes unsafe usize. With arbitrary precision,
+            // even an exact refund's e0 marker would buffer as a private map.
+            let expected = expected.as_ref().filter(|_| {
+                prefix.is_empty()
+                    || !(method == "sizes" && params == unsafe_size
+                        || precise && params == exact_refund)
+            });
             assert_eq!(
                 WRITES.load(Ordering::SeqCst) - before,
                 usize::from(expected.is_some()),

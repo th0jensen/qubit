@@ -320,10 +320,18 @@ impl Bindings {
         self.numeric_tokens(
             vec![&self.types[&id]],
             text,
-            &mut |token, variants| {
-                let wide = variants.contains(&WIDE) || variants.contains(&"bigint");
-                if wide && variants.contains(&"number") {
-                    return None;
+            &mut |token, destinations| {
+                // A direct scalar union is ambiguous even for 7. Distinct
+                // object variants can share safe digits, but all must agree
+                // before we leave an unsafe integer unmarked.
+                let mut wide = !destinations.is_empty();
+                for &destination in destinations {
+                    let variants = self.expand(vec![destination], '|');
+                    let integer = variants.contains(&WIDE) || variants.contains(&"bigint");
+                    if integer && variants.contains(&"number") {
+                        return None;
+                    }
+                    wide &= integer;
                 }
                 if !wide && super::plain_input::unsafe_integer(token) {
                     floats.push(token);
@@ -356,18 +364,23 @@ impl Bindings {
         let mut types = Self::default();
         types.visit::<T>();
         let mut exact = HashSet::new();
-        let may_narrow = crate::codegen::may_contain_f32::<T>();
+        let (may_narrow, may_float) = crate::codegen::buffered_floats::<T>();
         types.numeric_tokens(
             vec![&types.types[&TypeId::of::<T>()]],
             raw,
-            &mut |token, variants| {
-                if variants == [WIDE]
-                    || (variants == ["number"]
-                        && !may_narrow
-                        && (!super::plain_input::unsafe_integer(token)
-                            || token
-                                .parse::<f64>()
-                                .is_ok_and(|n| format!("{n:.0}") == token)))
+            &mut |token, destinations| {
+                let variants = types.expand(destinations.to_vec(), '|');
+                if !variants.is_empty()
+                    && variants.iter().all(|&ty| {
+                        ty == WIDE
+                            || (ty == "number"
+                                && !may_narrow
+                                && (!may_float
+                                    || !super::plain_input::unsafe_integer(token)
+                                    || token
+                                        .parse::<f64>()
+                                        .is_ok_and(|n| format!("{n:.0}") == token)))
+                    })
                 {
                     exact.insert(token.as_ptr());
                 }
@@ -390,13 +403,11 @@ impl Bindings {
         if depth > 128 {
             return None;
         }
-        let variants = self.expand(types, '|');
         match text.as_bytes()[0] {
             b'{' => {
                 let obj: HashMap<String, &RawValue> = serde_json::from_str(text).ok()?;
-                let mut fields = HashMap::<&str, Vec<&str>>::new();
-                let mut dynamic = Vec::new();
-                for variant in variants {
+                let mut rows = Vec::new();
+                for variant in self.expand(types, '|') {
                     // Internally tagged newtypes intersect a tag with the
                     // named payload. Select the entire row before its fields.
                     let row: Vec<_> = self.fields(variant).collect();
@@ -410,8 +421,10 @@ impl Bindings {
                     }) {
                         continue;
                     }
-                    // Serde gives a flattened map only keys not claimed by
-                    // named fields. Its value type cannot override a sibling.
+                    // A named field shadows a flattened map only in this row.
+                    // Another variant's map can still consume the same key.
+                    let mut fields = HashMap::<&str, Vec<&str>>::new();
+                    let mut dynamic = Vec::new();
                     for (name, ty) in row {
                         if name.starts_with('[') {
                             dynamic.push(ty);
@@ -419,15 +432,32 @@ impl Bindings {
                             fields.entry(name.trim_matches('"')).or_default().push(ty);
                         }
                     }
+                    // A numeric map cannot consume a string such as the owner
+                    // of an account. Do not discard rows for absent fields:
+                    // Serde defaults need not appear in the binding.
+                    if !dynamic.is_empty()
+                        && dynamic.iter().all(|ty| matches!(*ty, "number" | WIDE))
+                        && obj.iter().any(|(key, value)| {
+                            !fields.contains_key(key.as_str())
+                                && !matches!(value.get().as_bytes()[0], b'-' | b'0'..=b'9')
+                        })
+                    {
+                        continue;
+                    }
+                    rows.push((fields, dynamic));
                 }
                 for (key, value) in obj {
-                    let child = fields
-                        .remove(key.as_str())
-                        .unwrap_or_else(|| dynamic.clone());
+                    let child = rows
+                        .iter()
+                        .flat_map(|(fields, dynamic)| {
+                            fields.get(key.as_str()).unwrap_or(dynamic).iter().copied()
+                        })
+                        .collect();
                     self.numeric_tokens(child, value.get(), visit, depth + 1)?;
                 }
             }
             b'[' => {
+                let variants = self.expand(types, '|');
                 let items: Vec<&RawValue> = serde_json::from_str(text).ok()?;
                 for (index, item) in items.into_iter().enumerate() {
                     let child = variants
@@ -444,7 +474,7 @@ impl Bindings {
                     self.numeric_tokens(child, item.get(), visit, depth + 1)?;
                 }
             }
-            b'-' | b'0'..=b'9' => visit(text, &variants)?,
+            b'-' | b'0'..=b'9' => visit(text, &types)?,
             _ => {}
         }
         Some(())
