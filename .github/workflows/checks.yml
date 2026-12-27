@@ -115,12 +115,19 @@ jobs:
         run: bash scripts/check-packaged-worker.sh
 
   worker-runtime:
+    strategy:
+      matrix:
+        lockfiles: [checked-in, regenerated]
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: examples/workers
     steps:
       - uses: actions/checkout@v7
+      - name: Regenerate Cargo lockfiles as in the release hook
+        if: matrix.lockfiles == 'regenerated'
+        working-directory: .
+        run: ./scripts/generate-lock-files.sh
       - uses: pnpm/setup@v2
         with:
           cache: true
@@ -128,10 +135,13 @@ jobs:
       - name: Install the locked Wasm toolchain dependencies
         run: |
           rustup target add wasm32-unknown-unknown
-          version=$(cargo metadata --locked --format-version 1 | jq -er '.packages[] | select(.name == "wasm-bindgen").version')
+          version=0.2.127
+          sha256=61d4a7dc85acfa0d2354ccc0b8361928c7e52a746d17f28ebaa795ed3dc1614a
+          cargo metadata --locked --format-version 1 | jq -e --arg version "$version" \
+            '[.packages[] | select(.name == "wasm-bindgen").version] == [$version]'
           asset="wasm-bindgen-$version-x86_64-unknown-linux-musl"
           curl -fsSL --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/$asset.tar.gz" -o "$RUNNER_TEMP/wasm-bindgen.tar.gz"
-          echo "61d4a7dc85acfa0d2354ccc0b8361928c7e52a746d17f28ebaa795ed3dc1614a  $RUNNER_TEMP/wasm-bindgen.tar.gz" | sha256sum -c -
+          echo "$sha256  $RUNNER_TEMP/wasm-bindgen.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/wasm-bindgen.tar.gz" -C "$RUNNER_TEMP" "$asset/wasm-bindgen"
           echo "$RUNNER_TEMP/$asset" >> "$GITHUB_PATH"
       - name: Build the client and Worker once

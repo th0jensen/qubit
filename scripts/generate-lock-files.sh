@@ -1,4 +1,5 @@
 #!/bin/bash
+set -e
 
 MANIFESTS=$(find . -name Cargo.toml ! -path './target/*')
 
