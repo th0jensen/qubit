@@ -4,26 +4,43 @@ use serde::{Deserialize, Serialize};
 
 #[qubit::rpc_type]
 #[derive(Clone, Deserialize, Serialize)]
-#[schemars(title = "InventoryBatch")]
-struct Batch {
+#[schemars(rename = "Batch", title = "InventoryBatch")]
+struct Batch<T> {
     #[serde(rename = "lineItems")]
-    items: Vec<Item>,
+    items: Vec<T>,
 }
 
 #[qubit::rpc_type]
 #[derive(Clone, Deserialize, Serialize)]
-#[schemars(title = "Counter")]
-struct Item {
-    #[serde(rename(deserialize = "inputCount", serialize = "totalCount"))]
-    count: u32,
+#[schemars(rename = "Item", title = "Counter")]
+struct InputItem {
+    #[serde(rename = "inputCount")]
+    input_count: u32,
+}
+
+#[qubit::rpc_type]
+#[derive(Clone, Serialize)]
+#[schemars(rename = "Item", title = "Counter")]
+struct OutputItem {
+    #[serde(rename = "totalCount")]
+    total_count: u32,
 }
 
 #[qubit::handler(mutation, name = "add")]
-async fn increment(_ctx: (), mut batch: Batch, delta: u32) -> qubit::QubitResult<Batch> {
-    for item in &mut batch.items {
-        item.count += delta;
-    }
-    Ok(batch)
+async fn increment(
+    _ctx: (),
+    batch: Batch<InputItem>,
+    delta: u32,
+) -> qubit::QubitResult<Batch<OutputItem>> {
+    Ok(Batch {
+        items: batch
+            .items
+            .into_iter()
+            .map(|item| OutputItem {
+                total_count: item.input_count + delta,
+            })
+            .collect(),
+    })
 }
 
 #[qubit::handler(query)]
@@ -51,6 +68,53 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "requires the generated client built by scripts/check-openrpc-client.sh"]
     async fn generated_client_calls_inventory() {
+        call_inventory(std::process::Command::new(
+            std::env::var_os("INVENTORY_CLIENT").unwrap(),
+        ))
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires TypeScript and a built workspace client"]
+    async fn strict_typescript_calls_inventory() {
+        let dir = std::path::Path::new("target/inventory-ts");
+        let bindings = router()
+            .as_codegen()
+            .generate_type(
+                qubit::TypeScript::new()
+                    .without_ts_nocheck()
+                    .with_client_import("../../packages/client/dist/index.js"),
+            )
+            .unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("consumer.mts"),
+            bindings + include_str!("../tests/inventory-consumer.ts.inc"),
+        )
+        .unwrap();
+        assert!(
+            std::process::Command::new("node")
+                .args([
+                    "packages/client/node_modules/typescript/bin/tsc",
+                    "--strict",
+                    "--module",
+                    "esnext",
+                    "--moduleResolution",
+                    "bundler",
+                    "--target",
+                    "es2022",
+                    "target/inventory-ts/consumer.mts"
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut node = std::process::Command::new("node");
+        node.arg(dir.join("consumer.mjs"));
+        call_inventory(node).await;
+    }
+
+    async fn call_inventory(mut command: std::process::Command) {
         let (rpc, _handle) = router().as_rpc(()).into_service();
         let app = axum::Router::new().nest_service("/rpc", rpc);
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -58,10 +122,7 @@ mod tests {
             .unwrap();
         let host = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let status = std::process::Command::new(std::env::var_os("INVENTORY_CLIENT").unwrap())
-            .arg(format!("http://{host}/rpc"))
-            .status()
-            .unwrap();
+        let status = command.arg(format!("http://{host}/rpc")).status().unwrap();
         server.abort();
         assert!(status.success());
     }

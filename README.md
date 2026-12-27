@@ -287,6 +287,14 @@ derives. Without `openrpc`, the same group and types require only TypeScript sup
 External types or custom serializers still need an accurate `JsonSchema` implementation
 or a schema override on the containing field. Context types never need a schema.
 
+TypeScript has one declaration per Rust type. If a request accepts `inputCount`
+and its reply emits `totalCount`, use separate item types with ordinary serde
+renames, as the inventory example does. The envelope can stay generic:
+`Batch<InputItem>` goes in and `Batch<OutputItem>` comes back. `#[qubit::ts]`
+and `#[qubit::rpc_type]` reject directional serde rename syntax. A direct
+`ts_rs::TS` derive bypasses Qubit's check; keep its declaration consistent
+with the JSON you actually send or receive.
+
 Use `.handler(...)` for methods without schema metadata, or `.openrpc_handler(...)`
 to add one documented method. Strict export lists all missing names and fails.
 `openrpc_partial(title, version)?` instead exports the documented methods and lists

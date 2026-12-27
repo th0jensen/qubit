@@ -2,6 +2,12 @@ mod macros;
 
 use proc_macro::TokenStream;
 
+#[doc(hidden)]
+#[proc_macro_derive(CheckTypeScriptNames, attributes(serde))]
+pub fn check_typescript_names(item: TokenStream) -> TokenStream {
+    macros::check_names(syn::parse_macro_input!(item as syn::DeriveInput)).into()
+}
+
 /// See [`qubit::builder::handler`] for more information.
 #[proc_macro_attribute]
 pub fn handler(attrs: TokenStream, item: TokenStream) -> TokenStream {

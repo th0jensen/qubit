@@ -12,4 +12,4 @@ cp -R tests/openrpc-client/{Cargo.toml,Cargo.lock,src} "$tmp/"
 target="${CARGO_TARGET_DIR:-$PWD/target}"
 cargo build --locked --manifest-path "$tmp/Cargo.toml" --target-dir "$target"
 INVENTORY_CLIENT="$target/debug/inventory-client" \
-  cargo test --locked --features openrpc --example openrpc -- --include-ignored
+  cargo test --locked --features openrpc --example openrpc generated_client_calls_inventory -- --ignored

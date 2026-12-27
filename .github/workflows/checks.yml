@@ -50,7 +50,9 @@ jobs:
         working-directory: packages/client
       - name: Test the built client against the Rust HTTP and WebSocket servers
         if: ${{ matrix.dir == 'packages/client' }}
-        run: cargo test --locked --test e2e --test websocket -- --include-ignored
+        run: |
+          cargo test --locked --test e2e --test websocket -- --include-ignored
+          cargo test --locked --features openrpc --example openrpc strict_typescript_calls_inventory -- --ignored
 
   clippy:
     strategy:
