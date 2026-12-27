@@ -55,7 +55,6 @@ impl TypeVisitor for Arguments {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct QueryArgs {
     args: Option<String>,
 }

@@ -31,6 +31,14 @@ for (const [path, transport] of [["rpc", http], ["plain", plain_http]]) {
   });
 }
 
+test("plain HTTP accepts base query parameters alongside positional arguments", async () => {
+  const base = `${process.env.QUBIT_TEST_ORIGIN}/plain?tenant=2`;
+  const api = build_client(plain_http(base));
+  assert.deepEqual(await api.read_page.query(1), { item: "book" });
+  assert.equal(await api.save_page.mutate(1), true);
+  assert.equal(await api["api.ping"].query(), true);
+});
+
 test("plain HTTP resolves dotted RPC names and keeps the original literal route", async () => {
   const base = `${process.env.QUBIT_TEST_ORIGIN}/plain`;
   const api = build_client(plain_http(base));

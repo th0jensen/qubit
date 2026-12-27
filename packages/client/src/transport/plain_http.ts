@@ -14,6 +14,11 @@ function decode(_key: string, value: unknown): unknown {
 
 /** Call an opt-in plain HTTP router mounted under the given path or absolute URL. */
 export function plain_http(base: string, options?: HttpOptions) {
+  // Keep relative paths relative, including when fetch runs outside a browser.
+  const [address = "", fragment = ""] = base.split(/(#.*)/s, 2);
+  const [root = "", search] = address.split(/\?(.*)/s, 2);
+  const prefix = root.replace(/\/$/, "");
+
   const send = async (
     verb: "GET" | "POST",
     id: string | number,
@@ -22,7 +27,6 @@ export function plain_http(base: string, options?: HttpOptions) {
   ): Promise<RpcResponse<unknown>> => {
     signal?.throwIfAborted();
     const path = payload.method.split(".").map(encodeURIComponent).join("/");
-    const url = `${base.replace(/\/$/, "")}/${path}`;
     // Keep unsafe JS numbers on Serde's floating-point path, even inside
     // objects. Integer parameters reject them; bigint still uses exact digits.
     const args = stringify(payload.params, null, undefined, [
@@ -32,10 +36,14 @@ export function plain_http(base: string, options?: HttpOptions) {
       },
     ]);
     if (args === undefined) throw new TypeError("Plain HTTP arguments must be JSON serializable");
+    const query = new URLSearchParams(search);
+    if (verb === "GET" && args !== "[]") query.set("args", args);
+    else query.delete("args");
+    const url = `${prefix}/${path}${query.size ? `?${query}` : ""}${fragment}`;
     const request = options?.fetch ?? fetch;
     const response =
       verb === "GET"
-        ? await request(args === "[]" ? url : `${url}?${new URLSearchParams({ args })}`, {
+        ? await request(url, {
             method: verb,
             signal,
             headers: { accept },

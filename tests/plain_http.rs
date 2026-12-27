@@ -724,6 +724,7 @@ async fn plain_routes_enforce_the_wire_contract() {
     for (verb, path, body) in [
         ("GET", "/rpc/catalog/lookup", ""),
         ("GET", "/rpc/catalog/lookup?args=oops", ""),
+        ("GET", "/rpc/ready?tenant=2&args=[]&args=[]", ""),
         ("GET", "/rpc/catalog/lookup?args=%5B42%5D", ""),
         ("POST", "/rpc/subtract", "[4]"),
         ("POST", "/rpc/subtract", r#"{"params":[9,2]}"#),

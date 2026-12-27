@@ -5,6 +5,24 @@ import { text } from 'node:stream/consumers';
 import test from 'node:test';
 import { build_client, plain_http, with_signal } from '../dist/index.js';
 
+test('plain HTTP adds the method before base query parameters on absolute and relative URLs', async () => {
+  for (const root of ['https://example.test/rpc', '/rpc', '../rpc']) {
+    const calls = [];
+    const api = build_client(plain_http(`${root}/?tenant=2&tag=a%2Bb&tag=c`, { fetch: async (url, init) => {
+      calls.push([init.method, url, init.body]);
+      return Response.json(true, { headers: { 'Content-Type': init.headers.accept } });
+    }}));
+    await api.foo.query('bar');
+    await api.catalog.save.mutate('bar');
+    await api.ready.query();
+    assert.deepEqual(calls, [
+      ['GET', `${root}/foo?tenant=2&tag=a%2Bb&tag=c&args=%5B%22bar%22%5D`, undefined],
+      ['POST', `${root}/catalog/save?tenant=2&tag=a%2Bb&tag=c`, '["bar"]'],
+      ['GET', `${root}/ready?tenant=2&tag=a%2Bb&tag=c`, undefined],
+    ]);
+  }
+});
+
 test('plain HTTP sends positional arguments and aborts only the selected call', { timeout: 5000 }, async t => {
   const server = createServer().listen(0, '127.0.0.1');
   await once(server, 'listening');
