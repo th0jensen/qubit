@@ -257,7 +257,7 @@ for (const queued of [true, false]) {
     await assert.rejects(drop, e => e === reason);
     if (queued) peer.dispatchEvent(new Event('open'));
     assert.deepEqual(peer.sent.map(p => p.params), queued ? [[{ signal: 'green' }]] : [['old'], [{ signal: 'green' }]]);
-    if (!queued) peer.message({ id: peer.sent[0].id, result: 'late' });
+    if (!queued) peer.message({ id: peer.sent[0].id, error: { code: -32000, message: 'late rejection' } });
     peer.message({ id: peer.sent.at(-1).id, result: 'current' });
     assert.equal(await keep, 'current');
     assert.equal(getEventListeners(controller.signal, 'abort').length, 0);

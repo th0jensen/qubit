@@ -11,6 +11,8 @@ import { type SocketOptions, create_promise_manager, create_socket, create_subsc
 export function ws(host: string, socket_options?: SocketOptions) {
   let subscriptions = create_subscription_manager();
   const requests = create_promise_manager();
+  // Includes queued calls and sent calls whose caller aborted before the peer replied.
+  let awaiting_reply = new Set<string | number>();
   let next_wire_id = 0;
   let closed: Error | undefined;
 
@@ -20,23 +22,16 @@ export function ws(host: string, socket_options?: SocketOptions) {
     (message, queued) => {
       if (message.type === "message") {
         subscriptions.handle(message);
-      } else if (
-        message.type === "error" &&
-        (typeof message.id !== "number" ||
-          !Number.isSafeInteger(message.id) ||
-          message.id < 0 ||
-          message.id >= next_wire_id ||
-          queued.has(message.id))
-      ) {
-        // The peer did not identify a call we issued. Its outcome (and that of
-        // other in-flight calls) is unknown; never guess or replay a mutation.
-        return new Error("WebSocket disconnected: cannot correlate RPC error", { cause: message.value });
-      } else {
+      } else if (message.id !== null && !queued.has(message.id) && awaiting_reply.delete(message.id)) {
         requests.resolve(message);
+      } else if (message.type === "error") {
+        // No outstanding request on this socket matches. Never guess or replay a mutation.
+        return new Error("WebSocket disconnected: cannot correlate RPC error", { cause: message.value });
       }
       return undefined;
     },
     (queued, error) => {
+      awaiting_reply = new Set(queued.keys());
       subscriptions.clear(error ?? new Error("WebSocket disconnected"));
       subscriptions = create_subscription_manager();
       requests.reject_all(error ?? new Error("WebSocket disconnected before a reply was received"), queued);
@@ -68,12 +63,15 @@ export function ws(host: string, socket_options?: SocketOptions) {
         : undefined,
     );
     const abort = () => {
-      socket.discard(wire_id);
+      if (socket.discard(wire_id)) awaiting_reply.delete(wire_id);
       requests.reject(wire_id, signal?.reason);
     };
     signal?.addEventListener("abort", abort, { once: true });
     const stop_setup = () => {
-      if (socket.discard(wire_id)) requests.reject(wire_id, setup_signal?.reason);
+      if (socket.discard(wire_id)) {
+        awaiting_reply.delete(wire_id);
+        requests.reject(wire_id, setup_signal?.reason);
+      }
     };
     setup_signal?.addEventListener("abort", stop_setup, { once: true });
     try {
@@ -88,8 +86,12 @@ export function ws(host: string, socket_options?: SocketOptions) {
       }
       if (scope?.stopping && !subscriptions.can_unsubscribe(scope)) throw new Error("Subscription ID was reused");
       setup_signal?.throwIfAborted();
-      if (!closed && !signal?.aborted) socket.send(wire_id, data);
+      if (!closed && !signal?.aborted) {
+        awaiting_reply.add(wire_id);
+        socket.send(wire_id, data);
+      }
     } catch (error) {
+      awaiting_reply.delete(wire_id);
       requests.reject(wire_id, error);
     }
     try {
@@ -114,6 +116,7 @@ export function ws(host: string, socket_options?: SocketOptions) {
     close: () => {
       if (closed) return;
       closed = new Error("Transport is closed");
+      awaiting_reply.clear();
       requests.reject_all(closed);
       subscriptions.clear();
       socket.close();

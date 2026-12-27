@@ -99,6 +99,39 @@ test('manual cleanup uses the subscribed method after accessing a sibling on the
   assert.equal(call.method, 'catalog.save');
 });
 
+test('an error for a previous socket resets the replacement without replaying its mutation', { timeout: 5000 }, async t => {
+  const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(peer, 'listening');
+  const transport = ws(`http://127.0.0.1:${peer.address().port}`);
+  t.after(() => { transport.close(); for (const s of peer.clients) s.terminate(); peer.close(); });
+  const api = commonjs.build_client(transport), frames = [];
+  const failure = { code: -32007, message: 'Server is busy' };
+  const [first] = await once(peer, 'connection');
+  first.on('message', raw => {
+    const { id, method } = JSON.parse(raw); frames.push([id, method]);
+    first.send(JSON.stringify({ jsonrpc: '2.0', id, result: true }));
+  });
+  assert.equal(await api.ready.query(), true);
+  const next = once(peer, 'connection'); first.terminate();
+  const [second] = await next;
+  second.on('message', raw => {
+    const { id, method } = JSON.parse(raw); frames.push([id, method]);
+    second.send(JSON.stringify({ jsonrpc: '2.0', id: frames[0][0], error: failure }));
+  });
+  const reconnect = once(peer, 'connection');
+  await assert.rejects(api.save.mutate(), e => {
+    assert.match(e.message, /disconnected/i); assert.deepEqual(e.cause, failure); return true;
+  });
+  const fresh = api.fresh.query();
+  const [third] = await reconnect;
+  third.on('message', raw => {
+    const { id, method } = JSON.parse(raw); frames.push([id, method]);
+    third.send(JSON.stringify({ jsonrpc: '2.0', id, result: method }));
+  });
+  assert.equal(await fresh, 'fresh');
+  assert.deepEqual(frames, [[0, 'ready'], [1, 'save'], [2, 'fresh']]);
+});
+
 for (const factory of [ws, multi]) {
   test(`${factory.name}: a null-ID error fails the connection without replaying sent work`, { timeout: 5000 }, async t => {
     const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
