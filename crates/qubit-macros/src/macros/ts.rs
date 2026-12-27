@@ -208,6 +208,37 @@ fn escape_rename(attrs: &mut Vec<Attribute>) {
     }
 }
 
+// ts-rs drops literal overrides from its dependency graph. Keep the same
+// presentation but expose the resolved field type, including Rust aliases.
+fn retain_number_override(attrs: &mut [Attribute]) {
+    for attr in attrs.iter_mut().filter(|a| a.path().is_ident("ts")) {
+        let mut args = Vec::new();
+        let mut changed = false;
+        let parsed = attr.parse_nested_meta(|meta| {
+            let path = &meta.path;
+            if !meta.input.peek(Token![=]) {
+                args.push(quote!(#path));
+                return Ok(());
+            }
+            let value: syn::Expr = meta.value()?.parse()?;
+            if path.is_ident("type")
+                && let syn::Expr::Lit(expr) = &value
+                && let syn::Lit::Str(ty) = &expr.lit
+                && ty.value().trim() == "number"
+            {
+                args.push(quote!(as = "::qubit::__private::NumberOverride<_>"));
+                changed = true;
+            } else {
+                args.push(quote!(#path = #value));
+            }
+            Ok(())
+        });
+        if parsed.is_ok() && changed {
+            *attr = parse_quote!(#[ts(#(#args),*)]);
+        }
+    }
+}
+
 fn prepare_fields(fields: &mut Fields, schema: bool, buffered: bool) {
     // Only Rust can resolve an alias to the primitive behind it.
     for field in fields.iter_mut() {
@@ -232,6 +263,10 @@ fn prepare_fields(fields: &mut Fields, schema: bool, buffered: bool) {
             field
                 .attrs
                 .push(parse_quote!(#[schemars(transform = ::qubit::__private::map_keys::<#ty>)]));
+        }
+        if has_ts_option(&field.attrs, &["type"]) && !has_ts_option(&field.attrs, &["inline", "as"])
+        {
+            retain_number_override(&mut field.attrs);
         }
         if has_ts_option(&field.attrs, &["as", "type", "skip", "flatten"]) {
             continue;

@@ -13,7 +13,15 @@ for (const id of [7n, large, 18446744073709551615n]) {
     if (quoted !== id || echoed['path\\key'] !== id - 1n || echoed['[a\\"b]'] !== id - 2n || echoed["user's\"id"] !== id - 3n)
         throw new Error("escaped property lost its key or bigint value");
 }
-const checkBoxes = async (client: typeof plain | ReturnType<typeof build_client<QubitServer>>) => {
+const checkNumbers = async (client: typeof plain | ReturnType<typeof build_client<QubitServer>>) => {
+    for (const count of [16777217, 1e50]) {
+        await client.order.mutate({ price: 7, count }).then(
+            () => { throw new Error("lossy overridden float"); },
+            error => { if (error.code !== -32602) throw error; },
+        );
+    }
+    const order = await client.order.mutate({ price: 7, count: 16777218 });
+    if (typeof order === "string" || order.count + 1 !== 16777219) throw new Error("wrong overridden float");
     const rounded = Object(Number("9007199254740993"));
     for (const call of [
         () => client.save_wide.mutate(rounded),
@@ -31,7 +39,12 @@ const checkBoxes = async (client: typeof plain | ReturnType<typeof build_client<
 };
 for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${origin}/rpc`)]) {
     const rpc = build_client<QubitServer>(transport);
-    await checkBoxes(rpc);
+    await checkNumbers(rpc);
+    const position = await rpc.position.query({ price: 7, count: maxSize >= large ? large : 9 });
+    // @ts-expect-error A number override does not make a usize safe for arithmetic.
+    if (false) position.count + 1;
+    if ((await rpc.position.query(position)).count !== (maxSize >= large ? large : 9))
+        throw new Error("wrong overridden offset");
     const [point, others] = await rpc.points.mutate({ x: 3, y: 7 }, { item: [{ x: 9, y: 11 }] });
     const sum: number = point.x + others.item[0].y;
     if (sum !== 14) throw new Error("wrong point widths");
@@ -164,7 +177,9 @@ for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${or
         transport.close();
     }
 }
-await checkBoxes(plain);
+await checkNumbers(plain);
+const position = await plain.position.query({ price: 7, count: 9 });
+if (position.count + 1 !== 10) throw new Error("wrong tagged offset");
 for (const n of [16777217, 1e50]) {
     await plain.reading.mutate({ kind: "V", id: 7, n, off: null }).then(
         () => { throw new Error("lossy tagged optional float"); },

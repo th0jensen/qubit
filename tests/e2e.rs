@@ -16,6 +16,18 @@ struct Batch {
 type Rate = f32;
 type Offset = usize;
 
+#[qubit::ts]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
+enum Quote {
+    Order {
+        price: f64,
+        #[ts(type = "number")]
+        count: Rate,
+    },
+    Label(String),
+}
+
 #[qubit::rpc_type]
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(untagged)]
@@ -569,6 +581,14 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
         format!("{x:?}:{y:?}")
     }
     #[qubit::handler(mutation)]
+    fn order(_ctx: (), row: Quote) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        match row {
+            Quote::Order { price, count } => format!("{price}:{count}"),
+            Quote::Label(label) => label,
+        }
+    }
+    #[qubit::handler(mutation)]
     fn inline_choice(_ctx: (), row: InlineChoice) -> String {
         WRITES.fetch_add(1, Ordering::SeqCst);
         match row {
@@ -606,6 +626,7 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
         .handler(scale)
         .handler(scales)
         .handler(mixed_scale)
+        .handler(order)
         .handler(inline_choice)
         .handler(optional_reading)
         .handler(nested_readings)
@@ -629,6 +650,17 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
     }
     for params in ["-2,7", "-20000,9007199254740993"] {
         cases.push(("typed", params.to_owned(), Some(params.to_owned())));
+    }
+    for (count, expected) in [
+        ("16777217", None),
+        ("1e50", None),
+        ("16777218", Some("7:16777218")),
+    ] {
+        cases.push((
+            "order",
+            format!(r#"{{"price":7,"count":{count}}}"#),
+            expected.map(str::to_owned),
+        ));
     }
     for (n, expected) in [
         ("16777217", None),
@@ -1558,6 +1590,24 @@ async fn strict_typescript_bindings() {
         (point, others)
     }
 
+    static ORDER_WRITES: AtomicUsize = AtomicUsize::new(0);
+    #[qubit::handler(mutation)]
+    fn order(_ctx: (), row: Quote) -> Quote {
+        ORDER_WRITES.fetch_add(1, Ordering::SeqCst);
+        row
+    }
+    #[qubit::rpc_type]
+    #[derive(Clone, serde::Deserialize, serde::Serialize)]
+    struct Position {
+        price: f64,
+        #[ts(rename = "count", type = "number")]
+        #[serde(rename = "count")]
+        offset: Offset,
+    }
+    #[qubit::handler(query)]
+    fn position(_ctx: (), row: Position) -> Position {
+        row
+    }
     static CHOICE_WRITES: AtomicUsize = AtomicUsize::new(0);
     #[qubit::handler(mutation)]
     fn replay_choice(_ctx: (), row: InlineChoice) -> InlineChoice {
@@ -1697,6 +1747,8 @@ async fn strict_typescript_bindings() {
         )
         .handler(numbers)
         .handler(points)
+        .handler(order)
+        .handler(position)
         .handler(replay_choice)
         .handler(reading)
         .handler(samples)
@@ -1807,6 +1859,7 @@ async fn strict_typescript_bindings() {
     // Each client saves a safe box and two exact bigints, never a rounded box.
     assert_eq!(ID_WRITES.load(Ordering::SeqCst), 12);
     assert_eq!(WIDE_WRITES.load(Ordering::SeqCst), 4);
+    assert_eq!(ORDER_WRITES.load(Ordering::SeqCst), 4);
     assert_eq!(READING_WRITES.load(Ordering::SeqCst), 7);
     // One tagged call, plus an exact offset and its replay per JSON-RPC client.
     assert_eq!(

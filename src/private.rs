@@ -14,6 +14,27 @@ pub use qubit_macros::{CheckTypeScriptNames, restore_fields};
 #[derive(ts_rs::TS)]
 pub struct Transparent<T>(pub T);
 
+// Literal overrides can describe foreign fields without a TS implementation.
+// The marker's TypeId preserves T without requiring T: TS or exporting it.
+pub struct NumberOverride<T: ?Sized>(std::marker::PhantomData<T>);
+
+impl<T: ?Sized> ts_rs::TS for NumberOverride<T> {
+    type WithoutGenerics = NumberOverride<ts_rs::Dummy>;
+    type OptionInnerType = Self;
+
+    fn name(_: &ts_rs::Config) -> String {
+        "number".into()
+    }
+
+    fn inline(cfg: &ts_rs::Config) -> String {
+        Self::name(cfg)
+    }
+}
+
+impl<T: ts_rs::IsOption> ts_rs::IsOption for NumberOverride<T> {
+    type Inner = NumberOverride<T::Inner>;
+}
+
 // ts-rs visits only transitive dependencies for inline fields. Containers
 // report their inner types separately through visit_generics, recursively.
 pub struct Inline<T: ?Sized, const BUFFERED: bool = false>(std::marker::PhantomData<T>);

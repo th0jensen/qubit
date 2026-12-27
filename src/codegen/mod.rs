@@ -261,7 +261,30 @@ impl TypeVisitor for NumberFields {
 
 impl TypeVisitor for NumericTypes {
     fn visit<T: TS + ?Sized + 'static>(&mut self) {
+        use crate::__private::NumberOverride;
+
         if !self.seen.insert(TypeId::of::<T>()) {
+            return;
+        }
+        if TypeId::of::<T::WithoutGenerics>() == TypeId::of::<NumberOverride<ts_rs::Dummy>>() {
+            // A literal override needs no TS implementation. Recover the Rust
+            // scalar identity, and treat unknown wrappers conservatively even
+            // when a sibling has a known width.
+            use std::num::*;
+            macro_rules! scalar {
+                ($($ty:ty),*) => {$(
+                    if TypeId::of::<T>() == TypeId::of::<NumberOverride<$ty>>() {
+                        self.seen.insert(TypeId::of::<$ty>());
+                        return;
+                    }
+                )*};
+            }
+            scalar!(f32, f64, usize, isize, NonZeroUsize, NonZeroIsize);
+            scalar!(u8, i8, u16, i16, u32, i32);
+            scalar!(
+                NonZeroU8, NonZeroI8, NonZeroU16, NonZeroI16, NonZeroU32, NonZeroI32
+            );
+            self.opaque_number = true;
             return;
         }
         let cfg = ts_rs::Config::default();

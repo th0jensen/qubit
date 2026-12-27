@@ -261,8 +261,10 @@ subscription items. A `u64` can arrive as `7` or `9007199254740993n`. The genera
 flags results containing `usize` or `isize`, or where numeric metadata is missing.
 Repeated `u32` or `f64` fields alone stay `number`. Use `#[qubit::ts]` or
 `#[qubit::rpc_type]` to retain numeric widths through inline aliases and nested
-containers such as `Option<f32>` and `Vec<Option<usize>>`. A bare ts-rs derive can hide an inline
-`usize` beside a `u32`. The client widens all numeric fields in flagged results. For integer
+containers such as `Option<f32>` and `Vec<Option<usize>>`. With these derives,
+`#[ts(type = "number")]` on a field still preserves Rust's `f32` input checks and
+`usize` range. A bare ts-rs derive can hide an inline or overridden `usize` beside
+a `u32`. The client widens all numeric fields in flagged results. For integer
 arithmetic, use `BigInt(value) + 1n` or narrow first with `typeof value === "bigint"`.
 Convert bigints to strings before calling `JSON.stringify`.
 Pass `plain_http(url)` directly to retain the tagged transport's precise wide integer types.
