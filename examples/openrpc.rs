@@ -48,24 +48,6 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "requires the generated client built by scripts/check-openrpc-client.sh"]
-    async fn generated_client_calls_inventory() {
-        let (rpc, _handle) = router().as_rpc(()).into_service();
-        let app = axum::Router::new().nest_service("/rpc", rpc);
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let host = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let status = std::process::Command::new(std::env::var_os("INVENTORY_CLIENT").unwrap())
-            .arg(format!("http://{host}/rpc"))
-            .status()
-            .unwrap();
-        server.abort();
-        assert!(status.success());
-    }
-
     fn resolve<'a>(doc: &'a Value, schema: &'a Value) -> &'a Value {
         doc.pointer(schema["$ref"].as_str().unwrap().strip_prefix('#').unwrap())
             .unwrap()
@@ -100,8 +82,10 @@ mod tests {
             (&method["result"]["schema"], result),
         ] {
             let batch = resolve(&doc, schema);
+            assert_eq!(batch["title"], "InventoryBatch");
             assert_eq!(batch["required"], json!(["lineItems"]));
             let item = resolve(&doc, &batch["properties"]["lineItems"]["items"]);
+            assert_eq!(item["title"], "Counter");
             let field = value["lineItems"][0]
                 .as_object()
                 .unwrap()

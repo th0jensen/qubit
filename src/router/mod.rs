@@ -3,7 +3,7 @@
 
 mod codegen;
 #[cfg(feature = "openrpc")]
-pub(crate) mod openrpc;
+mod openrpc;
 #[cfg(not(target_arch = "wasm32"))]
 mod plain_http;
 mod rpc;
