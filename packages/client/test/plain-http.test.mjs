@@ -11,10 +11,12 @@ test('reserved plugin names fail before any operation can dispatch', async () =>
     const { id, method } = JSON.parse(init.body); calls.push(method);
     return Response.json({ jsonrpc: '2.0', id, result: true });
   } });
-  for (const name of ['query', 'mutate', 'subscribe', 'bind', 'call', 'apply']) {
+  for (const name of ['query', 'mutate', 'subscribe', 'bind', 'call', 'apply', 'then']) {
     assert.throws(() => build_client(transport, { [name]: () => 'plugin key' }), new RegExp(`reserved.*${name}`, 'i'));
   }
   const api = build_client(transport, { key: path => path.join('/') });
+  const { catalog } = api;
+  assert.equal(await Promise.resolve(catalog), catalog);
   assert.equal(api.catalog.mutate.key(), 'catalog/mutate');
   assert.deepEqual(calls, []);
   const write = api.catalog.mutate.mutate;
@@ -22,7 +24,8 @@ test('reserved plugin names fail before any operation can dispatch', async () =>
   assert.equal(await write.call(null), true);
   assert.equal(await write.apply(null, []), true);
   assert.equal(await api.catalog.mutate.bind.mutate(), true);
-  assert.deepEqual(calls, ['catalog.mutate', 'catalog.mutate', 'catalog.mutate', 'catalog.mutate.bind']);
+  assert.equal(await catalog.then.mutate(), true);
+  assert.deepEqual(calls, ['catalog.mutate', 'catalog.mutate', 'catalog.mutate', 'catalog.mutate.bind', 'catalog.then']);
 });
 
 for (const factory of [plain_http, http]) {

@@ -34,6 +34,13 @@ build_client(http("/rpc"), { call: () => "plugin key" });
 build_client(http("/rpc"), { apply: () => "plugin key" });
 extended.save.mutate.bind(null)() satisfies Promise<boolean>;
 
+declare const thenPlugin: { then: () => string };
+// @ts-expect-error: a then plugin would make namespaces thenable
+build_client(http("/rpc"), thenPlugin);
+const { catalog } = build_client<{ catalog: { then: Mutation<[], boolean> } }>(http("/rpc"));
+Promise.resolve(catalog) satisfies Promise<typeof catalog>;
+catalog.then.mutate() satisfies Promise<boolean>;
+
 declare const dynamic: Record<string, () => string>;
 const dynamicClient = build_client<Server, typeof dynamic>(http("/rpc"), dynamic);
 dynamicClient.save.mutate() satisfies Promise<boolean>;

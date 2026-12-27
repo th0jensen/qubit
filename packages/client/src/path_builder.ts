@@ -9,13 +9,14 @@ export type HandlerFn<TArgs extends any[], TReturn> = (path: string[], ...args: 
  */
 type StripPath<F> = F extends HandlerFn<infer TArgs, infer TReturn> ? (...args: TArgs) => TReturn : never;
 
-export const reserved_plugin_names = ["query", "mutate", "subscribe", "bind", "call", "apply"] as const;
+export const reserved_plugin_names = ["query", "mutate", "subscribe", "bind", "call", "apply", "then"] as const;
 type HandlerMap = Record<string, HandlerFn<any[], any>>;
 // A string index signature alone cannot prove that a plugin exists at a particular key.
 export type PluginKey<K> = string extends K ? never : K extends (typeof reserved_plugin_names)[number] ? never : K;
 
 /**
- * Plugins take the path as their first argument and cannot shadow RPC operations or native call methods.
+ * Plugins take the path as their first argument. They cannot shadow RPC operations or native call methods,
+ * or make a route thenable.
  */
 export type Plugins = HandlerMap & { [K in (typeof reserved_plugin_names)[number]]?: never };
 
