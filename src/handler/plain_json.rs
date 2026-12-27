@@ -408,12 +408,7 @@ impl Bindings {
                 if wide && variants.contains(&"number") {
                     return None;
                 }
-                if !wide
-                    && !text.contains(['.', 'e', 'E'])
-                    && !text
-                        .parse::<i64>()
-                        .is_ok_and(|i| i.unsigned_abs() < 1 << 53)
-                {
+                if !wide && super::plain_input::unsafe_integer(text) {
                     floats.push(text);
                 }
             }
@@ -552,7 +547,13 @@ impl<'a, S: Serializer> Serializer for FieldSerializer<'a, S> {
     }
     fn serialize_f32(self, v: f32) -> Result<Self::Ok, Self::Error> {
         self.check_float(v.is_finite())?;
-        self.0.serialize_f32(v)
+        // Above 2^24 the shortest f32 decimal may name a different integer
+        // in JavaScript. Widen exactly so the client can replay that integer.
+        if v.abs() >= (1u32 << f32::MANTISSA_DIGITS) as f32 {
+            self.0.serialize_f64(v.into())
+        } else {
+            self.0.serialize_f32(v)
+        }
     }
     fn serialize_f64(self, v: f64) -> Result<Self::Ok, Self::Error> {
         self.check_float(v.is_finite())?;

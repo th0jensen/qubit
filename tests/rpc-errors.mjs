@@ -2,6 +2,23 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { build_client, http, multi, plain_http, ws } from "../packages/client/dist/index.js";
 
+for (const factory of [http, ws, plain_http]) {
+  test(`${factory.name}: f32 results replay without rounding integer arguments`, async t => {
+    const path = factory === plain_http ? "plain" : "rpc";
+    const transport = factory(`${process.env.QUBIT_TEST_ORIGIN}/${path}`);
+    t.after(() => transport.close?.());
+    const echo = build_client(transport).echo_f32.mutate;
+    for (const n of [0.1, 16777216, 16777218, 10000000000, 10000001024, 10000002048, -10000001024, Math.fround(1e30)]) {
+      const result = await echo(n);
+      assert.equal(result, n);
+      assert.equal(await echo(result), n);
+    }
+    for (const n of [16777217, 10000001000, 10000001023, 10000001025, -10000001025, 1e50, -1e50]) {
+      await assert.rejects(echo(n), { code: -32602 });
+    }
+  });
+}
+
 for (const [path, transport] of [["rpc", http], ["plain", plain_http]]) {
   test(`${path}: opt-in errors reject and ordinary Result remains data`, async () => {
     const statuses = [];

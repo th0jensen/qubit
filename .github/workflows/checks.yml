@@ -56,6 +56,7 @@ jobs:
         if: ${{ matrix.dir == 'packages/client' }}
         run: |
           cargo test --locked --test e2e --test websocket -- --include-ignored
+          cargo test --locked --features serde_json/arbitrary_precision --test e2e typescript_client_errors -- --ignored
           cargo test --locked --features openrpc --example openrpc strict_typescript_calls_inventory -- --ignored
 
   clippy:

@@ -148,12 +148,16 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
     let router = Router::new().handler(save).handler(nested).handler(typed);
     let (service, _handle) = router.as_rpc(()).into_service();
     let app = axum::Router::new().fallback_service(service);
+    let plain = router.as_plain_http(());
     #[cfg(feature = "workers")]
     let worker = router.as_rpc(()).into_unary();
     let precise = Number::from_u128(u128::MAX).is_some();
     let limits = format!("{},{}", i128::MIN, u128::MAX);
     let mut cases = vec![("typed", limits.clone(), Some(limits))];
     for (token, fits) in [
+        ("9007199254740993", true),
+        ("9007199254740992", true),
+        ("-9007199254740993", true),
         ("-9223372036854775809", false),
         ("-9223372036854775808", true),
         ("18446744073709551615", true),
@@ -163,7 +167,9 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
         ("1.25", true),
     ] {
         let exact = fits || precise;
+        let field = format!(r#"{{"n":{token}}}"#);
         let object = format!(r#"{{"rows":[null,{{"n":{token}}}]}}"#);
+        cases.push(("save", field.clone(), exact.then_some(field)));
         cases.push(("save", token.to_owned(), exact.then(|| token.to_owned())));
         cases.push(("save", object.clone(), exact.then_some(object)));
         cases.push((
@@ -200,6 +206,35 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
         check(before, std::str::from_utf8(&bytes).unwrap());
         #[cfg(feature = "workers")]
         check(WRITES.load(Ordering::SeqCst), &worker.call(&input).await);
+        for (accept, prefix) in [
+            ("application/json", ""),
+            ("application/vnd.qubit.tagged+json", "s"),
+        ] {
+            let before = WRITES.load(Ordering::SeqCst);
+            let req = Request::post(format!("/{method}"))
+                .header("content-type", "application/json")
+                .header("accept", accept)
+                .body(Body::from(format!("[{params}]")))
+                .unwrap();
+            let response = plain.clone().oneshot(req).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 2048)
+                .await
+                .unwrap();
+            let reply: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                WRITES.load(Ordering::SeqCst) - before,
+                usize::from(expected.is_some()),
+                "{accept} {input}: {reply}"
+            );
+            if let Some(value) = &expected {
+                assert_eq!(status, 200);
+                assert_eq!(reply, format!("{prefix}{value}"), "{accept} {input}");
+            } else {
+                assert_eq!(status, 400);
+                assert_eq!(reply["code"], -32602);
+            }
+        }
     }
 }
 
@@ -866,6 +901,10 @@ async fn only_opted_in_errors_leave_the_result_envelope() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Node.js 24+ and a built workspace client"]
 async fn typescript_client_errors() {
+    #[qubit::handler(mutation)]
+    fn echo_f32(_ctx: (), value: f32) -> f32 {
+        value
+    }
     #[qubit::handler(query)]
     fn echo_u64(_ctx: (), value: u64) -> u64 {
         value
@@ -1107,6 +1146,7 @@ async fn typescript_client_errors() {
         .handler(override_row)
         .handler(named_rows)
         .handler(echo_u64)
+        .handler(echo_f32)
         .handler(integers)
         .handler(echo_mixed);
     let bindings = router

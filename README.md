@@ -200,12 +200,15 @@ produce infinity or round an integer token (`-32602` before the handler runs). F
 example, a generated `{ index: usize, amount: f64 }` argument can accept `bigint` in
 both fields. On a 64-bit server, JSON-RPC accepts `9007199254740993n` for `index` but
 rejects it for `amount`. `9007199254740994n` is exactly representable in `f64`.
+Qubit sends large `f32` results with enough digits for JavaScript to replay the same
+integer. For example, `10000001024` returns as `10000001024`, not `10000001000`.
 Decimal and exponent inputs still use floating-point arithmetic: `1e50` fits `f64`
 but overflows `f32`. Plain HTTP reserves the `e0` suffix on large integer digits
 for its normalized integer check. Use concrete float fields: custom deserializers
 and Serde variants that buffer values before choosing a type control their own casts.
 
-For native and Worker JSON-RPC, `serde_json::Value` and `Number` arguments accept integer
+For native and Worker JSON-RPC and both plain HTTP formats, `serde_json::Value` and
+`Number` arguments accept integer
 tokens from `-9223372036854775808` through `18446744073709551615` by default. Outside
 that range, even inside arrays or objects, Qubit returns `-32602` before the handler runs.
 Use `i128` or `u128` fields for wider integers, or enable `serde_json/arbitrary_precision`
@@ -284,9 +287,9 @@ It can affect untagged enums, internally tagged payloads and flattened fields, e
 in a list. It includes large JavaScript numbers restored to exponent form by the typed router.
 
 Directly typed fields such as `f64`, `u128`, `serde_json::Number` and `serde_json::Value`
-still use their normal decoders. Without `arbitrary_precision`, ordinary arguments retain
-serde_json's usual floating-point precision. Neither mode can recover digits a client already
-rounded. JSON-RPC uses the [numeric argument rules above](#json-rpc-numbers-checkout).
+follow the [numeric argument rules above](#json-rpc-numbers-checkout). Both plain HTTP
+formats preserve integer digits in nested JSON, even when the tagged router adds `e0`
+to guard pointer-sized fields. Neither mode can recover digits a client already rounded.
 
 To accept these inputs on native plain HTTP, wrap the **handler argument** in `Plain<T>`
 and implement `FromPlainHttp` for `T`. Keep the original derives and client types. This

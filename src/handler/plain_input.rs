@@ -105,6 +105,27 @@ struct Mode {
     depth: u8,
 }
 
+pub(super) fn unsafe_integer(token: &str) -> bool {
+    !token.contains(['.', 'e', 'E'])
+        && !token
+            .parse::<i64>()
+            .is_ok_and(|n| n.unsigned_abs() < 1 << 53)
+}
+
+impl Mode {
+    // Bindings::prepare appends e0 so unsafe integers cannot enter usize.
+    // Once Serde identifies a float or JSON destination, use the original digits.
+    fn original_number(self, raw: &str) -> &str {
+        if self.plain
+            && let Some(digits) = raw.strip_suffix("e0")
+            && unsafe_integer(digits)
+        {
+            return digits;
+        }
+        raw
+    }
+}
+
 struct Guard<T>(T, Mode);
 
 macro_rules! forward {
@@ -118,23 +139,17 @@ macro_rules! forward {
 macro_rules! checked_float {
     ($method:ident, $ty:ty, $visit:ident) => {
         fn $method<V: Visitor<'de>>(self, v: V) -> Result<V::Value, D::Error> {
-            let raw = <&RawValue>::deserialize(self.0)?.get();
+            let token = <&RawValue>::deserialize(self.0)?;
+            let raw = self.1.original_number(token.get());
             let value = raw.parse::<$ty>().map_err(de::Error::custom)?;
             if !value.is_finite() {
                 return Err(de::Error::custom("float outside finite range"));
             }
-            // Bindings::prepare appends e0 to large plain HTTP integers so
-            // usize rejects them. Keep checking the original digits here.
-            let digits = if self.1.plain && value.abs() >= (1u64 << 53) as $ty {
-                raw.strip_suffix("e0").unwrap_or(raw)
-            } else {
-                raw
-            };
             // Above the contiguous integer range, compare the actual digits.
             // A cast back to an integer can saturate and hide rounding at MAX.
             if value.abs() >= (1u64 << <$ty>::MANTISSA_DIGITS) as $ty
-                && !digits.contains(['.', 'e', 'E'])
-                && format!("{value:.0}") != digits
+                && !raw.contains(['.', 'e', 'E'])
+                && format!("{value:.0}") != raw
             {
                 return Err(de::Error::custom(
                     "integer not exactly representable as a float",
@@ -161,19 +176,26 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<D> {
         // A downstream dependency can enable arbitrary_precision independently.
         let id = typeid::of::<V::Value>();
         let precise = Number::from_u128(u128::MAX).is_some();
-        if (precise && (id == typeid::of::<Number>() || id == typeid::of::<Value>()))
-            || (!precise && self.1.plain)
-        {
+        let json = id == typeid::of::<Number>() || id == typeid::of::<Value>();
+        // Plain JSON needs a recursive walk even with arbitrary precision:
+        // a nested integer may carry the router's e0 marker. Leave default
+        // plain Serde buffering alone when the destination isn't JSON.
+        if (precise && json && !self.1.plain) || (!precise && !json && self.1.plain) {
             return self.0.deserialize_any(v);
         }
         let raw = <&RawValue>::deserialize(self.0)?.get();
+        let raw = if json {
+            self.1.original_number(raw)
+        } else {
+            raw
+        };
         let d = &mut serde_json::Deserializer::from_str(raw);
         match raw.as_bytes()[0] {
             b'{' | b'[' if self.1.depth >= 127 => {
                 return Err(de::Error::custom("recursion limit exceeded"));
             }
             b'{' | b'[' => d.deserialize_any(Guard(v, Mode { depth: self.1.depth + 1, ..self.1 })),
-            b'-' | b'0'..=b'9' => {
+            b'-' | b'0'..=b'9' if !(precise && json) => {
                 // Typed i128/u128 fields never use deserialize_any. Other wide
                 // integers become floats by default or private maps with precision.
                 let wide = raw.parse::<u64>().is_err() && raw.parse::<i64>().is_err();
