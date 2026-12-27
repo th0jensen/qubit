@@ -3,7 +3,42 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { text } from 'node:stream/consumers';
 import test from 'node:test';
-import { build_client, plain_http, with_signal } from '../dist/index.js';
+import { build_client, http, plain_http, with_signal } from '../dist/index.js';
+
+for (const factory of [plain_http, http]) {
+  test(`${factory.name}: a saved namespace keeps repeated, sibling and concurrent calls independent`, async t => {
+    const writes = [];
+    const handlers = {
+      'GET catalog.lookup': value => value + 10,
+      'POST catalog.save': value => { writes.push(['save', value]); return value; },
+      'POST catalog.lookup.save': value => { writes.push(['decoy', value]); return value; },
+    };
+    const server = createServer(async (req, res) => {
+      const url = new URL(req.url, 'http://localhost');
+      const plain = url.pathname !== '/rpc';
+      const payload = plain ? {
+        method: url.pathname.slice(1).split('/').join('.'),
+        params: JSON.parse(req.method === 'GET' ? url.searchParams.get('args') : await text(req)),
+      } : JSON.parse(req.method === 'GET' ? decodeURIComponent(url.searchParams.get('input')) : await text(req));
+      const result = handlers[`${req.method} ${payload.method}`]?.(...payload.params) ?? -1;
+      res.setHeader('Content-Type', plain ? req.headers.accept : 'application/json');
+      res.end(JSON.stringify(plain ? result : { jsonrpc: '2.0', id: payload.id, result }));
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => { server.close(); server.closeAllConnections(); });
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const catalog = build_client(factory(factory === http ? `${base}/rpc` : base), { leaf: path => path.pop() }).catalog;
+    assert.equal(await catalog.lookup.query(1), 11);
+    assert.equal(await catalog.save.mutate(2), 2);
+    assert.deepEqual(writes, [['save', 2]]); // The decoy returns the same result but writes elsewhere.
+    const procedure = catalog.lookup;
+    assert.equal(procedure.leaf(), 'lookup'); // Plugins may modify their own path argument.
+    const lookup = procedure.query;
+    const save = catalog.save.mutate;
+    assert.deepEqual(await Promise.all([lookup(3), save(4), lookup(5), catalog.lookup.query(6)]), [13, 4, 15, 16]);
+    assert.deepEqual(writes, [['save', 2], ['save', 4]]);
+  });
+}
 
 test('plain HTTP adds the method before base query parameters on absolute and relative URLs', async () => {
   for (const root of ['https://example.test/rpc', '/rpc', '../rpc']) {

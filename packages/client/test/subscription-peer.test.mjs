@@ -5,6 +5,34 @@ import { WebSocketServer } from 'ws';
 import commonjs from '../dist/index.cjs';
 import { ws, multi } from '../dist/index.js';
 
+test('manual cleanup uses the subscribed method after accessing a sibling on the saved namespace', { timeout: 5000 }, async t => {
+  const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(peer, 'listening');
+  const transport = ws(`http://127.0.0.1:${peer.address().port}`);
+  t.after(() => { transport.close(); for (const s of peer.clients) s.terminate(); peer.close(); });
+  const [socket] = await once(peer, 'connection');
+  const catalog = commonjs.build_client(transport).catalog;
+  const setup = once(socket, 'message');
+  const stop = catalog.watch.subscribe(() => {});
+  const [raw] = await setup;
+  const { method, id } = JSON.parse(raw);
+  assert.equal(method, 'catalog.watch');
+  const sibling = catalog.save.mutate;
+  socket.send(JSON.stringify({ jsonrpc: '2.0', id, result: 7 }));
+  const cleanup = once(socket, 'message');
+  stop();
+  const [last] = await cleanup;
+  const request = JSON.parse(last);
+  assert.deepEqual([request.method, request.params], ['catalog.watch_unsub', [7]]);
+  const saved = once(socket, 'message');
+  const result = sibling('x');
+  const [mutation] = await saved;
+  const call = JSON.parse(mutation);
+  socket.send(JSON.stringify({ jsonrpc: '2.0', id: call.id, result: true }));
+  assert.equal(await result, true);
+  assert.equal(call.method, 'catalog.save');
+});
+
 for (const factory of [ws, multi]) {
   test(`${factory.name}: buffered items and legacy terminals survive delayed setup`, { timeout: 5000 }, async t => {
     const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });

@@ -38,13 +38,13 @@ function proxy_builder<T, TOut extends Record<any, any>>(builder: (property: str
  * Converts an object of raw handlers into handlers suitable for end-users. It requires a
  * reference to the path array which will be captured by all handlers.
  */
-function wrap_handlers<THandlers extends Plugins>(handlers: THandlers, path: string[]): Handlers<THandlers> {
+function wrap_handlers<THandlers extends Plugins>(handlers: THandlers, path: readonly string[]): Handlers<THandlers> {
   const wrapped: Partial<Handlers<THandlers>> = {};
 
   for (const [key, handler] of Object.entries(handlers)) {
     // @ts-ignore: Indexing into wrapped object with known key
     wrapped[key] = (...args: unknown[]) => {
-      return handler(path, ...args);
+      return handler([...path], ...args);
     };
   }
 
@@ -58,16 +58,8 @@ function wrap_handlers<THandlers extends Plugins>(handlers: THandlers, path: str
  * provided.
  */
 export function create_path_builder<TOut, THandlers extends Plugins>(handlers: THandlers): TOut {
-  return proxy_builder((property) => {
-    const path = [];
-
-    // If the accessed property isn't a string, just skip adding it to the path
-    if (typeof property === "string") {
-      path.push(property);
-    }
-
-    // Build the underlying proxy from the user's handlers
-    const proxy = new Proxy(wrap_handlers(handlers, path), {
+  function branch(path: readonly string[]): Handlers<THandlers> {
+    return new Proxy(wrap_handlers(handlers, path), {
       get: (target, property, proxy) => {
         // If the accessed property wasn't a string, ignore it.
         if (typeof property !== "string") {
@@ -80,12 +72,10 @@ export function create_path_builder<TOut, THandlers extends Plugins>(handlers: T
           return target[property];
         }
 
-        // Track this item in the path and continue
-        path.push(property);
-        return proxy;
+        return branch([...path, property]);
       },
     });
+  }
 
-    return proxy;
-  });
+  return proxy_builder((property) => branch(typeof property === "string" ? [property] : []));
 }
