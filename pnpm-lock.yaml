@@ -227,7 +227,7 @@ importers:
   packages/svelte:
     dependencies:
       '@qubit-rs/client':
-        specifier: workspace:*
+        specifier: workspace:^
         version: link:../client
     devDependencies:
       '@sveltejs/adapter-auto':

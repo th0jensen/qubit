@@ -72,6 +72,7 @@ jobs:
       - uses: pnpm/setup@v2
         with:
           cache: true
+          runtime: ${{ matrix.dir == 'packages/svelte' && 'node@24' || '' }}
       - name: Build client package
         run: pnpm build
         working-directory: packages/client
