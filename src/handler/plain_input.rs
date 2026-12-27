@@ -2,7 +2,10 @@
 //! passed to deserialize_any can instead look like a one-entry string map.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use std::marker::PhantomData;
-use std::{cell::OnceCell, fmt};
+use std::{
+    cell::{OnceCell, RefCell},
+    fmt,
+};
 
 use serde::{
     Deserialize, Deserializer,
@@ -87,19 +90,48 @@ impl<'de, T: Deserialize<'de> + TS + 'static, const PLAIN_HTTP: bool> Deserializ
 {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let raw = <&RawValue>::deserialize(d)?.get();
-        let exact = OnceCell::new();
+        let floats = OnceCell::new();
+        let candidates = RefCell::new(Vec::new());
         let mode = Mode {
             plain: PLAIN_HTTP,
             depth: 0,
-            exact: &|token| {
-                exact
-                    .get_or_init(|| super::plain_json::Bindings::buffered_numbers::<T>(raw))
-                    .contains(&token.as_ptr())
+            probe: None,
+            check: &|token, value| {
+                let &(narrow, float) = floats.get_or_init(crate::codegen::buffered_floats::<T>);
+                if !narrow && (!float || !unsafe_integer(token) || format!("{value:.0}") == token) {
+                    return true;
+                }
+                // Already a float: no integer destination could accept it.
+                if token.contains(['.', 'e', 'E']) {
+                    return false;
+                }
+                candidates.borrow_mut().push(token.as_ptr());
+                true
             },
         };
-        T::deserialize(Guard(&mut serde_json::Deserializer::from_str(raw), mode))
-            .map(Self)
-            .map_err(de::Error::custom)
+        let decode =
+            |mode| T::deserialize(Guard(&mut serde_json::Deserializer::from_str(raw), mode));
+        let argument = decode(mode).map_err(de::Error::custom)?;
+        // Serde accepts aliases and positional records that TS does not expose.
+        // Replay one suspect integer at a time as a float: integer destinations
+        // reject that representation, whereas any viable float path accepts it.
+        // Changing multiple tokens together could mask a lossy field behind a
+        // required integer. Bound the total work for adversarial mixed arrays.
+        let candidates = candidates.borrow();
+        if candidates.len().saturating_mul(raw.len()) > 16 * 1024 * 1024 {
+            return Err(de::Error::custom("too many ambiguous buffered numbers"));
+        }
+        for &token in candidates.iter() {
+            if decode(Mode {
+                probe: Some(token),
+                ..mode
+            })
+            .is_ok()
+            {
+                return Err(de::Error::custom("lossy buffered integer"));
+            }
+        }
+        Ok(Self(argument))
     }
 }
 
@@ -110,7 +142,8 @@ impl<'de, T: Deserialize<'de> + TS + 'static, const PLAIN_HTTP: bool> Deserializ
 struct Mode<'a> {
     plain: bool,
     depth: u8,
-    exact: &'a dyn Fn(&str) -> bool,
+    probe: Option<*const u8>,
+    check: &'a dyn Fn(&str, f64) -> bool,
 }
 
 pub(super) fn unsafe_integer(token: &str) -> bool {
@@ -223,10 +256,13 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<'_, D> {
                         // Keep serde_json's decimal rounding for buffered data.
                         serde_json::from_str::<f64>(raw).map_err(de::Error::custom)?
                     };
+                    if self.1.probe == Some(raw.as_ptr()) {
+                        return v.visit_f64(value);
+                    }
                     let n = value as f32;
                     let rounds = integer && n.abs() >= (1u32 << f32::MANTISSA_DIGITS) as f32
                         && format!("{n:.0}") != digits;
-                    if !value.is_finite() || ((!n.is_finite() || rounds) && !(self.1.exact)(digits)) {
+                    if !value.is_finite() || (self.1.probe.is_none() && (!n.is_finite() || rounds) && !(self.1.check)(raw, value)) {
                         return Err(de::Error::custom(
                             "lossy buffered number; use a concrete numeric field",
                         ));

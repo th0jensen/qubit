@@ -206,10 +206,15 @@ Decimal and exponent inputs still use floating-point arithmetic: `1e50` fits `f6
 but overflows `f32`. Plain HTTP reserves the `e0` suffix on large integer digits
 for its normalized integer check. Custom decoders must validate their own casts.
 
-Serde can buffer a number before choosing a variant or a flattened field. Qubit
-checks it before Serde loses the original digits. If the binding cannot rule out
-`f32`, Qubit can reject an integer like `16777217` even when the eventual field
-is `f64` or JSON. Use directly typed fields to avoid this ambiguity.
+Serde can buffer a number before choosing a variant or a flattened field. A
+positional record or a field alias can match a different variant than the
+TypeScript shape suggests. When a buffered integer could round, Qubit tries
+decoding the argument again with just that token presented as a float. If Serde
+accepts it, Qubit rejects the ambiguous request without calling the handler.
+This can reject `16777217` in `f64` or JSON when `f32` is also possible.
+Keep custom deserializers free of side effects. Use directly typed fields for
+large batches: Qubit rejects arguments requiring more than 16 MiB of replay
+work (argument bytes × suspect integer count).
 
 For native and Worker JSON-RPC and both plain HTTP formats, `serde_json::Value` and
 `Number` arguments accept integer

@@ -152,6 +152,7 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
         Transfer { amount: f32 },
         Refund { amount: f64 },
         Account { id: u64 },
+        Quote { id: u64, rate: f32 },
     }
     #[qubit::handler(mutation)]
     fn pay(_ctx: (), payment: Payment) -> String {
@@ -161,6 +162,7 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
             Payment::Transfer { amount } => format!("transfer:{amount:.2}"),
             Payment::Refund { amount } => format!("refund:{amount:.2}"),
             Payment::Account { id } => format!("account:{id}"),
+            Payment::Quote { id, rate } => format!("quote:{id}:{rate}"),
         }
     }
     #[derive(serde::Deserialize, ts_rs::TS)]
@@ -228,6 +230,27 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
         WRITES.fetch_add(1, Ordering::SeqCst);
         format!("{}:{}", row.id, row.rates["rate"])
     }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    struct Rate {
+        #[serde(alias = "id")]
+        rate: f32,
+    }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    #[serde(untagged)]
+    enum Shape {
+        Named(Rate),
+        Keys(Vec<u64>),
+        Key { id: u64 },
+    }
+    #[qubit::handler(mutation)]
+    fn shape(_ctx: (), arg: Shape) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        match arg {
+            Shape::Named(row) => format!("rate:{}", row.rate),
+            Shape::Keys(ids) => format!("keys:{ids:?}"),
+            Shape::Key { id } => format!("key:{id}"),
+        }
+    }
     let router = Router::new()
         .handler(save)
         .handler(nested)
@@ -238,6 +261,7 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
         .handler(choose)
         .handler(prices)
         .handler(sizes)
+        .handler(shape)
         .handler(ledger);
     let (service, _handle) = router.as_rpc(()).into_service();
     let app = axum::Router::new().fallback_service(service);
@@ -247,6 +271,31 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
     let precise = Number::from_u128(u128::MAX).is_some();
     let limits = format!("{},{}", i128::MIN, u128::MAX);
     let mut cases = vec![("typed", limits.clone(), Some(limits))];
+    for (token, expected) in [
+        ("16777217", None),
+        ("1e50", None),
+        ("16777218", Some("rate:16777218")),
+        ("1.25", (!precise).then_some("rate:1.25")),
+    ] {
+        for arg in [
+            format!("[{token}]"),
+            format!(r#"{{"id":{token}}}"#),
+            format!(r#"{{"rate":{token}}}"#),
+        ] {
+            cases.push(("shape", arg, expected.map(str::to_owned)));
+        }
+    }
+    cases.push((
+        "shape",
+        "[18446744073709551615,7]".into(),
+        Some("keys:[18446744073709551615, 7]".into()),
+    ));
+    // A mixed type must fail closed rather than skip checks past the replay budget.
+    cases.push((
+        "shape",
+        serde_json::to_string(&vec![u64::MAX; 1024]).unwrap(),
+        None,
+    ));
     let unsafe_size = r#"{"id":9007199254740993}"#;
     for (method, params, expected) in [
         ("choose", r#"{"id":16777217}"#, None),
@@ -283,6 +332,11 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
     let exact_refund = r#"{"kind":"Refund","amount":9007199254740992}"#;
     for (params, expected) in [
         (exact_refund, Some("refund:9007199254740992.00")),
+        (r#"{"kind":"Quote","id":16777217,"rate":16777217}"#, None),
+        (
+            r#"{"kind":"Quote","id":16777217,"rate":16777218}"#,
+            Some("quote:16777217:16777218"),
+        ),
         (r#"{"kind":"Transfer","amount":16777217}"#, None),
         (r#"{"amount":1e50,"kind":"Transfer"}"#, None),
         (r#"{"kind":"Refund","amount":9007199254740993}"#, None),

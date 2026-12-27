@@ -317,29 +317,7 @@ impl Bindings {
         // including unrelated u128 digits.
         let text = raw.get();
         let mut floats = Vec::new();
-        self.numeric_tokens(
-            vec![&self.types[&id]],
-            text,
-            &mut |token, destinations| {
-                // A direct scalar union is ambiguous even for 7. Distinct
-                // object variants can share safe digits, but all must agree
-                // before we leave an unsafe integer unmarked.
-                let mut wide = !destinations.is_empty();
-                for &destination in destinations {
-                    let variants = self.expand(vec![destination], '|');
-                    let integer = variants.contains(&WIDE) || variants.contains(&"bigint");
-                    if integer && variants.contains(&"number") {
-                        return None;
-                    }
-                    wide &= integer;
-                }
-                if !wide && super::plain_input::unsafe_integer(token) {
-                    floats.push(token);
-                }
-                Some(())
-            },
-            0,
-        )?;
+        self.numeric_tokens(vec![&self.types[&id]], text, &mut floats, 0)?;
         if !floats.is_empty() {
             // Each borrowed RawValue is a disjoint slice of this argument.
             // Map iteration need not follow source order.
@@ -358,46 +336,14 @@ impl Bindings {
         Some(())
     }
 
-    // A buffered number may be a float even when it arrived as an integer.
-    // Exempt only tokens whose selected binding rules out that conversion.
-    pub(super) fn buffered_numbers<T: TS + 'static>(raw: &str) -> HashSet<*const u8> {
-        let mut types = Self::default();
-        types.visit::<T>();
-        let mut exact = HashSet::new();
-        let (may_narrow, may_float) = crate::codegen::buffered_floats::<T>();
-        types.numeric_tokens(
-            vec![&types.types[&TypeId::of::<T>()]],
-            raw,
-            &mut |token, destinations| {
-                let variants = types.expand(destinations.to_vec(), '|');
-                if !variants.is_empty()
-                    && variants.iter().all(|&ty| {
-                        ty == WIDE
-                            || (ty == "number"
-                                && !may_narrow
-                                && (!may_float
-                                    || !super::plain_input::unsafe_integer(token)
-                                    || token
-                                        .parse::<f64>()
-                                        .is_ok_and(|n| format!("{n:.0}") == token)))
-                    })
-                {
-                    exact.insert(token.as_ptr());
-                }
-                Some(())
-            },
-            0,
-        );
-        exact
-    }
-
     // Walk the JSON, not the declaration. An unknown container must not let
     // unsafe digits through just because its spelling wasn't recognized.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     fn numeric_tokens<'a, 'v>(
         &'a self,
         types: Vec<&'a str>,
         text: &'v str,
-        visit: &mut impl FnMut(&'v str, &[&str]) -> Option<()>,
+        floats: &mut Vec<&'v str>,
         depth: usize,
     ) -> Option<()> {
         if depth > 128 {
@@ -453,7 +399,7 @@ impl Bindings {
                             fields.get(key.as_str()).unwrap_or(dynamic).iter().copied()
                         })
                         .collect();
-                    self.numeric_tokens(child, value.get(), visit, depth + 1)?;
+                    self.numeric_tokens(child, value.get(), floats, depth + 1)?;
                 }
             }
             b'[' => {
@@ -471,10 +417,26 @@ impl Bindings {
                             members(ty.strip_prefix('[')?.strip_suffix(']')?, ',').nth(index)
                         })
                         .collect();
-                    self.numeric_tokens(child, item.get(), visit, depth + 1)?;
+                    self.numeric_tokens(child, item.get(), floats, depth + 1)?;
                 }
             }
-            b'-' | b'0'..=b'9' => visit(text, &types)?,
+            b'-' | b'0'..=b'9' => {
+                // A direct scalar union is ambiguous even for 7. Distinct
+                // object variants can share safe digits, but all must agree
+                // before we leave an unsafe integer unmarked.
+                let mut wide = !types.is_empty();
+                for destination in types {
+                    let variants = self.expand(vec![destination], '|');
+                    let integer = variants.contains(&WIDE) || variants.contains(&"bigint");
+                    if integer && variants.contains(&"number") {
+                        return None;
+                    }
+                    wide &= integer;
+                }
+                if !wide && super::plain_input::unsafe_integer(text) {
+                    floats.push(text);
+                }
+            }
             _ => {}
         }
         Some(())
