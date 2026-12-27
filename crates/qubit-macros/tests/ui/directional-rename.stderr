@@ -1,0 +1,11 @@
+error: directional serde renames are not supported in Qubit TypeScript bindings; use separate request and response types with ordinary serde renames
+ --> tests/ui/directional-rename.rs:3:29
+  |
+3 |     #[cfg_attr(all(), serde(rename(deserialize = "inputCount", serialize = "totalCount")))]
+  |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: directional serde renames are not supported in Qubit TypeScript bindings; use separate request and response types with ordinary serde renames
+ --> tests/ui/directional-rename.rs:8:9
+  |
+8 | #[serde(rename_all(serialize = "camelCase"))]
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

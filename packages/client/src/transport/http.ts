@@ -1,44 +1,52 @@
 import type { Transport } from ".";
-import { parse_response } from "../jsonrpc";
+import { encode_request, parse_response } from "../jsonrpc";
 
 export type HttpOptions = {
   fetch?: typeof fetch;
 };
 
+function parse_reply(text: string, id: string | number) {
+  const reply = parse_response(text);
+  if (reply === "ignored-notification" || reply?.type === "message") return null;
+  if (reply && reply.id !== id) {
+    throw new Error("Cannot correlate HTTP response with RPC request", {
+      cause: reply.type === "error" ? reply.value : undefined,
+    });
+  }
+  return reply;
+}
+
 export function http(host: string, http_options?: HttpOptions) {
   const fetch_impl = http_options?.fetch || fetch;
+  const [address = "", fragment = ""] = host.split(/(#.*)/s, 2);
+  const [root = "", search] = address.split(/\?(.*)/s, 2);
 
   return {
-    query: async (_id, payload) => {
-      // Create a temporary URL with a fallback host to appease the URL constructor
-      const temp_url = new URL(host, "http://example.com");
-
-      // Set the search parameters, to let it do the processing for us
-      temp_url.searchParams.set("input", encodeURIComponent(JSON.stringify(payload)));
-
-      // Use the original host, but replace anything after the `?` with our modified query parameters
-      const url = `${host.replace(/\?.*$/, "")}?${temp_url.searchParams.toString()}`;
+    query: async (id, payload, signal?: AbortSignal) => {
+      signal?.throwIfAborted();
+      const query = new URLSearchParams(search);
+      query.set("input", encodeURIComponent(encode_request(payload)));
+      const url = `${root}?${query}${fragment}`;
 
       const res = await fetch_impl(url, {
         method: "GET",
         mode: "cors",
+        signal,
       });
 
-      const body = await res.json();
-
-      return parse_response(body);
+      return parse_reply(await res.text(), id);
     },
-    mutate: async (_id, payload) => {
+    mutate: async (id, payload, signal?: AbortSignal) => {
+      signal?.throwIfAborted();
       const res = await fetch_impl(host, {
         method: "POST",
+        signal,
         mode: "cors",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: encode_request(payload),
       });
 
-      const body = await res.json();
-
-      return parse_response(body);
+      return parse_reply(await res.text(), id);
     },
   } satisfies Transport;
 }

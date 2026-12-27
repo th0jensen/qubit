@@ -37,6 +37,7 @@ jobs:
       - uses: pnpm/setup@v2
         with:
           cache: true
+          runtime: node@24
       - name: Build client package
         run: pnpm build
         working-directory: packages/client
@@ -47,6 +48,16 @@ jobs:
         if: ${{ matrix.dir == 'packages/svelte' }}
         run: pnpm test
         working-directory: packages/svelte
+      - name: Test client transport lifecycle
+        if: ${{ matrix.dir == 'packages/client' }}
+        run: pnpm test
+        working-directory: packages/client
+      - name: Test the built client against the Rust HTTP and WebSocket servers
+        if: ${{ matrix.dir == 'packages/client' }}
+        run: |
+          cargo test --locked --test e2e --test websocket -- --include-ignored
+          cargo test --locked --features serde_json/arbitrary_precision --test e2e typescript_client_errors -- --ignored
+          cargo test --locked --features openrpc --example openrpc strict_typescript_calls_inventory -- --ignored
 
   clippy:
     strategy:
@@ -66,6 +77,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Verify the example lockfile
+        if: startsWith(matrix.dir, 'examples/')
+        run: cargo metadata --locked --format-version 1 > /dev/null
+        working-directory: ${{ matrix.dir }}
       - run: cargo clippy
         working-directory: ${{ matrix.dir }}
 
@@ -82,3 +97,66 @@ jobs:
       - uses: actions/checkout@v7
       - run: cargo test
         working-directory: ${{ matrix.dir }}
+
+  interoperability:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --workspace --locked --features 'openrpc workers ts-format ts-serde-json'
+      - name: Check JSON-RPC and plain HTTP with downstream arbitrary-precision JSON
+        run: cargo test --locked --test e2e --test plain_http --features 'workers ts-serde-json serde_json/arbitrary_precision'
+      - name: Compile the generated Rust client and call Qubit over HTTP
+        run: bash scripts/check-openrpc-client.sh
+      - name: Build the Worker example for Wasm
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked --manifest-path examples/workers/Cargo.toml --target wasm32-unknown-unknown --lib
+      - name: Build a Worker against the packaged release candidates
+        run: bash scripts/check-packaged-worker.sh
+
+  worker-runtime:
+    strategy:
+      matrix:
+        lockfiles: [checked-in, regenerated]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/workers
+    steps:
+      - uses: actions/checkout@v7
+      - name: Regenerate Cargo lockfiles as in the release hook
+        if: matrix.lockfiles == 'regenerated'
+        working-directory: .
+        run: ./scripts/generate-lock-files.sh
+      - uses: pnpm/setup@v2
+        with:
+          cache: true
+          runtime: node@24
+      - name: Install the locked Wasm toolchain dependencies
+        run: |
+          rustup target add wasm32-unknown-unknown
+          version=0.2.127
+          sha256=61d4a7dc85acfa0d2354ccc0b8361928c7e52a746d17f28ebaa795ed3dc1614a
+          cargo metadata --locked --format-version 1 | jq -e --arg version "$version" \
+            '[.packages[] | select(.name == "wasm-bindgen").version] == [$version]'
+          asset="wasm-bindgen-$version-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/$asset.tar.gz" -o "$RUNNER_TEMP/wasm-bindgen.tar.gz"
+          echo "$sha256  $RUNNER_TEMP/wasm-bindgen.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/wasm-bindgen.tar.gz" -C "$RUNNER_TEMP" "$asset/wasm-bindgen"
+          echo "$RUNNER_TEMP/$asset" >> "$GITHUB_PATH"
+      - name: Build the client and Worker once
+        run: |
+          pnpm --filter @qubit-rs/client build
+          sh build.sh
+      - name: Compare Wasm bindings with the native generator
+        run: |
+          cargo run --locked --example bindings > "$RUNNER_TEMP/native-bindings.ts"
+          diff -u "$RUNNER_TEMP/native-bindings.ts" bindings.ts
+      - name: Verify TS derives without a direct ts-rs dependency
+        run: |
+          cargo metadata --locked --no-deps --format-version 1 |
+            jq -e 'all(.packages[].dependencies[]; .name != "ts-rs")'
+          grep -Fq 'export type Reading = number;' bindings.ts
+          grep -Fq 'readings: Subscription<[], Reading>' bindings.ts
+      - name: Exercise the built Worker over the local workerd listener
+        run: pnpm test

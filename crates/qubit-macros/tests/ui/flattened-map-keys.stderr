@@ -1,0 +1,11 @@
+error: Serde passes flattened map keys as strings; remove #[serde(flatten)] to nest this map or use String keys
+ --> tests/ui/flattened-map-keys.rs:6:23
+  |
+6 |     entries: BTreeMap<bool, u64>,
+  |                       ^^^^
+
+error: Serde passes flattened map keys as strings; remove #[serde(flatten)] to nest this map or use String keys
+  --> tests/ui/flattened-map-keys.rs:12:41
+   |
+12 |     entries: std::collections::BTreeMap<u64, String>,
+   |                                         ^^^

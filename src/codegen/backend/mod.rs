@@ -2,9 +2,12 @@ mod typescript;
 
 use std::io::Write;
 
-use crate::{HandlerCodegen, reflection::ty::CodegenType};
+use crate::{Codegen, HandlerCodegen, reflection::ty::CodegenType};
 
 pub use self::typescript::TypeScript;
+/// dprint options for [`TypeScript::with_format_config`].
+#[cfg(feature = "ts-format")]
+pub use dprint_plugin_typescript::configuration as ts_format;
 
 /// Code generation backend implementation.
 pub trait Backend<W: Write> {
@@ -22,6 +25,29 @@ pub trait Backend<W: Write> {
     fn get_handler_backend(&self) -> &Self::HandlerBackend;
     /// Produce the type backend.
     fn get_type_backend(&self) -> &Self::TypeBackend;
+
+    /// Return final bytes for comparison before writing, or stream directly to a file.
+    fn file_bytes(&self, _codegen: &Codegen) -> std::io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    /// Check the input before emitting any stages.
+    fn validate(&self, _codegen: &Codegen) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    /// Generate the complete output. By default, stream each stage directly to the writer.
+    fn generate(&self, codegen: &Codegen, writer: &mut W) -> std::io::Result<()>
+    where
+        Self: Sized,
+    {
+        codegen.generate_stages(writer, self)
+    }
+
+    /// Start generation with the router context. Defaults to the existing [`Backend::begin`] hook.
+    fn begin_with_codegen(&self, writer: &mut W, _codegen: &Codegen) -> std::io::Result<()> {
+        self.begin(writer)
+    }
 
     /// Optional hook which will be called at the beginning of code generation.
     #[allow(unused)]

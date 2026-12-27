@@ -4,11 +4,11 @@ import type { QubitServer } from "./bindings";
 
 async function main() {
   // Connect with the API
-  const api = build_client<QubitServer>(http("http://localhost:9944/rpc"));
+  const api = build_client<QubitServer>(http("http://127.0.0.1:9944/rpc"));
 
   // Call the handlers
   const message = await api.hello_world.query();
-  console.log("recieved from server:", message);
+  console.log("received from server:", message);
 }
 
 main();

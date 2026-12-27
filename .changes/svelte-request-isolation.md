@@ -2,8 +2,6 @@
 "@qubit-rs/svelte": patch
 ---
 
-Each server load now uses its own fetch without changing shared HTTP options. In universal modules, pass `browser` from `$app/environment` instead of hardcoding `true` to avoid sharing a client across server requests.
+Each server-side `load_api` call now uses its own request's `fetch`, even when loads overlap. Call `load_api(event)` inside each load and avoid caching its client across requests. In SvelteKit, import `browser` from `$app/environment` and pass `{ browser }` to `create_qubit_api` to reuse a WebSocket-capable client only in the browser. Omitting `browser` selects request-local HTTP clients.
 
-In the browser, the first call sets the shared client’s fetch. If `load_api(event)` runs first, it uses `event.fetch`. If `init_context()` runs first, it now honors `http.fetch` and falls back to global `fetch`.
-
-During SSR, `init_context()` no longer inherits the load’s `fetch`. Make request-dependent calls in `load` with the client returned by `load_api(event)`. Component context uses `http.fetch` if configured, otherwise global `fetch`, which may not resolve relative URLs like `/rpc`.
+During SSR, `init_context()` uses configured `http.fetch` or global `fetch`, which may not resolve relative URLs like `/rpc`. In the browser, the first call selects the shared client's fetch: `event.fetch` for `load_api(event)` or the configured or global fetch for `init_context()`. Browser clients now honor `ws` supplied by a getter.

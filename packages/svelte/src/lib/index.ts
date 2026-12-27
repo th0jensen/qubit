@@ -1,4 +1,4 @@
-import { http, type MultiOptions, build_client, multi } from "@qubit-rs/client";
+import { http, type Client, type MultiOptions, build_client, multi } from "@qubit-rs/client";
 import { getContext, hasContext, setContext } from "svelte";
 
 const CONTEXT_NAME = "__qubit-rs-svelte-context";
@@ -17,7 +17,7 @@ type SvelteQubitOptions = MultiOptions & {
  * @param options - Configuration for the underlying transport.
  */
 export function create_qubit_api<Server>(host: string, options?: SvelteQubitOptions) {
-  let browser_client: Server | undefined;
+  let browser_client: Client<Server> | undefined;
 
   function get_client(fetch?: LoadApiOptions["fetch"]) {
     const http_options = fetch ? { fetch } : options?.http;
@@ -46,10 +46,10 @@ export function create_qubit_api<Server>(host: string, options?: SvelteQubitOpti
         throw new Error("@qubit-rs/svelte: ensure that `init_context` has been called at the root layout.");
       }
 
-      return getContext<Server>(CONTEXT_NAME);
+      return getContext<Client<Server>>(CONTEXT_NAME);
     },
 
-    load_api: ({ fetch }: LoadApiOptions): Server => get_client(fetch),
+    load_api: ({ fetch }: LoadApiOptions): Client<Server> => get_client(fetch),
   };
 }
 
