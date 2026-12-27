@@ -2,5 +2,6 @@
 "qubit-macros": patch
 ---
 
-No longer require handlers to be `async`. The macro will automatically convert all handlers into
-async functions upon expansion.
+Handlers can be synchronous or asynchronous. The macro preserves the function as written.
+Synchronous queries and mutations run inline. On native Tokio servers, move blocking work
+to `tokio::task::spawn_blocking` and await it from an async handler.

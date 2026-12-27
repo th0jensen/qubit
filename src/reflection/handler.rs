@@ -2,7 +2,7 @@
 /// The key to runtime handler reflection. In order to 'smuggle' information from the proc-macro
 /// back into the runtime, information needs to be stored in the binary. [`linkme`] is used to
 /// create a slice of function pointers, which can be added at compile time as the
-/// [`crate::handler`] proc-macro is expanded.
+/// [`macro@crate::handler`] proc-macro is expanded.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[linkme::distributed_slice]
 pub static HANDLER_DEFINITIONS: [fn() -> (std::any::TypeId, HandlerMeta)];
@@ -18,7 +18,7 @@ pub enum HandlerKind {
 
 /// Static metadata associated with handler.
 ///
-/// This should be generated with the [`handler`](crate::handler) macro.
+/// This should be generated with the [`handler`](macro@crate::handler) macro.
 #[derive(Clone, Debug)]
 pub struct HandlerMeta {
     /// Kind of the handler.
@@ -41,8 +41,8 @@ impl HandlerMeta {
     }
 
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    /// Lookup the [`HandlerMeta`] of a handler. If the handler is not found (such as if it wasn't
-    /// registered with [`crate::handler`], then this method will panic).
+    /// Look up the [`HandlerMeta`] of a handler. Panics if the handler was not
+    /// registered with [`macro@crate::handler`].
     pub(crate) fn of<F, Ctx, MSig>(#[allow(unused)] handler: &F) -> &'static Self
     where
         F: crate::QubitHandler<Ctx, MSig>,

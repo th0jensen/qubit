@@ -174,8 +174,7 @@ pub trait RegisterableHandler<
     fn register(self, module: &mut RpcModule<Ctx>, method_name: String);
 }
 
-/// Register any handler that directly returns a [`ResponseValue`]. This will generally be the
-/// simplest of handlers, without any streaming or futures.
+/// Register a synchronous query or mutation that returns its result directly.
 impl<Ctx, T, MSig, MValue, Mode> RegisterableHandler<Ctx, MSig, MValue, marker::MResponse<Mode>>
     for T
 where
@@ -185,12 +184,12 @@ where
     T: QubitHandler<Ctx, MSig>,
     T::Return: UnaryResponse<MValue, Mode>,
 {
-    /// The response is whatever is returned from the handler (plus any additional processing from
-    /// [`ResponseValue::transform`]).
+    /// The success type, such as `T` for a handler returning `QubitResult<T>`.
     type Response = <T::Return as UnaryResponse<MValue, Mode>>::Success;
 
-    /// These handlers will be registered using [`RpcModule::register_blocking_method`], so that
-    /// the handler can be run on a new thread without blocking the server.
+    /// The async RPC callback awaits context extraction, then calls the synchronous
+    /// handler inline on the thread polling the request. See [`crate::Router::handler`]
+    /// for how to run blocking work on a native server.
     fn register(self, module: &mut RpcModule<Ctx>, method_name: String) {
         let callback = module
             .register_async_method(
@@ -226,8 +225,7 @@ where
     }
 }
 
-/// Register any handler that returns a [`Future`] which outputs a [`ResponseValue`]. This
-/// implementation covers `async` handlers.
+/// Register a query or mutation that returns a [`Future`], including an `async fn`.
 impl<Ctx, T, MSig, MValue, Mode>
     RegisterableHandler<Ctx, MSig, MValue, marker::MFuture<marker::MResponse<Mode>>> for T
 where
@@ -238,7 +236,7 @@ where
     T::Return: Future + Send,
     <T::Return as Future>::Output: UnaryResponse<MValue, Mode>,
 {
-    /// The response will be the `await`ed value of the returned future.
+    /// The success type after awaiting the handler's future.
     type Response = <<T::Return as Future>::Output as UnaryResponse<MValue, Mode>>::Success;
 
     /// These handlers will be registered using [`RpcModule::register_async_method`].
@@ -277,9 +275,7 @@ where
     }
 }
 
-/// Register any handler that returns a [`Stream`] containing items implementing [`ResponseValue`].
-/// This implementation will only handle [`Stream`]s which are directly returned from a handler
-/// (not async handlers).
+/// Register a subscription that returns a [`Stream`] directly.
 impl<Ctx, T, MValue, MSig> RegisterableHandler<Ctx, MSig, MValue, marker::MStream<MValue>> for T
 where
     Ctx: 'static + Clone + Send + Sync,
@@ -299,8 +295,7 @@ where
     }
 }
 
-/// Register any handler that returns a [`Future`] that outputs a [`Stream`] containing items
-/// implementing [`ResponseValue`]. This implementation only supports async handlers.
+/// Register a subscription whose [`Future`] resolves to a [`Stream`].
 impl<Ctx, T, MValue, MSig>
     RegisterableHandler<Ctx, MSig, MValue, marker::MFuture<marker::MStream<MValue>>> for T
 where

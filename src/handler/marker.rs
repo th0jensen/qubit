@@ -2,12 +2,10 @@
 
 use std::marker::PhantomData;
 
-/// Marker trait for any markers that can be used as a [`ResponseValue`](response_value).
-///
-/// [response_value]: super::response::ResponseValue
+/// Marks how to convert a [`ResponseValue`](super::response::ResponseValue) for serialization.
 pub trait ResponseMarker {}
 
-/// Marker for anything that implements [`TS`].
+/// Marker for anything that implements [`ts_rs::TS`].
 pub struct MTs;
 impl ResponseMarker for MTs {}
 
@@ -20,7 +18,7 @@ impl<M: ResponseMarker> ResponseMarker for MFallible<M> {}
 pub struct MIter<MItem: ResponseMarker>(PhantomData<MItem>);
 impl<MItem> ResponseMarker for MIter<MItem> where MItem: ResponseMarker {}
 
-/// Marker trait for any markers that can be used as a return value from [`QubitHandler`].
+/// Identifies the return shape of a [`crate::QubitHandler`].
 pub trait HandlerReturnMarker {
     const IS_STREAM: bool = false;
 }
@@ -29,8 +27,7 @@ pub trait HandlerReturnMarker {
 pub struct MResponse<MValue: ResponseMarker>(PhantomData<MValue>);
 impl<MValue> HandlerReturnMarker for MResponse<MValue> where MValue: ResponseMarker {}
 
-/// Marker for any returned [`Futures`][Future]. The result of the future [`MReturn`] may be any
-/// other [`HandlerReturnMarker`].
+/// Marks a [`Future`] whose output has the return shape `MReturn`.
 pub struct MFuture<MReturn: HandlerReturnMarker>(PhantomData<MReturn>);
 impl<MReturn: HandlerReturnMarker> HandlerReturnMarker for MFuture<MReturn> {
     const IS_STREAM: bool = MReturn::IS_STREAM;

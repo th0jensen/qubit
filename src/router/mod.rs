@@ -59,7 +59,24 @@ where
         self
     }
 
-    /// Register the provided handler to this router.
+    /// Register a handler with this router.
+    ///
+    /// Keep synchronous queries and mutations short. They run inline on the thread
+    /// polling the request, so blocking I/O can delay other requests. Adding `async`
+    /// alone does not move work to another thread. Prefer async I/O and await it.
+    ///
+    /// On a native Tokio server, move unavoidable blocking calls to
+    /// [`spawn_blocking`](https://docs.rs/tokio/1/tokio/task/fn.spawn_blocking.html).
+    /// For example, to call a synchronous file API from an async handler:
+    ///
+    /// ```no_run
+    /// #[qubit::handler(query)]
+    /// async fn banner() -> qubit::QubitResult<String> {
+    ///     let contents = tokio::task::spawn_blocking(|| std::fs::read_to_string("banner.txt"))
+    ///         .await?;
+    ///     Ok(contents?)
+    /// }
+    /// ```
     pub fn handler<F, MSig, MValue: marker::ResponseMarker, MReturn: marker::HandlerReturnMarker>(
         self,
         handler: HandlerInput<F>,
@@ -121,7 +138,7 @@ where
         self
     }
 
-    /// Build an [`RpcModule`] from this router. This is required in order to start the RPC server.
+    /// Build the RPC module that serves this router's handlers.
     /// Panics on invalid method names. Use [`Self::try_as_rpc`] to handle the error.
     pub fn as_rpc(&self, ctx: Ctx) -> RpcModule<Ctx> {
         self.try_as_rpc(ctx)
@@ -134,8 +151,7 @@ where
         Ok(self.as_module(RpcModule::new(ctx), |handler| &handler.rpc))
     }
 
-    /// Build a [`CodegenModule`] From this router. This is required to generate types for the
-    /// server.
+    /// Build a module for generating bindings from this router's handlers.
     pub fn as_codegen(&self) -> CodegenModule {
         CodegenModule(self.validate_method_names().map(|()| {
             let module = self.as_module(Codegen::new(), |handler| &handler.codegen);

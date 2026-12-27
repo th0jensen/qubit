@@ -15,7 +15,12 @@ pub fn restore_fields(original: TokenStream, _: TokenStream) -> TokenStream {
     original
 }
 
-/// See [`qubit::builder::handler`] for more information.
+/// Mark a function as a Qubit query, mutation or subscription.
+///
+/// The macro preserves `fn` and `async fn` as written. Synchronous queries and
+/// mutations run inline in the RPC callback, without a dedicated blocking thread.
+/// Use an async handler for async I/O. On native Tokio servers, use
+/// `tokio::task::spawn_blocking` for blocking operations and await the result.
 #[proc_macro_attribute]
 pub fn handler(attrs: TokenStream, item: TokenStream) -> TokenStream {
     match macros::handler(attrs.into(), item.into()) {
@@ -27,7 +32,7 @@ pub fn handler(attrs: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Mark a type to be exported to TypeScript.
 ///
-/// See [`ts_rs::TS`] for available attributes.
+/// See [`ts_rs::TS`](https://docs.rs/ts-rs/12/ts_rs/trait.TS.html) for available attributes.
 #[proc_macro_attribute]
 pub fn ts(attr: TokenStream, item: TokenStream) -> TokenStream {
     macros::ts(attr.into(), syn::parse_macro_input!(item), false).into()
