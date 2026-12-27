@@ -205,6 +205,79 @@ for (const queued of [true, false]) {
   });
 }
 
+test('a silent peer cannot grow cancellation history or misdirect late replies', async t => {
+  const fixture = sockets(t), sets = [], OriginalSet = globalThis.Set;
+  let transport;
+  try {
+    globalThis.Set = class extends OriginalSet { constructor(...args) { super(...args); sets.push(this); } };
+    transport = ws('ws://example.test', fixture);
+  } finally { globalThis.Set = OriginalSet; }
+  t.after(() => transport.close());
+  const api = build_client(transport), [peer] = fixture.instances;
+  peer.dispatchEvent(new Event('open'));
+  let live, liveId;
+  const dropped = [];
+  for (let i = 0; i < 1000; i++) {
+    const controller = new AbortController();
+    const rejected = assert.rejects(api.slow.query(with_signal(controller.signal)), { name: 'AbortError' });
+    dropped.push(peer.sent.at(-1).id);
+    controller.abort(); await rejected;
+    if (i === 2) { live = api.save.mutate(); liveId = peer.sent.at(-1).id; }
+  }
+  const retained = sets.reduce((n, s) => n + s.size, 0);
+  for (const id of dropped.reverse()) peer.message({ id, error: { code: -32000, message: 'late' } });
+  peer.message({ id: liveId, result: 'saved' });
+  assert.equal(await live, 'saved');
+  assert.ok(retained <= 129, `retained ${retained} IDs including one live mutation`);
+  assert.equal(peer.closes, 0);
+  const invalid = assert.rejects(api.read.query(), /cannot correlate/);
+  peer.message({ id: peer.sent.at(-1).id + 1, result: true });
+  await invalid;
+  t.mock.timers.tick(500);
+  const replacement = fixture.instances[1];
+  replacement.dispatchEvent(new Event('open'));
+  const stale = assert.rejects(api.read.query(), /cannot correlate/);
+  replacement.message({ id: dropped.at(-1), result: 'previous socket' });
+  await stale;
+});
+
+for (const mode of ['reject', 'reject-after-close', 'resolve-after-close', 'stop-first']) {
+  test(`concurrent async on_data callbacks settle once (${mode})`, async t => {
+    const fixture = sockets(t), transport = ws('ws://example.test', fixture);
+    t.after(() => transport.close());
+    const [peer] = fixture.instances, events = [], callbacks = [];
+    let removals = 0;
+    const api = build_client({ ...transport, subscribe(...args) {
+      const remove = transport.subscribe(...args);
+      return () => { removals++; remove(); };
+    } });
+    peer.dispatchEvent(new Event('open'));
+    const stop = api.watch.subscribe({
+      async on_data(value) {
+        const gate = Promise.withResolvers(); callbacks.push(gate);
+        await gate.promise;
+        if (mode !== 'resolve-after-close') throw new Error(`callback ${value}`);
+      },
+      on_error(error) { events.push(error.message); stop(); }, on_end() { events.push('end'); },
+    });
+    peer.message({ id: peer.sent[0].id, result: 7 });
+    const notify = result => peer.message({ params: { subscription: 7, result } });
+    notify(1); notify(2);
+    await new Promise(setImmediate);
+    if (mode.endsWith('after-close')) notify({ close_stream: 7, count: 2 });
+    assert.deepEqual(events, []);
+    if (mode === 'stop-first') stop();
+    callbacks[1].resolve(); await new Promise(setImmediate);
+    if (mode === 'resolve-after-close') assert.deepEqual(events, []);
+    callbacks[0].resolve(); await new Promise(setImmediate);
+    notify(3); stop(); stop();
+    assert.equal(callbacks.length, 2);
+    assert.deepEqual(events, [mode.startsWith('reject') ? 'callback 2' : 'end']);
+    assert.equal(removals, 1);
+    assert.deepEqual(peer.sent.map(p => p.method), mode.endsWith('after-close') ? ['watch'] : ['watch', 'watch_unsub']);
+  });
+}
+
 test('a rejected subscription delivers an Error with the JSON-RPC rejection as its cause', async (t) => {
   const fixture = sockets(t);
   const transport = ws('ws://example.test', fixture);

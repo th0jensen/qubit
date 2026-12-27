@@ -11,8 +11,11 @@ import { type SocketOptions, create_promise_manager, create_socket, create_subsc
 export function ws(host: string, socket_options?: SocketOptions) {
   let subscriptions = create_subscription_manager();
   const requests = create_promise_manager();
-  // Includes queued calls and sent calls whose caller aborted before the peer replied.
+  // Exact correlation for live calls takes priority over any cancellation history.
   let awaiting_reply = new Set<string | number>();
+  const cancelled = new Set<number>();
+  let oldest_evicted = Number.POSITIVE_INFINITY;
+  let newest_evicted = Number.NEGATIVE_INFINITY;
   let next_wire_id = 0;
   let closed: Error | undefined;
 
@@ -24,6 +27,14 @@ export function ws(host: string, socket_options?: SocketOptions) {
         subscriptions.handle(message);
       } else if (message.id !== null && !queued.has(message.id) && awaiting_reply.delete(message.id)) {
         requests.resolve(message);
+      } else if (
+        typeof message.id === "number" &&
+        !queued.has(message.id) &&
+        (cancelled.delete(message.id) ||
+          (Number.isSafeInteger(message.id) && message.id >= oldest_evicted && message.id <= newest_evicted))
+      ) {
+        // An old reply inside the compacted range is ambiguous. Never deliver it to a live caller.
+        return undefined;
       } else {
         // No outstanding request on this socket matches. Never guess or replay a mutation.
         return new Error("WebSocket disconnected: cannot correlate RPC reply", {
@@ -34,6 +45,9 @@ export function ws(host: string, socket_options?: SocketOptions) {
     },
     (queued, error) => {
       awaiting_reply = new Set(queued.keys());
+      cancelled.clear();
+      oldest_evicted = Number.POSITIVE_INFINITY;
+      newest_evicted = Number.NEGATIVE_INFINITY;
       subscriptions.clear(error ?? new Error("WebSocket disconnected"));
       subscriptions = create_subscription_manager();
       requests.reject_all(error ?? new Error("WebSocket disconnected before a reply was received"), queued);
@@ -65,7 +79,15 @@ export function ws(host: string, socket_options?: SocketOptions) {
         : undefined,
     );
     const abort = () => {
-      if (socket.discard(wire_id)) awaiting_reply.delete(wire_id);
+      const unsent = socket.discard(wire_id);
+      if (awaiting_reply.delete(wire_id) && !unsent) {
+        cancelled.add(wire_id);
+        if (cancelled.size === 128) {
+          oldest_evicted = Math.min(oldest_evicted, ...cancelled);
+          newest_evicted = Math.max(newest_evicted, ...cancelled);
+          cancelled.clear();
+        }
+      }
       requests.reject(wire_id, signal?.reason);
     };
     signal?.addEventListener("abort", abort, { once: true });
@@ -119,6 +141,7 @@ export function ws(host: string, socket_options?: SocketOptions) {
       if (closed) return;
       closed = new Error("Transport is closed");
       awaiting_reply.clear();
+      cancelled.clear();
       requests.reject_all(closed);
       subscriptions.clear();
       socket.close();

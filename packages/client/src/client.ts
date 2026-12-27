@@ -204,6 +204,7 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
       send(method, stream.mutate, args)
         .then((subscription_id) => {
           let count = 0;
+          let pending = 0;
           let terminal_error: Error | undefined;
 
           // Result should be a subscription ID
@@ -223,7 +224,7 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
             remove = stream.subscribe(
               subscription_id,
               (data, item) => {
-                if (ended) return;
+                if (ended || count === required_count) return;
                 if (
                   !item &&
                   data !== null &&
@@ -248,15 +249,23 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
                   count += 1;
 
                   try {
-                    on_data(data);
+                    const result: unknown = on_data(data);
+                    if (typeof (result as PromiseLike<unknown> | undefined)?.then === "function") {
+                      pending++;
+                      Promise.resolve(result).then(
+                        () => {
+                          if (--pending === 0 && count === required_count) finish(terminal_error);
+                        },
+                        (error) => finish(subscription_error(error)),
+                      );
+                    }
                   } catch (error) {
                     finish(subscription_error(error));
                     return;
                   }
                 }
 
-                if (count === required_count) {
-                  // The expected amount of messages have been recieved, so it is safe to terminate the connection
+                if (count === required_count && pending === 0) {
                   finish(terminal_error);
                 }
               },
