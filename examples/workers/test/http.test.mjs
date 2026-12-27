@@ -13,6 +13,16 @@ test("Worker HTTP executes notifications once and replies only to calls and inva
 
   const post = (body) => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body });
   const note = { jsonrpc: "2.0", method: "increment" };
+  const name = "A�B שלום 🦀";
+  const greeting = { jsonrpc: "2.0", method: "greet", params: [name], id: 1 };
+  const valid = await post(JSON.stringify(greeting));
+  assert.deepEqual(await valid.json(), { jsonrpc: "2.0", id: 1, result: `Hi, ${name}!` });
+  // The counter assertions below catch partial dispatch of the leading notification.
+  const malformed = Buffer.from(JSON.stringify([note, greeting]));
+  malformed[malformed.indexOf("�")] = 0xff;
+  const invalidUtf8 = await post(malformed);
+  assert.equal(invalidUtf8.status, 400);
+  assert.deepEqual(await invalidUtf8.json(), { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
   const get = (payload, encode = true) => {
     const json = JSON.stringify(payload);
     const params = new URLSearchParams({ input: encode ? encodeURIComponent(json) : json });

@@ -3,6 +3,13 @@ import module from "./pkg/qubit_worker_example_bg.wasm";
 
 initSync({ module });
 
+function parseError() {
+  return Response.json(
+    { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } },
+    { status: 400, headers: { "Cache-Control": "no-store" } },
+  );
+}
+
 function upgrade() {
   const [client, server] = Object.values(new WebSocketPair());
   server.accept();
@@ -33,12 +40,7 @@ export default {
     if (request.method === "GET") {
       const inputs = url.searchParams.getAll("input");
       if (inputs.length === 0) return new Response(null, { status: 400 });
-      if (inputs.length > 1) {
-        return Response.json(
-          { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } },
-          { status: 400, headers: { "Cache-Control": "no-store" } },
-        );
-      }
+      if (inputs.length > 1) return parseError();
       input = inputs[0];
       try {
         // Only Qubit's extra document encoding needs another pass. Percent
@@ -51,7 +53,12 @@ export default {
       if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
         return new Response(null, { status: 415 });
       }
-      input = await request.text();
+      const body = await request.arrayBuffer();
+      try {
+        input = new TextDecoder("utf-8", { fatal: true }).decode(body);
+      } catch {
+        return parseError();
+      }
     } else {
       return new Response(null, { status: 405, headers: { Allow: "GET, POST" } });
     }
