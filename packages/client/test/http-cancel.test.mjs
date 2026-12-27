@@ -6,6 +6,36 @@ import test from 'node:test';
 import { build_client, http, multi, with_signal } from '../dist/index.js';
 
 for (const factory of [http, multi]) {
+  for (const verb of ['mutate', 'query']) {
+    test(`${factory.name}: ${verb} only accepts replies for its own HTTP request`, async t => {
+      const error = { code: -32000, message: 'rejected', data: { reason: 'busy' } };
+      let reply;
+      const fetch = async (url, init) => {
+        const request = JSON.parse(init.body ?? decodeURIComponent(new URL(url).searchParams.get('input')));
+        return Response.json({ jsonrpc: '2.0', ...reply(request.id) });
+      };
+      const transport = factory('http://example.test', {
+        fetch, http: { fetch }, ws: { WebSocket: class extends EventTarget { close() {} } },
+      });
+      t.after(() => transport.close?.());
+      const call = build_client(transport).save[verb];
+      reply = () => ({ id: 999, result: true });
+      await assert.rejects(call(), /response|correlate/i);
+      reply = id => ({ id: String(id), result: true });
+      await assert.rejects(call(), /response|correlate/i);
+      reply = id => ({ params: { subscription: id, result: true } });
+      await assert.rejects(call(), /response|correlate/i);
+      for (const wrong of [999, null]) {
+        reply = () => ({ id: wrong, error });
+        await assert.rejects(call(), { name: 'Error', cause: error });
+      }
+      reply = id => ({ id, error });
+      await assert.rejects(call(), error);
+      reply = id => ({ id, result: null });
+      assert.equal(await call(), null);
+    });
+  }
+
   test(`${factory.name}: cancel a GET or POST independently over a real HTTP connection`, { timeout: 5000 }, async t => {
     const server = createServer();
     server.listen(0, '127.0.0.1');

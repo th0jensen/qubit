@@ -5,11 +5,22 @@ export type HttpOptions = {
   fetch?: typeof fetch;
 };
 
+function parse_reply(text: string, id: string | number) {
+  const reply = parse_response(text);
+  if (reply?.type === "message") return null;
+  if (reply && reply.id !== id) {
+    throw new Error("Cannot correlate HTTP response with RPC request", {
+      cause: reply.type === "error" ? reply.value : undefined,
+    });
+  }
+  return reply;
+}
+
 export function http(host: string, http_options?: HttpOptions) {
   const fetch_impl = http_options?.fetch || fetch;
 
   return {
-    query: async (_id, payload, signal?: AbortSignal) => {
+    query: async (id, payload, signal?: AbortSignal) => {
       signal?.throwIfAborted();
       // Create a temporary URL with a fallback host to appease the URL constructor
       const temp_url = new URL(host, "http://example.com");
@@ -26,9 +37,9 @@ export function http(host: string, http_options?: HttpOptions) {
         signal,
       });
 
-      return parse_response(await res.text());
+      return parse_reply(await res.text(), id);
     },
-    mutate: async (_id, payload, signal?: AbortSignal) => {
+    mutate: async (id, payload, signal?: AbortSignal) => {
       signal?.throwIfAborted();
       const res = await fetch_impl(host, {
         method: "POST",
@@ -38,7 +49,7 @@ export function http(host: string, http_options?: HttpOptions) {
         body: encode_request(payload),
       });
 
-      return parse_response(await res.text());
+      return parse_reply(await res.text(), id);
     },
   } satisfies Transport;
 }

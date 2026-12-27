@@ -175,7 +175,9 @@ test('multi sets up and tears down subscriptions on their own connection', async
   const http = [];
   const transport = multi('http://example.test', { ws: fixture, http: { fetch: async (...args) => {
     http.push(args);
-    return Response.json({ jsonrpc: '2.0', id: 0, result: true });
+    const [url, init] = args;
+    const { id } = JSON.parse(init.body ?? decodeURIComponent(new URL(url).searchParams.get('input')));
+    return Response.json({ jsonrpc: '2.0', id, result: true });
   } } });
   const resume = Promise.withResolvers();
   const entered = Promise.withResolvers();
