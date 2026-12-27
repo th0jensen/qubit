@@ -2,7 +2,7 @@ mod typescript;
 
 use std::io::Write;
 
-use crate::{HandlerCodegen, reflection::ty::CodegenType};
+use crate::{Codegen, HandlerCodegen, reflection::ty::CodegenType};
 
 pub use self::typescript::TypeScript;
 
@@ -26,6 +26,11 @@ pub trait Backend<W: Write> {
     /// Optional hook which will be called at the beginning of code generation.
     #[allow(unused)]
     fn begin(&self, writer: &mut W) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    /// Emit imports required by this router before writing declarations.
+    fn write_imports(&self, _codegen: &Codegen, _writer: &mut W) -> std::io::Result<()> {
         Ok(())
     }
 

@@ -5,6 +5,26 @@ import { build_client, http, plain_http } from '../dist/index.js';
 
 const json = (body, status = 200) => new Response(body, { status, headers: { 'content-type': 'application/json' } });
 
+test('undefined follows JSON.stringify and repeated keys keep the last token', async () => {
+  for (const factory of [http, plain_http]) {
+    const result = '{"id":1,"id":9007199254740993}';
+    const api = build_client(factory('/', { fetch: async (_, { body }) => {
+      const args = JSON.parse(body);
+      assert.deepEqual(factory === http ? args.params : args, [{ id: 1 }, null, [null]]);
+      return json(factory === http ? `{"jsonrpc":"2.0","id":0,"result":${result}}` : result);
+    }}));
+    assert.deepEqual(await api.save.mutate({ id: 1, nickname: undefined }, undefined, [undefined]), { id: 9007199254740993n });
+  }
+});
+
+test('reject overflowing floats without rejecting large finite exponents', async () => {
+  const plain = token => build_client(plain_http('/', { fetch: async () => json(`[${token}]`) })).read.query();
+  assert.deepEqual(await plain('1e308'), [1e308]);
+  await assert.rejects(plain('1e400'), /finite/);
+  const api = build_client(http('/', { fetch: async () => json('{"jsonrpc":"2.0","id":0,"result":{"id":-1e400}}') }));
+  await assert.rejects(api.read.query(), /Malformed/);
+});
+
 test('ordinary digits preserve zeros, keys, strings and floating point tokens', async () => {
   const bodies = [];
   const api = build_client(plain_http('/', { fetch: async (_, { body }) => {
@@ -29,7 +49,7 @@ test('error data is payload, but codes and correlation IDs must be integer token
     await assert.rejects(call(error), { code: -7, message: 'failed', data: { id: 9007199254740993n, code: 1.25 } });
     await assert.rejects(call(error.replace('-7', '-7.00000000000000001')), /Malformed|400/);
   }
-  const api = build_client(http('/', { fetch: async () => json('{"jsonrpc":"2.0","id":1.00000000000000001,"result":7}') }));
+  const api = build_client(http('/', { fetch: async () => json('{"jsonrpc":"2.0","id":1,"id":1.00000000000000001,"result":7}') }));
   await assert.rejects(api.read.query(), /Malformed/);
   await assert.rejects(api.read.query(), /Malformed/);
 });

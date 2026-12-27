@@ -143,6 +143,22 @@ fn nested_extra_types_and_checked_bindings() {
     assert_eq!(checked, default.replace("// @ts-nocheck\n", ""));
     assert_eq!(checked.matches("export type Sample =").count(), 1);
     assert_eq!(checked.matches("export type History =").count(), 1);
+    assert!(!checked.contains("RpcOutput"));
+
+    #[qubit::handler(query)]
+    fn accepts_wide(_ctx: (), n: u64) -> bool {
+        n > 0
+    }
+    let nested = Router::<()>::new()
+        .nest("stats", Router::new().handler(accepts_wide))
+        .as_codegen()
+        .generate_type(TypeScript::new().without_ts_nocheck())
+        .unwrap();
+    assert!(
+        nested
+            .lines()
+            .any(|line| line.starts_with("import type") && line.contains("RpcOutput"))
+    );
 }
 
 async fn rpc(app: &axum::Router, method: http::Method, body: impl ToString) -> (u16, Value) {
@@ -377,6 +393,14 @@ async fn native_client_lifecycle() {
     fn echo(_ctx: (), n: i128) -> i128 {
         n
     }
+    #[qubit::handler(query)]
+    fn scores() -> (
+        Vec<u32>,
+        (f64, u64),
+        std::collections::BTreeMap<String, u32>,
+    ) {
+        (vec![], (0.5, 7), Default::default())
+    }
     #[qubit::handler(mutation)]
     fn save(_ctx: (), n: u128, size: usize, ratio: f64) -> (u128, usize, f64) {
         WRITES.fetch_add(1, Ordering::SeqCst);
@@ -397,6 +421,7 @@ async fn native_client_lifecycle() {
     }
     let router = Router::new()
         .handler(echo)
+        .handler(scores)
         .handler(save)
         .handler(samples)
         .handler(events)
@@ -409,6 +434,9 @@ async fn native_client_lifecycle() {
 import { build_client, http, with_signal } from '@qubit-rs/client';
 const api = build_client<QubitServer>(http('/'));
 type Wide = number | bigint;
+const scores: Promise<[number[], [number, Wide], Record<string, number>]> = api.scores.query();
+// @ts-expect-error The nested u64 may be a small number.
+const alwaysBig: Promise<[number[], [number, bigint], Record<string, number>]> = api.scores.query();
 const echo: Promise<Wide> = api.echo.query(7, with_signal(new AbortController().signal));
 // @ts-expect-error Small integer replies can be numbers.
 const exact: Promise<bigint> = api.echo.query(7n);

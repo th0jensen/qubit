@@ -22,6 +22,18 @@ function fixture(t, factory = ws) {
   return { sockets, peer: sockets[0], api: build_client(transport), transport };
 }
 
+test('duplicate payload keys do not disconnect unrelated pending calls', async t => {
+  const { api, peer } = fixture(t);
+  peer.dispatchEvent(new Event('open'));
+  const both = Promise.all([api.read.query(), api.save.mutate()]);
+  peer.dispatchEvent(new MessageEvent('message', {
+    data: '{"jsonrpc":"2.0","id":0,"result":{"id":1,"id":9007199254740993}}',
+  }));
+  peer.reply(1, 'saved');
+  assert.deepEqual(await both, [{ id: 9007199254740993n }, 'saved']);
+  assert.equal(peer.closes, 0);
+});
+
 test('fractional tokens cannot acknowledge, route or close a subscription', async t => {
   const fraction = '1.00000000000000001';
   for (const [ack, sub, result] of [

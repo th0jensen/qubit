@@ -8,7 +8,7 @@ export function encode_request(value: unknown): string {
     ) {
       throw new TypeError("Expected a finite number; use bigint for unsafe integers");
     }
-    if (typeof item === "undefined" || typeof item === "function" || typeof item === "symbol") {
+    if (typeof item === "function" || typeof item === "symbol") {
       throw new TypeError("Expected JSON data");
     }
     if (item && typeof item === "object") {
@@ -29,15 +29,22 @@ export function encode_request(value: unknown): string {
 
 // Keep floats distinct until the envelope is checked: even 1.00000000000000001 rounds to 1.
 function tokens(text: string): any {
-  return parse(text, null, (token) => {
-    if (!isInteger(token)) return new LosslessNumber(token);
-    const n = Number(token);
-    return Number.isSafeInteger(n) ? n : BigInt(token);
+  return parse(text, null, {
+    onDuplicateKey: ({ newValue }) => newValue,
+    parseNumber(token) {
+      if (!isInteger(token)) return new LosslessNumber(token);
+      const n = Number(token);
+      return Number.isSafeInteger(n) ? n : BigInt(token);
+    },
   });
 }
 
 function payload(value: any): any {
-  if (value instanceof LosslessNumber) return Number(value.value);
+  if (value instanceof LosslessNumber) {
+    const n = Number(value.value);
+    if (!Number.isFinite(n)) throw new RangeError("Expected a finite JSON number");
+    return n;
+  }
   if (value && typeof value === "object") {
     for (const key of Object.keys(value)) value[key] = payload(value[key]);
   }

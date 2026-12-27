@@ -1,8 +1,11 @@
 use std::io::Write;
 
 use crate::{
-    codegen::{Backend, BackendStage, HandlerBackend, HandlerCodegen, QUBIT_HEADER, TypeBackend},
+    codegen::{
+        Backend, BackendStage, Codegen, HandlerBackend, HandlerCodegen, QUBIT_HEADER, TypeBackend,
+    },
     reflection::{handler::HandlerKind, ty::CodegenType},
+    util::Node,
 };
 
 /// TypeScript implementation of Qubit type generation.
@@ -75,10 +78,30 @@ impl<W: Write> Backend<W> for TypeScript {
             writeln!(writer, "/*")?;
             writeln!(writer, "{QUBIT_HEADER}")?;
             writeln!(writer, "*/")?;
+        }
+        Ok(())
+    }
 
+    fn write_imports(&self, codegen: &Codegen, writer: &mut W) -> std::io::Result<()> {
+        fn needs_output(node: &Node<HandlerCodegen>) -> bool {
+            node.items.values().any(|handler| {
+                matches!(handler.return_ty, CodegenType::RpcOutput { .. })
+                    || handler
+                        .params
+                        .iter()
+                        .any(|(_, ty)| matches!(ty, CodegenType::RpcOutput { .. }))
+            }) || node.children.values().any(needs_output)
+        }
+
+        if self.include_preamble {
+            let output = if needs_output(&codegen.tree) {
+                ", RpcOutput"
+            } else {
+                ""
+            };
             writeln!(
                 writer,
-                r#"import type {{ Query, Mutation, Subscription, RpcOutput }} from "@qubit-rs/client";"#
+                r#"import type {{ Query, Mutation, Subscription{output} }} from "@qubit-rs/client";"#
             )?;
         }
 
