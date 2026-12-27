@@ -123,6 +123,40 @@ test('an unexpected disconnect reconnects and serves queued requests', async (t)
   await lost;
 });
 
+for (const queued of [true, false]) {
+  test(`synchronous send failure ${queued ? 'draining the queue' : 'on an open socket'} settles calls without replay`, async t => {
+    const fixture = sockets(t);
+    const transport = ws('ws://example.test', fixture);
+    t.after(() => transport.close());
+    const api = build_client(transport), [first] = fixture.instances;
+    const { signal } = new AbortController();
+    const failure = new Error('write failed');
+    const rejectsSend = p => assert.rejects(p, e => /disconnected/i.test(e.message) && e.cause === failure);
+    let pending;
+    if (!queued) {
+      first.dispatchEvent(new Event('open'));
+      pending = rejectsSend(api.pending.query(with_signal(signal)));
+    }
+    first.send = raw => { first.sent.push(JSON.parse(raw)); throw failure; };
+    const save = rejectsSend(api.save.mutate(with_signal(signal)));
+    const fresh = api.fresh.query(with_signal(signal));
+    if (queued) first.dispatchEvent(new Event('open'));
+    assert.equal(first.closes, 1);
+    await Promise.all([pending, save]);
+    assert.equal(getEventListeners(signal, 'abort').length, 1);
+    t.mock.timers.tick(500);
+    const second = fixture.instances[1];
+    second.dispatchEvent(new Event('open'));
+    assert.deepEqual(first.sent.map(p => p.method), queued ? ['save'] : ['pending', 'save']);
+    assert.deepEqual(second.sent.map(p => p.method), ['fresh']);
+    const { id } = second.sent[0];
+    first.message({ id, result: 'stale' });
+    second.message({ id, result: 'recovered' });
+    assert.equal(await fresh, 'recovered');
+    assert.equal(getEventListeners(signal, 'abort').length, 0);
+  });
+}
+
 test('a rejected subscription delivers an Error with the JSON-RPC rejection as its cause', async (t) => {
   const fixture = sockets(t);
   const transport = ws('ws://example.test', fixture);

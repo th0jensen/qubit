@@ -35,7 +35,8 @@ export function create_socket(
       // Run through the items in the queue and send them off
       for (const [id, payload] of queue) {
         queue.delete(id);
-        current.send(payload);
+        write(current, payload);
+        if (current !== socket) break;
       }
     });
 
@@ -46,29 +47,33 @@ export function create_socket(
         ? on_message(message, queue)
         : new Error("WebSocket disconnected: malformed WebSocket response");
       if (error) {
-        disconnect(error);
+        disconnect(current, error);
         current.close();
       }
     });
 
-    current.addEventListener("close", () => disconnect());
-    function disconnect(error?: Error) {
-      if (current !== socket) return;
-      socket = undefined;
-      // Start attempting to re-open the socket
-      socket_open = false;
-      on_disconnect(queue, error);
+    current.addEventListener("close", () => disconnect(current));
+  }
 
-      retry = setTimeout(() => {
-        retry = undefined;
-        // Increase the timeout
-        next_timeout *= 2;
+  function disconnect(current: WebSocket, error?: Error) {
+    if (current !== socket) return;
+    socket = undefined;
+    socket_open = false;
+    on_disconnect(queue, error);
 
-        // Try re-create the socket
-        new_socket();
+    retry = setTimeout(() => {
+      retry = undefined;
+      next_timeout *= 2;
+      new_socket();
+    }, next_timeout * 1000);
+  }
 
-        // TODO: Re-subscribe to subscriptions
-      }, next_timeout * 1000);
+  function write(current: WebSocket, payload: string) {
+    try {
+      current.send(payload);
+    } catch (cause) {
+      disconnect(current, new Error("WebSocket disconnected: send failed", { cause }));
+      current.close();
     }
   }
 
@@ -95,7 +100,7 @@ export function create_socket(
         // Queue the request up for when the socket opens
         queue.set(id, payload);
       } else {
-        current.send(payload);
+        write(current, payload);
       }
     },
   };
