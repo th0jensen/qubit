@@ -240,20 +240,26 @@ impl<W: Write> Backend<W> for TypeScript {
     }
 }
 
-// Serde excludes named fields from a flattened map. A TypeScript string index
-// also covers those fields, so widening it would admit invalid dynamic entries.
+fn resolve_alias<'a>(mut ty: &'a str, aliases: &BTreeMap<&str, &'a str>) -> &'a str {
+    for _ in 0..aliases.len() {
+        let Some(&body) = aliases.get(ty) else { break };
+        ty = body;
+    }
+    ty
+}
+
+// TypeScript applies every index signature covering a key, regardless of
+// which flattened map supplied it on the wire.
 fn validate_flattened_maps(
     name: &str,
     body: &str,
     aliases: &BTreeMap<&str, &str>,
 ) -> io::Result<()> {
-    const INDEX: &str = "{ [key in string]: ";
-    if !body.contains(INDEX) || !body.contains(" & ") {
+    if !body.contains(MAP_PREFIX) || !body.contains(" & ") {
         return Ok(());
     }
 
-    // ts-rs emits `{ fields } & ({ [key in string]: value })`, possibly
-    // reversed or nested inside another object. Pair only adjacent records.
+    // Follow each intersection independently, including ones inside objects.
     let mut stack = Vec::new();
     let mut records = BTreeMap::new();
     for (i, ch) in code_chars(body) {
@@ -267,47 +273,82 @@ fn validate_flattened_maps(
             _ => {}
         }
     }
+    let index = |start: usize, end: usize| {
+        let inner = body[start..end]
+            .strip_prefix(MAP_PREFIX)?
+            .strip_suffix(" }")?;
+        let (key, tail) = inner.split_once(']')?;
+        let value = tail.trim_start_matches('?').strip_prefix(": ")?;
+        Some((resolve_alias(key, aliases), resolve_alias(value, aliases)))
+    };
+    // After JSON encoding, integer keys share a domain and unit enum
+    // variants can also spell a boolean or integer key.
+    let covers = |domain: &str, key: &str| match domain {
+        "string" => true,
+        "number" | "bigint" => {
+            matches!(key, "number" | "bigint")
+                || key
+                    .trim_matches('"')
+                    .trim_start_matches('-')
+                    .parse::<u128>()
+                    .is_ok()
+        }
+        "boolean" => matches!(key, "boolean" | "\"true\"" | "\"false\""),
+        _ => domain == key,
+    };
     for (&start, &end) in &records {
-        let Some(rest) = body[end..]
-            .strip_prefix(" & (")
-            .or_else(|| body[end..].strip_prefix(") & "))
-        else {
-            continue;
-        };
-        let next = body.len() - rest.len();
-        let Some(&last) = records.get(&next) else {
-            continue;
-        };
-        let left = &body[start..end];
-        let right = &body[next..last];
-        let (map, record) = if left.starts_with(INDEX) {
-            (left, right)
-        } else {
-            (right, left)
-        };
-        let Some(value) = map.strip_prefix(INDEX).and_then(|s| s.strip_suffix(" }")) else {
-            continue;
-        };
-
-        for member in top_level_parts(&record[1..record.len() - 1], ',') {
-            let mut parts = top_level_parts(member, ':');
-            let (Some(field), Some(ty)) = (parts.next(), parts.next()) else {
-                continue;
+        let left = index(start, end);
+        let mut cursor = end;
+        while let Some(rest) = body[cursor..]
+            .strip_prefix(')')
+            .unwrap_or(&body[cursor..])
+            .strip_prefix(" & ")
+        {
+            let next = body.len() - rest.strip_prefix('(').unwrap_or(rest).len();
+            let Some(&last) = records.get(&next) else {
+                break;
             };
-            let resolved = aliases.get(ty).copied().unwrap_or(ty);
-            if matches!(value, "unknown" | "any")
-                || value == ty
-                || value == resolved
-                || top_level_parts(value, '|').any(|part| part == resolved)
-            {
-                continue;
+            cursor = last;
+            let (record, value) = match (left, index(next, last)) {
+                (Some((a, first)), Some((b, second))) => {
+                    if first != second
+                        && top_level_parts(a, '|')
+                            .any(|x| top_level_parts(b, '|').any(|y| covers(x, y) || covers(y, x)))
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!(
+                                "cannot represent `{name}` in TypeScript: overlapping flattened maps require both `{first}` and `{second}` for the same key; remove #[serde(flatten)] and nest the maps"
+                            ),
+                        ));
+                    }
+                    continue;
+                }
+                (Some(("string", value)), None) => (&body[next..last], value),
+                (None, Some(("string", value))) => (&body[start..end], value),
+                _ => continue,
+            };
+
+            for member in top_level_parts(&record[1..record.len() - 1], ',') {
+                let mut parts = top_level_parts(member, ':');
+                let (Some(field), Some(ty)) = (parts.next(), parts.next()) else {
+                    continue;
+                };
+                let resolved = resolve_alias(ty, aliases);
+                if matches!(value, "unknown" | "any")
+                    || value == ty
+                    || value == resolved
+                    || top_level_parts(value, '|').any(|part| part == resolved)
+                {
+                    continue;
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "cannot represent `{name}` in TypeScript: field `{field}` has type `{ty}`, but the flattened string map requires `{value}` for every key; remove #[serde(flatten)] and nest the map"
+                    ),
+                ));
             }
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "cannot represent `{name}` in TypeScript: field `{field}` has type `{ty}`, but the flattened string map requires `{value}` for every key; remove #[serde(flatten)] and nest the map"
-                ),
-            ));
         }
     }
     Ok(())
@@ -372,10 +413,7 @@ fn map_keys(source: &str, aliases: &BTreeMap<&str, &str>) -> io::Result<Option<S
             let param = param.trim();
             !param.is_empty() && key.split(['<', '>', ',', ' ']).any(|part| part == param)
         }) {
-            for _ in 0..aliases.len() {
-                let Some(&body) = aliases.get(ty) else { break };
-                ty = body;
-            }
+            ty = resolve_alias(key, aliases);
         }
         match ty {
             "string" => continue,

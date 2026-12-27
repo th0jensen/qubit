@@ -1221,6 +1221,22 @@ fn strict_map_bindings() {
         wide: BTreeMap<Key<u64>, String>,
         flags: BTreeMap<Key<bool>, String>,
     }
+    #[qubit::ts]
+    #[derive(serde::Serialize)]
+    struct Matching {
+        #[serde(flatten)]
+        first: BTreeMap<String, u32>,
+        #[serde(flatten)]
+        second: BTreeMap<Key<String>, Key<u32>>,
+    }
+    #[qubit::ts]
+    #[derive(serde::Serialize)]
+    struct Disjoint {
+        #[serde(flatten)]
+        labels: BTreeMap<bool, String>,
+        #[serde(flatten)]
+        counts: BTreeMap<u32, u32>,
+    }
 
     #[derive(Clone, serde::Serialize, ts_rs::TS)]
     struct Flag(bool);
@@ -1275,6 +1291,8 @@ fn strict_map_bindings() {
         .handler(totals)
         .handler(flags)
         .with_type::<ScalarKeys>()
+        .with_type::<Matching>()
+        .with_type::<Disjoint>()
         .with_type::<Sparse>();
     let path = format!("target/map-scope-{}.mts", std::process::id());
     std::fs::create_dir_all("target").unwrap();
@@ -1309,6 +1327,13 @@ fn strict_map_bindings() {
             await rpc.properties.query({ name: 'n', extra: 1 }, quoted);
             // @ts-expect-error The quote is part of the wire name.
             fields.abcxyz;
+            const matching: Matching = { x: 2, y: 3 };
+            matching.y?.toFixed();
+            // @ts-expect-error Both maps require numeric entries.
+            const mixed: Matching = { x: 2, y: 'hi' };
+            const disjoint: Disjoint = { true: 'yes', 7: 2 };
+            disjoint.true?.toUpperCase();
+            disjoint[7]?.toFixed();
             const scalar: ScalarKeys = { text: { abc: 'a' }, wide: { '18446744073709551615': 'b' }, flags: { true: 'yes' } };
             scalar.text.abc?.toUpperCase();
             scalar.wide['18446744073709551615']?.toUpperCase();

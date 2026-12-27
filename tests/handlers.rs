@@ -467,6 +467,40 @@ fn incompatible_flattened_map_leaves_bindings_intact() {
 
     let path = std::env::temp_dir().join(format!("qubit-flatten-{}.ts", std::process::id()));
     std::fs::write(&path, "previous bindings").unwrap();
+    #[qubit::ts]
+    #[derive(serde::Serialize)]
+    struct Text(String);
+    #[qubit::ts]
+    #[derive(serde::Serialize)]
+    struct Mixed<K, V> {
+        #[serde(flatten)]
+        counts: BTreeMap<String, u32>,
+        #[serde(flatten)]
+        labels: BTreeMap<K, V>,
+    }
+    let row = Mixed {
+        counts: BTreeMap::from([("x".to_owned(), 2)]),
+        labels: BTreeMap::from([("y".to_owned(), "hi".to_owned())]),
+    };
+    assert_eq!(
+        serde_json::to_value(row).unwrap(),
+        serde_json::json!({"x":2,"y":"hi"})
+    );
+    for codegen in [
+        Router::<()>::new()
+            .as_codegen()
+            .with_type::<Mixed<String, String>>(),
+        Router::<()>::new()
+            .as_codegen()
+            .with_type::<Mixed<Text, Text>>(),
+    ] {
+        let error = codegen.write_type(&path, TypeScript::new()).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        for detail in ["Mixed", "number", "string", "flatten"] {
+            assert!(error.to_string().contains(detail), "{error}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "previous bindings");
+    }
     let result = Router::<()>::new()
         .handler(labels)
         .as_codegen()
