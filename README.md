@@ -113,6 +113,10 @@ Native HTTP and the Worker example check each GET entry against the router’s r
 queries. A mutation returns `-32601` (method not found) with its request ID. Mutation
 notifications do nothing and send no reply. Queries in the same batch still run.
 
+Native GET accepts repeated unrelated parameters such as `?tag=a&tag=b&input=…`.
+Send `input` only once. Duplicate `input` parameters return HTTP 400 (`-32700`)
+without running either request. For multiple calls, send a JSON-RPC batch in one `input`.
+
 If you sent writes through `GET ?input=…`, send the same JSON-RPC message as the body
 of a `POST` with `Content-Type: application/json`, or use a WebSocket for individual calls.
 `http()` and `multi()` already use POST for `.mutate()`. Custom Worker adapters must use

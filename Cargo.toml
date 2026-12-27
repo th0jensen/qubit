@@ -46,7 +46,6 @@ tokio-util = { version = "0.7", features = ["compat"] }
 jsonrpsee = { version = "0.25", features = ["server"] }
 tokio = { version = "1.44", features = ["rt", "rt-multi-thread"] }
 tower = { version = "0.5", features = ["util"] }
-serde_qs = "0.13.0"
 urlencoding = "2.1.3"
 linkme = "0.3.33"
 lazy_static = "1.5.0"

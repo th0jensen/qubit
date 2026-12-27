@@ -1,6 +1,6 @@
-use std::{collections::HashMap, convert::Infallible, sync::Arc};
+use std::{convert::Infallible, sync::Arc};
 
-use axum::body::Body;
+use axum::{body::Body, extract::Query};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures::{
     StreamExt,
@@ -330,13 +330,26 @@ pub(crate) async fn serve(
     }
     if req.method() == Method::GET {
         dispatch.methods = queries;
-        if let Some(body) = req
-            .uri()
-            .query()
-            .and_then(|q| serde_qs::from_str::<HashMap<String, String>>(q).ok())
-            .and_then(|mut q| q.remove("input"))
-            .map(|input| urlencoding::decode(&input).unwrap_or_default().into_owned())
-        {
+        // Ignore unrelated parameters, but reject duplicate input rather than
+        // selecting a request or falling back to the GET body.
+        #[derive(serde::Deserialize)]
+        struct RpcQuery {
+            input: Option<String>,
+        }
+        let Ok(Query(query)) = Query::<RpcQuery>::try_from_uri(req.uri()) else {
+            return Ok(response::malformed());
+        };
+        if let Some(input) = query.input {
+            // The client applies encodeURIComponent before URLSearchParams.
+            // Don't decode literal percent escapes inside already decoded JSON.
+            let body = if input.trim_start().starts_with('%') {
+                let Ok(decoded) = urlencoding::decode(&input) else {
+                    return Ok(response::malformed());
+                };
+                decoded.into_owned()
+            } else {
+                input
+            };
             *req.body_mut() = Body::from(body);
         }
     } else if req.method() != Method::POST {

@@ -33,12 +33,24 @@ test("native RPC normalizes only omitted params before running a mutation", asyn
 
 test("native GET dispatches only queries, even in mixed batches", async () => {
   const url = process.env.QUBIT_TEST_URL.replace(/^ws:/, "http:");
-  const get = payload => fetch(`${url}?${new URLSearchParams({ input: encodeURIComponent(JSON.stringify(payload)) })}`);
+  const get = payload => fetch(`${url}?tag=a&tag=b&${new URLSearchParams({ input: encodeURIComponent(JSON.stringify(payload)) })}`);
   const read = { jsonrpc: "2.0", id: 9, method: "current_count" };
   const note = { jsonrpc: "2.0", method: "increment" };
   const write = { ...note, id: "write" };
-  const before = (await (await get(read)).json()).result;
+  const response = await get(read);
+  const { result: before, error } = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(error));
   assert.equal(typeof before, "number");
+  const id = "a+b & input=שלום %2F";
+  const query = { jsonrpc: "2.0", id, method: "subtract", params: [11, 4] };
+  const expected = { jsonrpc: "2.0", id, result: 7 };
+  assert.deepEqual(await (await get(query)).json(), expected);
+  const encoded = encodeURIComponent(JSON.stringify(query));
+  const single = await fetch(`${url}?tag=a&%69nput=${encoded}&tag=b`);
+  assert.deepEqual(await single.json(), expected);
+  const duplicate = await fetch(`${url}?input=${encoded}&tag=a&%69nput=${encodeURIComponent(JSON.stringify(read))}`);
+  assert.equal(duplicate.status, 400);
+  assert.equal((await duplicate.json()).error.code, -32700);
   const rejected = await (await get(write)).json();
   assert.equal(rejected.id, "write");
   assert.equal(rejected.error?.code, -32601);
