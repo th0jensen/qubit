@@ -320,6 +320,40 @@ fn nested_routers_carry_extra_types_into_each_export() {
 }
 
 #[test]
+fn procedure_namespace_conflicts_leave_bindings_intact() {
+    #[handler(query)]
+    fn books() -> bool {
+        true
+    }
+    #[handler(query)]
+    fn first() -> u32 {
+        42
+    }
+
+    let router = Router::<()>::new()
+        .handler(books)
+        .nest("books", Router::new().handler(first));
+    let error = router
+        .as_codegen()
+        .generate_type(TypeScript::new())
+        .unwrap_err();
+    assert!(error.to_string().contains("`books`"), "{error}");
+
+    let nested = Router::new().nest("catalog", router);
+    let path = std::env::temp_dir().join(format!("qubit-path-{}.ts", std::process::id()));
+    std::fs::write(&path, "previous bindings").unwrap();
+    let result = nested
+        .as_codegen()
+        .write_type(&path, TypeScript::new().without_preamble());
+    let contents = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(contents, "previous bindings");
+    let error = result.unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("`catalog.books`"), "{error}");
+}
+
+#[test]
 fn conflicting_types_leave_existing_bindings_intact() {
     mod actual {
         #[derive(Clone, ts_rs::TS, serde::Serialize)]

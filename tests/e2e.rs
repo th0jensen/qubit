@@ -233,6 +233,10 @@ async fn strict_typescript_bindings() {
                     Router::new().nest("subscribe", Router::new().handler(set_type)),
                 ),
         )
+        .nest(
+            "archive",
+            Router::new().nest("query", Router::new().handler(query)),
+        )
         .handler(numbers)
         .handler(wide)
         .handler(size)

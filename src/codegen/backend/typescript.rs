@@ -107,6 +107,27 @@ impl<W: Write> Backend<W> for TypeScript {
     }
 
     fn validate(&self, codegen: &Codegen) -> io::Result<()> {
+        fn validate_paths<'a>(
+            node: &'a Node<HandlerCodegen>,
+            path: &mut Vec<&'a str>,
+        ) -> io::Result<()> {
+            for (name, child) in &node.children {
+                path.push(name);
+                if node.items.contains_key(name) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "TypeScript path `{}` is both a procedure and a namespace; rename the procedure or the namespace",
+                            path.join(".")
+                        ),
+                    ));
+                }
+                validate_paths(child, path)?;
+                path.pop();
+            }
+            Ok(())
+        }
+
         let mut names = BTreeMap::new();
         let mut register = |name, source| {
             if let Some(previous) = names.insert(name, source) {
@@ -131,7 +152,7 @@ impl<W: Write> Backend<W> for TypeScript {
         for (name, _, source) in codegen.dependent_types.definitions.values() {
             register(name.identifier(), *source)?;
         }
-        Ok(())
+        validate_paths(&codegen.tree, &mut Vec::new())
     }
 
     #[cfg(feature = "ts-format")]

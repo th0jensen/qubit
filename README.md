@@ -151,6 +151,10 @@ appear as `Array<number>`. Because `ts-rs` deduplicates identical field dependen
 generation also rejects repeated uses it cannot distinguish from this collision.
 Rename the conflicting export before regenerating.
 
+TypeScript also requires distinct names for procedures and namespaces at the same level.
+For example, if you register both `books` and `books.first`, generation reports `books`
+and leaves existing bindings intact. Rename either the procedure or the namespace.
+
 `router.as_codegen().write_type("generated/api/bindings.ts", qubit::TypeScript::new())`
 creates missing directories. It compares the final bytes after formatting and leaves the file
 and its modification time unchanged when the output matches.
