@@ -164,6 +164,28 @@ fn escape_rename(attrs: &mut Vec<Attribute>) {
 fn prepare_fields(fields: &mut Fields, schema: bool, buffered: bool) {
     // Only Rust can resolve an alias to the primitive behind it.
     for field in fields.iter_mut() {
+        if schema
+            && !["serde", "schemars"].iter().any(|attr| {
+                options(&field.attrs, attr).any(|m| {
+                    [
+                        "with",
+                        "schema_with",
+                        "transform",
+                        "flatten",
+                        "skip",
+                        "deserialize_with",
+                        "serialize_with",
+                    ]
+                    .iter()
+                    .any(|name| m.path().is_ident(name))
+                })
+            })
+        {
+            let ty = &field.ty;
+            field
+                .attrs
+                .push(parse_quote!(#[schemars(transform = ::qubit::__private::map_keys::<#ty>)]));
+        }
         if has_ts_option(&field.attrs, &["as", "type", "skip", "flatten"]) {
             continue;
         }

@@ -1,5 +1,7 @@
 //! Anything required by the macro.
 
+#[cfg(feature = "openrpc")]
+pub use crate::router::openrpc::map_keys;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use ::linkme;
 #[cfg(feature = "openrpc")]

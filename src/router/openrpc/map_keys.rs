@@ -1,0 +1,138 @@
+use schemars::{JsonSchema, Schema};
+use serde_json::{Value, json};
+
+/// Schemars' standard map schema loses the key type (bool and String even
+/// produce identical schemas). Its schema ID retains the key and value IDs,
+/// including through type aliases. Only interpret its built-in container IDs;
+/// named components are handled on their fields by `rpc_type`.
+pub fn map_keys<T: JsonSchema>(schema: &mut Schema) {
+    let id = T::schema_id();
+    if id.contains("Map<") {
+        apply(schema, &id);
+    }
+}
+
+// Separate immediate arguments, not the commas inside a nested map or tuple.
+fn arguments(id: &str) -> impl Iterator<Item = &str> {
+    let mut depth = 0;
+    id.split(move |c| match c {
+        '<' | '(' | '[' => {
+            depth += 1;
+            false
+        }
+        '>' | ')' | ']' => {
+            depth -= 1;
+            false
+        }
+        ',' => depth == 0,
+        _ => false,
+    })
+    .map(str::trim)
+}
+
+fn apply(schema: &mut Schema, id: &str) {
+    fn child(value: &mut Value, id: &str) {
+        if let Ok(schema) = <&mut Schema>::try_from(value) {
+            apply(schema, id);
+        }
+    }
+    if let Some(args) = id.strip_prefix("Map<").and_then(|s| s.strip_suffix('>')) {
+        let mut args = arguments(args);
+        let Some(first) = args.next() else { return };
+        let value = if let Some(value) = args.next() {
+            if let Some(names) = property_names(first) {
+                schema.insert("propertyNames".into(), names);
+            }
+            value
+        } else {
+            // Map<V> is schemars' ID for a String-keyed map.
+            first
+        };
+        if value.contains("Map<") {
+            if let Some(v) = schema.get_mut("additionalProperties") {
+                child(v, value);
+            }
+            for keyword in ["properties", "patternProperties"] {
+                if let Some(props) = schema.get_mut(keyword).and_then(Value::as_object_mut) {
+                    for v in props.values_mut() {
+                        child(v, value);
+                    }
+                }
+            }
+        }
+    } else if let Some(inner) = id.strip_prefix("Option<").and_then(|s| s.strip_suffix('>')) {
+        if let Some(variants) = schema.get_mut("anyOf").and_then(Value::as_array_mut) {
+            for v in variants.iter_mut().filter(|v| v["type"] != "null") {
+                child(v, inner);
+            }
+        } else {
+            apply(schema, inner);
+        }
+    } else if let Some(elements) = id.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        if let Some(items) = schema.get_mut("prefixItems").and_then(Value::as_array_mut) {
+            for (v, ty) in items.iter_mut().zip(arguments(elements)) {
+                child(v, ty);
+            }
+        }
+    } else if let Some(inner) = id
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .map(|s| {
+            s.split_once("; ")
+                .filter(|(len, _)| len.parse::<usize>().is_ok())
+                .map_or(s, |(_, ty)| ty)
+        })
+        .or_else(|| id.strip_prefix("Set<").and_then(|s| s.strip_suffix('>')))
+        && let Some(item) = schema.get_mut("items")
+    {
+        child(item, inner);
+    }
+}
+
+fn property_names(key: &str) -> Option<Value> {
+    if key == bool::schema_id() {
+        return Some(json!({"enum":["true", "false"]}));
+    }
+    macro_rules! bounds {
+        ($($ty:ty => $nz:ident),*) => { $(if key == <$ty>::schema_id() || key == std::num::$nz::schema_id() {
+            ((<$ty>::MIN as i128).unsigned_abs(), <$ty>::MAX as u128, key == <$ty>::schema_id())
+        } else)* { return None } };
+    }
+    let (negative, positive, zero) = bounds!(
+        u8 => NonZeroU8, u16 => NonZeroU16, u32 => NonZeroU32, u64 => NonZeroU64,
+        u128 => NonZeroU128, usize => NonZeroUsize, i8 => NonZeroI8, i16 => NonZeroI16,
+        i32 => NonZeroI32, i64 => NonZeroI64, i128 => NonZeroI128, isize => NonZeroIsize
+    );
+    let mut choices = vec![positive_decimals(positive)];
+    if negative != 0 {
+        choices.push(format!("-(?:{})", positive_decimals(negative)));
+    }
+    if zero {
+        // serde_json reads -0 as a float except in its i128 reader.
+        choices.push(if key == i128::schema_id() { "-?0" } else { "0" }.into());
+    }
+    Some(json!({"pattern":format!("^(?:{})$", choices.join("|")),
+        // Some Draft 7 validators match `$` before a final newline.
+        "not":{"pattern":"[^0-9-]"}}))
+}
+
+// Match 1..=max without asking a JSON number validator to round 64/128-bit
+// integers. At full width the first differing digit must be below the bound.
+fn positive_decimals(max: u128) -> String {
+    let max = max.to_string();
+    let mut choices = vec![format!("[1-9][0-9]{{0,{}}}", max.len() - 2)];
+    for (i, digit) in max.bytes().enumerate() {
+        let low = if i == 0 { b'1' } else { b'0' };
+        if digit > low {
+            choices.push(format!(
+                "{}[{}-{}][0-9]{{{}}}",
+                &max[..i],
+                char::from(low),
+                char::from(digit - 1),
+                max.len() - i - 1
+            ));
+        }
+    }
+    choices.push(max);
+    choices.join("|")
+}

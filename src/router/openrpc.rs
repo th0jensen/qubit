@@ -6,6 +6,15 @@ use serde_json::{Value, json};
 use super::*;
 use crate::handler::response::ResponseValue;
 
+mod map_keys;
+pub use map_keys::map_keys;
+
+fn wire_schema<T: JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
+    let mut schema = generator.subschema_for::<T>();
+    map_keys::<T>(&mut schema);
+    schema
+}
+
 pub(super) struct Method {
     meta: &'static HandlerMeta,
     params: fn(&mut SchemaGenerator) -> Schema,
@@ -27,10 +36,8 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
         self.register(handler, |entry, meta| {
             entry.openrpc = Some(Method {
                 meta,
-                params: SchemaGenerator::subschema_for::<F::Params>,
-                result: SchemaGenerator::subschema_for::<
-                    <F::Response as ResponseValue<MValue>>::Value,
-                >,
+                params: wire_schema::<F::Params>,
+                result: wire_schema::<<F::Response as ResponseValue<MValue>>::Value>,
             });
         })
     }

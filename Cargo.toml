@@ -74,6 +74,7 @@ ts-smol-str = ["ts-rs/smol_str-impl"]
 ts-tokio = ["ts-rs/tokio-impl"]
 
 [dev-dependencies]
+jsonschema = { version = "0.33", default-features = false }
 rstest = "0.25.0"
 static_assertions = "1.1.0"
 

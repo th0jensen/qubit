@@ -124,6 +124,103 @@ mod export {
     use super::*;
     use serde_json::{Value, json};
 
+    #[tokio::test]
+    async fn map_key_schemas_match_dispatch() {
+        use std::collections::{BTreeMap, HashMap};
+        type Counts = BTreeMap<u64, bool>;
+        #[rpc_type]
+        #[derive(serde::Deserialize, Clone)]
+        #[serde(transparent)]
+        struct WrappedCounts(Counts);
+        #[rpc_type]
+        #[derive(serde::Deserialize, Clone)]
+        struct Batch {
+            #[serde(rename = "byCount")]
+            counts: Vec<WrappedCounts>,
+            #[serde(flatten)]
+            labels: HashMap<String, bool>,
+        }
+        #[handler(query)]
+        #[allow(unused_variables)]
+        fn keys(
+            _ctx: (),
+            flags: HashMap<bool, bool>,
+            counts: Counts,
+            signed: BTreeMap<i8, bool>,
+            text: BTreeMap<String, bool>,
+            batch: Batch,
+            wide: BTreeMap<i128, bool>,
+        ) -> (HashMap<bool, bool>, Counts) {
+            assert_eq!(batch.counts.len(), 1);
+            assert!(batch.labels["other"]);
+            (flags, batch.counts.into_iter().next().unwrap().0)
+        }
+
+        let router = handlers!(keys);
+        let doc = router.openrpc("Keys", "1").unwrap();
+        let rpc = router.as_rpc(()).into_module();
+        let method = &doc["methods"][0];
+        let schema = json!({"type":"array", "items":method["params"].as_array().unwrap().iter().map(|p| &p["schema"]).collect::<Vec<_>>(), "components":doc["components"]});
+        let validator = jsonschema::draft7::new(&schema).unwrap();
+        let output = jsonschema::draft7::new(&method["result"]["schema"]).unwrap();
+        assert!(!output.is_valid(&json!([{"other": true}, {}])));
+        assert!(!output.is_valid(&json!([{}, {"01": true}])));
+        for (arg, key, valid) in [
+            (0, "true", true),
+            (0, "false", true),
+            (0, "other", false),
+            (1, "0", true),
+            (1, "01", false),
+            (1, "-1", false),
+            (1, "18446744073709551615", true),
+            (1, "18446744073709551616", false),
+            (1, "1\n", false),
+            (1, "١", false),
+            (1, "1e2", false),
+            (2, "-128", true),
+            (2, "-129", false),
+            (2, "127", true),
+            (2, "128", false),
+            (2, "-0", false),
+            (2, "+1", false),
+            (2, "-01", false),
+            (3, "01", true),
+            (3, "other", true),
+            (3, "", true),
+            (4, "42", true),
+            (4, "01", false),
+            (5, "-0", true),
+            (5, "-170141183460469231731687303715884105728", true),
+            (5, "170141183460469231731687303715884105728", false),
+        ] {
+            let mut params = json!([{}, {}, {}, {}, {"byCount":[{}], "other":true}, {}]);
+            let map = if arg == 4 {
+                &mut params[arg]["byCount"][0]
+            } else {
+                &mut params[arg]
+            };
+            map[key] = json!(true);
+            let request = json!({"jsonrpc":"2.0", "id":1, "method":"keys", "params":params});
+            let (reply, _) = rpc.raw_json_request(&request.to_string(), 1).await.unwrap();
+            let reply: Value = serde_json::from_str(reply.get()).unwrap();
+            if valid {
+                assert_eq!(
+                    reply["result"],
+                    json!([params[0], params[4]["byCount"][0]]),
+                    "{request}: {reply}"
+                );
+                assert!(output.is_valid(&reply["result"]));
+            } else {
+                assert_eq!(reply["error"]["code"], -32602, "{request}: {reply}");
+            }
+            assert_eq!(
+                validator.is_valid(&params),
+                valid,
+                "schema disagrees with dispatch for {params}"
+            );
+        }
+    }
+
     #[test]
     fn mixed_router_reports_all_missing_methods() {
         let router = router().nest("legacy", Router::new().handler(updates).handler(ready));

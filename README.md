@@ -395,6 +395,12 @@ derives. Without `openrpc`, the same group and types require only TypeScript sup
 External types or custom serializers still need an accurate `JsonSchema` implementation
 or a schema override on the containing field. Context types never need a schema.
 
+Boolean map keys accept only `"true"` and `"false"`. Integer keys use decimal
+property names within the Rust key type's range: `"1"` is valid for `u64`,
+while `"01"`, `"-1"`, and `"18446744073709551616"` are not. String maps
+continue to accept all of those names. Export on the server's target architecture
+when a map uses `usize` or `isize` keys, since their ranges are target-specific.
+
 With `#[qubit::ts]` or `#[qubit::rpc_type]`, a single-field `#[serde(transparent)]`
 struct uses the inner value directly. `Wrapper<T> { inner: T }` generates
 `type Wrapper<T> = T`, so pass `7n` for `Wrapper<u64>`, not `{ inner: 7n }`.
