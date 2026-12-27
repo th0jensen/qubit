@@ -28,8 +28,6 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
         }
     });
     item.attrs.insert(0, parse_quote!(#[ts(#attr)]));
-    escape_name(&mut item.attrs, "tag");
-    escape_name(&mut item.attrs, "content");
     match &mut item.data {
         Data::Struct(data)
             if options(&item.attrs, "serde").any(|m| m.path().is_ident("transparent")) =>
@@ -78,6 +76,8 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
             prepare_fields(&mut data.fields, schema, false, rule);
         }
         Data::Enum(data) => {
+            escape_name(&mut item.attrs, "tag");
+            escape_name(&mut item.attrs, "content");
             // Adjacent tags also buffer when the content precedes the tag.
             // A single untagged variant makes Serde buffer the whole enum.
             let buffered = options(&item.attrs, "serde")
@@ -110,14 +110,14 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
     // from the dependency graph. Give only the TS derive a wrapped field;
     // Serde, schemars and the application all see the original Rust type.
     let mut reflected = item.clone();
-    let mut flattened = false;
+    let mut restore_fields = false;
     let mut wrap = |fields: &mut Fields| {
         for field in fields {
             let has = |name: &str| options(&field.attrs, "serde").any(|m| m.path().is_ident(name));
             if has("flatten") && !has("with") && !has("deserialize_with") && !has("skip") {
                 let ty = &field.ty;
                 field.ty = parse_quote!(::qubit::__private::Inline<#ty, true, true>);
-                flattened = true;
+                restore_fields = true;
             }
         }
     };
@@ -127,35 +127,60 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
         Data::Union(_) => {}
     }
     // Serde writes the struct name as an extra field but does not read it.
-    // Mark the TS dependency graph when the deserializer rejects that field.
-    let tag = serde_string(&item.attrs, "tag");
-    if tag.is_some()
+    let tag = serde_string(&item.attrs, "tag").map(|tag| {
+        let value =
+            serde_string(&item.attrs, "rename").unwrap_or_else(|| item.ident.unraw().to_string());
+        (tag, value)
+    });
+    if let Some((tag, value)) = &tag
         && let Data::Struct(data) = &mut reflected.data
         && let Fields::Named(fields) = &mut data.fields
-        && options(&item.attrs, "serde").any(|m| m.path().is_ident("deny_unknown_fields"))
     {
-        fields.named.push(parse_quote! {
-            #[ts(flatten)]
-            __qubit_struct_tag: ::qubit::__private::StrictStructTag
-        });
-        flattened = true;
+        // ts-rs uses the declaration name as the discriminator. Give its derive
+        // the same literal as schemars, independent of TypeScript renames.
+        if !has_ts_option(&item.attrs, &["tag"]) {
+            reflected.attrs.retain_mut(|attr| {
+                let attrs = std::slice::from_ref(attr);
+                if !options(attrs, "serde").any(|m| m.path().is_ident("tag")) {
+                    return true;
+                }
+                let rest = options(attrs, "serde")
+                    .filter(|m| !m.path().is_ident("tag"))
+                    .collect::<Vec<_>>();
+                *attr = parse_quote!(#[serde(#(#rest),*)]);
+                !rest.is_empty()
+            });
+            let literal = serde_json::to_string(value).unwrap();
+            let mut field: syn::Field = parse_quote! {
+                #[serde(rename = #tag)]
+                #[ts(type = #literal)]
+                __qubit_struct_tag: &'static str
+            };
+            escape_name(&mut field.attrs, "rename");
+            fields.named.insert(0, field);
+        }
+        if options(&item.attrs, "serde").any(|m| m.path().is_ident("deny_unknown_fields")) {
+            fields.named.push(parse_quote! {
+                #[serde(flatten)]
+                __qubit_strict_tag: ::qubit::__private::StrictStructTag
+            });
+        }
+        restore_fields = true;
     }
     // Give only the schema derive this required, serialization-only constant.
     let original = quote!(#item);
     let definition = if schema
-        && let Some(tag) = tag
+        && let Some((tag, value)) = tag
         && let Data::Struct(data) = &mut item.data
         && let Fields::Named(fields) = &mut data.fields
     {
-        let value =
-            serde_string(&item.attrs, "rename").unwrap_or_else(|| item.ident.unraw().to_string());
         // A container-level default cannot read this synthetic field from Self.
         fields.named.push(parse_quote! {
             #[schemars(skip_deserializing, rename = #tag, default, extend("const" = #value, "default" = #value))]
             __qubit_struct_tag: &'static str
         });
         Some(quote!(#schema_derive #[::qubit::__private::restore_fields(#original)] #item))
-    } else if flattened {
+    } else if restore_fields {
         Some(quote!(#schema_derive #original))
     } else {
         None
@@ -236,9 +261,11 @@ fn rename_rule(attrs: &[Attribute], key: &str, fallback: Option<RenameRule>) -> 
     if has_ts_option(attrs, &[key]) {
         return None;
     }
-    serde_string(attrs, key)
-        .and_then(|rule| RenameRule::from_str(&rule).ok())
-        .or(fallback)
+    serde_rule(attrs, key).or(fallback)
+}
+
+fn serde_rule(attrs: &[Attribute], key: &str) -> Option<RenameRule> {
+    serde_string(attrs, key).and_then(|rule| RenameRule::from_str(&rule).ok())
 }
 
 // ts-rs supplies the surrounding double quotes but interpolates the name
@@ -394,6 +421,47 @@ fn prepare_fields(fields: &mut Fields, schema: bool, buffered: bool, rule: Optio
 pub fn check_names(input: DeriveInput) -> TokenStream {
     let mut check = BindingCheck::default();
     check.visit_derive_input(&input);
+    // A TS rename cannot disambiguate duplicate JSON properties. Each enum
+    // variant has its own record, with a possible variant-level casing rule.
+    let mut record = |fields: &Fields, rule: Option<RenameRule>| {
+        let Fields::Named(fields) = fields else {
+            return;
+        };
+        let mut names = std::collections::HashMap::new();
+        for field in &fields.named {
+            if options(&field.attrs, "serde")
+                .any(|m| m.path().is_ident("skip") || m.path().is_ident("flatten"))
+            {
+                continue;
+            }
+            let ident = field.ident.as_ref().unwrap();
+            let name = serde_string(&field.attrs, "rename").unwrap_or_else(|| {
+                rule.unwrap_or(RenameRule::None)
+                    .apply_to_field(&ident.unraw().to_string())
+            });
+            if let Some(first) = names.insert(name.clone(), ident.clone()) {
+                check.0.push(Error::new_spanned(
+                    ident,
+                    format!("duplicate Serde field `{name}`: `{first}` and `{ident}` need distinct wire names"),
+                ));
+            }
+        }
+    };
+    match &input.data {
+        Data::Struct(data) => record(&data.fields, serde_rule(&input.attrs, "rename_all")),
+        Data::Enum(data) => {
+            let fallback = serde_rule(&input.attrs, "rename_all_fields");
+            for variant in &data.variants {
+                if !options(&variant.attrs, "serde").any(|m| m.path().is_ident("skip")) {
+                    record(
+                        &variant.fields,
+                        serde_rule(&variant.attrs, "rename_all").or(fallback),
+                    );
+                }
+            }
+        }
+        Data::Union(_) => {}
+    }
     check.0.into_iter().map(Error::into_compile_error).collect()
 }
 

@@ -368,9 +368,9 @@ async fn serde_wire_shapes() {
     }
 }
 
-#[qubit::rpc_type]
+#[qubit::rpc_type(rename = "ValidName")]
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
-#[serde(tag = "type", deny_unknown_fields)]
+#[serde(tag = "kind", rename = "wire-name", deny_unknown_fields)]
 struct Tagged {
     value: u32,
 }
@@ -380,6 +380,8 @@ struct Tagged {
 #[serde(deny_unknown_fields)]
 struct TagRequest {
     value: u32,
+    #[serde(skip, rename = "value")]
+    _ignored: u32,
 }
 
 #[qubit::handler(query)]
@@ -400,7 +402,7 @@ async fn strict_struct_tags_are_output_only() {
 
     let router = qubit::handlers!(shared, tagged);
     let rpc = router.as_rpc(()).into_module();
-    let reply = json!({"type":"Tagged","value":7});
+    let reply = json!({"kind":"wire-name","value":7});
     for method in ["shared", "tagged"] {
         assert_eq!(
             rpc.call::<_, Value>(method, [json!({"value":7})])
@@ -411,7 +413,15 @@ async fn strict_struct_tags_are_output_only() {
         assert!(rpc.call::<_, Value>(method, [reply.clone()]).await.is_err());
     }
     #[cfg(feature = "openrpc")]
-    router.openrpc("Tags", "1").unwrap();
+    {
+        let doc = router.openrpc("Tags", "1").unwrap();
+        let result = &doc["methods"][0]["result"]["schema"];
+        let schema =
+            jsonschema::draft7::new(&json!({"components":doc["components"], "allOf":[result]}))
+                .unwrap();
+        assert!(schema.is_valid(&reply));
+        assert!(!schema.is_valid(&json!({"kind":"ValidName","value":7})));
+    }
 
     let path = std::env::temp_dir().join(format!("qubit-tag-{}.ts", std::process::id()));
     std::fs::write(&path, "previous").unwrap();
@@ -1602,6 +1612,28 @@ fn strict_map_bindings() {
         wide: BTreeMap<Key<u64>, String>,
         flags: BTreeMap<Key<bool>, String>,
     }
+    #[qubit::ts(rename = "key")]
+    #[derive(serde::Serialize, Ord, PartialOrd, Eq, PartialEq)]
+    enum MapKey {
+        Red,
+        Blue,
+    }
+    #[qubit::ts(rename = "key_")]
+    #[derive(serde::Serialize)]
+    struct Active(bool);
+    #[qubit::ts]
+    #[derive(serde::Serialize)]
+    struct Keyed {
+        counts: BTreeMap<MapKey, u32>,
+        names: BTreeMap<String, MapKey>,
+        other: BTreeMap<String, Active>,
+    }
+    let keyed = serde_json::to_string(&Keyed {
+        counts: BTreeMap::from([(MapKey::Red, 3)]),
+        names: BTreeMap::from([("sample".into(), MapKey::Blue)]),
+        other: BTreeMap::from([("active".into(), Active(true))]),
+    })
+    .unwrap();
     #[qubit::ts]
     #[derive(serde::Serialize)]
     struct Matching {
@@ -1679,6 +1711,7 @@ fn strict_map_bindings() {
         .handler(totals)
         .handler(flags)
         .with_type::<ScalarKeys>()
+        .with_type::<Keyed>()
         .with_type::<Scoped<String>>()
         .with_type::<Defaults>()
         .with_type::<Local<Person>>()
@@ -1702,18 +1735,26 @@ fn strict_map_bindings() {
             )
             .unwrap();
         assert!(!bindings.contains("@ts-nocheck"));
+        bindings.push_str(&format!("\nconst keyed: Keyed = {keyed};\n"));
         bindings.push_str("\ndeclare const api: QubitServer; export const label: string | undefined = (await api.labels.query()).title;\n");
         bindings.push_str(r#"
             import { build_client, http, plain_http } from "../packages/client/dist/index.js";
             const rpc = build_client<QubitServer>(http("/rpc"));
             const plain = build_client<QubitServer>(plain_http("/plain"));
             const reply = await rpc.tagged.query({ value: 7 });
-            const tag: 'Tagged' = reply.type;
-            const plainReply: Tagged = await plain.tagged.query({ value: 7 });
+            const tag: 'wire-name' = reply.kind;
+            const plainReply: ValidName = await plain.tagged.query({ value: 7 });
+            // @ts-expect-error The declaration name is not a wire discriminator.
+            const wrongTag: ValidName = { kind: 'ValidName', value: 7 };
             // @ts-expect-error Rust rejects the serialized tag as an unknown request key.
-            await rpc.tagged.query({ type: 'Tagged', value: 7 });
+            await rpc.tagged.query({ kind: 'wire-name', value: 7 });
             // @ts-expect-error Replies require the serialized tag.
-            const missingTag: Tagged = { value: 7 };
+            const missingTag: ValidName = { value: 7 };
+            keyed.counts.Blue?.toFixed();
+            // @ts-expect-error The key enum has no Green variant.
+            keyed.counts.Green;
+            // @ts-expect-error A string map must still contain enum values.
+            keyed.names.sample = 'Green';
             const local: Local<string> = { value: 'me' };
             const person: Local<User> = { value: { id: 2 } };
             const book: $Book_2<string> = { 'book-title': 'Title' };

@@ -461,6 +461,15 @@ fn validate_flattened_maps(
 // ts-rs renders maps as mapped types. JSON object keys are strings, even when
 // their Rust type is a wide integer. Leave values and standalone aliases alone.
 fn map_keys(source: &str, aliases: &BTreeMap<&str, &str>) -> io::Result<Option<String>> {
+    // A mapped variable scopes both the key constraint and the value. Choose
+    // a fresh name only when `key` already occurs outside ts-rs's binders.
+    let mut binding = String::from("key");
+    while source.split(MAP_PREFIX).any(|part| {
+        part.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '$'))
+            .any(|word| word == binding)
+    }) {
+        binding.push('_');
+    }
     let mut output = String::new();
     let mut copied = 0;
     let mut parameters = "";
@@ -487,6 +496,11 @@ fn map_keys(source: &str, aliases: &BTreeMap<&str, &str>) -> io::Result<Option<S
         // Explicit TypeScript overrides can supply their own mapped types.
         if key.starts_with("keyof ") || key.contains(" as ") {
             continue;
+        }
+        if binding != "key" {
+            output.push_str(&source[copied..i]);
+            output.push_str(&format!("{{ [{binding} in "));
+            copied = start;
         }
         let mut ty = key;
         // Only the original reference is local. An alias body resolves globally.
@@ -523,9 +537,9 @@ fn map_keys(source: &str, aliases: &BTreeMap<&str, &str>) -> io::Result<Option<S
             _ => {
                 // A generic key's concrete type is known only at the use site.
                 output.push_str(&source[copied..end]);
-                output.push_str(
-                    " as key extends bigint | boolean ? `${key}` : number extends key ? number | `${bigint}` : key & (string | number)",
-                );
+                output.push_str(&format!(
+                    " as {binding} extends bigint | boolean ? `${{{binding}}}` : number extends {binding} ? number | `${{bigint}}` : {binding} & (string | number)"
+                ));
             }
         }
         copied = end;
