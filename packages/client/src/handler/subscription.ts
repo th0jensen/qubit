@@ -15,6 +15,11 @@ export type StreamUnsubscribe = () => void;
  */
 type AddHandler<Arr extends any[], Item> = [...Arr, handler: StreamHandler<Item>];
 
-export type Subscription<Args extends any[], Item, Sizes extends boolean = false> = SizeHint<Sizes> & {
+export type Subscription<
+  Args extends any[],
+  Item,
+  Sizes extends boolean = false,
+  SizeArgs extends number = never,
+> = SizeHint<Sizes, SizeArgs> & {
   subscribe: (...args: AddHandler<Args, Item>) => StreamUnsubscribe;
 };

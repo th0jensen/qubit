@@ -8,7 +8,7 @@ pub enum ParamVisitor {
     /// Visitor is in a good state.
     Ok {
         /// Handler to register parameters against.
-        params: Vec<(&'static str, CodegenType)>,
+        params: Vec<(&'static str, CodegenType, bool)>,
         /// Remaining parameter names.
         param_names: &'static [&'static str],
     },
@@ -22,7 +22,7 @@ impl ParamVisitor {
     /// `param_names`, and push the parameter to the handler.
     pub fn visit<Params>(
         param_names: &'static [&'static str],
-    ) -> Result<Vec<(&'static str, CodegenType)>, ParamVisitorError>
+    ) -> Result<Vec<(&'static str, CodegenType, bool)>, ParamVisitorError>
     where
         Params: TsTypeTuple,
     {
@@ -64,7 +64,11 @@ impl TypeVisitor for ParamVisitor {
                 let param_name = &param_names[0];
                 *param_names = &param_names[1..];
 
-                params.push((param_name, CodegenType::from_type::<T>()));
+                params.push((
+                    param_name,
+                    CodegenType::from_type::<T>(),
+                    crate::codegen::has_sizes::<T>(),
+                ));
             }
             ParamVisitor::MissingNames(missing) => {
                 *missing += 1;
@@ -94,7 +98,10 @@ pub mod test {
     #[test]
     fn single_param() {
         let params = ParamVisitor::visit::<(u32,)>(&["param_a"]).unwrap();
-        assert_eq!(params, &[("param_a", CodegenType::from_type::<u32>())]);
+        assert_eq!(
+            params,
+            &[("param_a", CodegenType::from_type::<u32>(), false)]
+        );
     }
 
     #[test]
@@ -105,9 +112,9 @@ pub mod test {
         assert_eq!(
             params,
             &[
-                ("param_a", CodegenType::from_type::<u32>()),
-                ("some_boolean", CodegenType::from_type::<bool>()),
-                ("cool_string", CodegenType::from_type::<String>()),
+                ("param_a", CodegenType::from_type::<u32>(), false),
+                ("some_boolean", CodegenType::from_type::<bool>(), false),
+                ("cool_string", CodegenType::from_type::<String>(), false),
             ]
         );
     }

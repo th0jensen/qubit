@@ -22,11 +22,26 @@ for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${or
     if (ledger["{ [key in bigint]: bigint }"] !== "exact" || ledger.rows[0]["-9223372036854775808"] !== 18446744073709551615n)
         throw new Error("wrong map key or value");
     const small = await rpc.wide.query();
-    const size = await rpc.size.query();
+    const size = await rpc.size.query(0);
+    const echoedSize = await rpc.echo_size.mutate(size);
+    const count: number = await rpc.narrow.mutate(7, echoedSize, 1.25);
+    if (count !== 7 || echoedSize !== size) throw new Error("wrong size echo");
+    if (maxSize >= large) {
+        const n = await rpc.echo_size.mutate(large, with_signal(new AbortController().signal));
+        const offsets = await rpc.offsets.query(-large, { item: [[n, -large]] });
+        const again = await rpc.offsets.query(offsets.item[0][1], offsets);
+        if (again.item[0][0] !== large || again.item[0][1] !== -large) throw new Error("rounded nested sizes");
+    }
     const { total } = await rpc.counts.query();
     if (BigInt(total) !== maxSize) throw new Error("wrong inline size");
     const page = await rpc.round_trip.mutate({ item: [7n, -large] }, with_signal(new AbortController().signal));
     if (false) {
+        // @ts-expect-error A usize result does not widen a u32 argument.
+        await rpc.size.query(0n);
+        // @ts-expect-error A size in the next argument does not widen a u32.
+        await rpc.narrow.mutate(7n, size, 1.25);
+        // @ts-expect-error A size does not widen a floating-point parameter.
+        await rpc.narrow.mutate(7, size, 1n);
         // @ts-expect-error Wide keys use integer strings, not rounded JS numbers.
         ledger.rows[0][9007199254740992];
         // @ts-expect-error An inline usize can exceed the safe range even beside a u32.
@@ -47,7 +62,7 @@ for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${or
         throw new Error("wrong bigint echo");
     if ("subscribe" in transport) {
         const items: (number | bigint)[][] = [];
-        await new Promise<void>((resolve, reject) => rpc.watch.subscribe(large, {
+        await new Promise<void>((resolve, reject) => rpc.watch.subscribe(size, large, {
             on_data: row => {
                 if (false) {
                     // @ts-expect-error Streamed sizes also need narrowing.
@@ -75,8 +90,12 @@ const echoed: bigint = await plain.echo.query(large);
 const nested: bigint[] = (await plain.round_trip.mutate({ item: [7n, -large] })).item;
 if (exact !== 8n || echoed !== large || nested[0] !== 7n || nested[1] !== -large) throw new Error("wrong plain result");
 if (false) {
-    const count: number = (await plain.size.query()) + 1;
+    const count: number = (await plain.size.query(0)) + 1;
     void count;
+    // @ts-expect-error Tagged pointer-sized arguments must remain numbers.
+    await plain.echo_size.mutate(large);
+    // @ts-expect-error Nested pointer-sized arguments stay numbers too.
+    await plain.offsets.query(1, { item: [[large, 1]] });
     // @ts-expect-error Tagged wide arguments retain their bigint contract.
     await plain.echo.query(7);
 }

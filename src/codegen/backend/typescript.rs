@@ -359,13 +359,26 @@ impl<W: Write> HandlerBackend<W> for TypeScript {
         let params = handler
             .params
             .iter()
-            .map(|(name, ty)| format!("{}: {ty}", name.strip_prefix("r#").unwrap_or(name)))
+            .map(|(name, ty, _)| format!("{}: {ty}", name.strip_prefix("r#").unwrap_or(name)))
             .collect::<Vec<_>>()
             .join(", ");
 
         let return_ty = &handler.return_ty;
-        let sizes = if handler.has_sizes { ", true" } else { "" };
-        write!(writer, "{kind}<[{params}], {return_ty}{sizes}>, ")
+        write!(writer, "{kind}<[{params}], {return_ty}")?;
+        let mut indices = handler
+            .params
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, _, sizes))| sizes.then_some(i));
+        if let Some(first) = indices.next() {
+            write!(writer, ", {}, {first}", handler.has_sizes)?;
+            for index in indices {
+                write!(writer, " | {index}")?;
+            }
+        } else if handler.has_sizes {
+            write!(writer, ", true")?;
+        }
+        write!(writer, ">, ")
     }
 
     fn begin_nested(&self, _root: bool, writer: &mut W) -> std::io::Result<()> {

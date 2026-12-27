@@ -70,12 +70,17 @@ type RpcValue<T, Sizes extends boolean = false> = T extends bigint
 // JsonValue[] as a tuple eagerly expands its recursive union in TypeScript.
 type RpcFields<T, Sizes extends boolean> = { [K in keyof T]: RpcValue<T[K], Sizes> };
 
-type RpcServer<T> = T extends Query<infer A, infer R, infer S>
-  ? Query<RpcValue<A>, RpcValue<R, S>>
-  : T extends Mutation<infer A, infer R, infer S>
-    ? Mutation<RpcValue<A>, RpcValue<R, S>>
-    : T extends Subscription<infer A, infer R, infer S>
-      ? Subscription<RpcValue<A>, RpcValue<R, S>>
+// A size in one parameter must not widen the other parameters or the result.
+type RpcArgs<A extends unknown[], I extends number> = {
+  [K in keyof A]: RpcValue<A[K], K extends `${I}` ? true : false>;
+};
+
+type RpcServer<T> = T extends Query<infer A, infer R, infer S, infer I>
+  ? Query<RpcArgs<A, I>, RpcValue<R, S>>
+  : T extends Mutation<infer A, infer R, infer S, infer I>
+    ? Mutation<RpcArgs<A, I>, RpcValue<R, S>>
+    : T extends Subscription<infer A, infer R, infer S, infer I>
+      ? Subscription<RpcArgs<A, I>, RpcValue<R, S>>
       : { [K in keyof T]: RpcServer<T[K]> };
 
 /**

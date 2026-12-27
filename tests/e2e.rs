@@ -341,8 +341,32 @@ async fn strict_typescript_bindings() {
     }
 
     #[qubit::handler(query)]
-    fn size() -> usize {
-        usize::MAX
+    fn size(_ctx: (), offset: u32) -> usize {
+        usize::MAX - offset as usize
+    }
+
+    #[qubit::handler(mutation)]
+    fn echo_size(_ctx: (), n: usize) -> usize {
+        n
+    }
+
+    #[qubit::handler(query)]
+    fn offsets(_ctx: (), n: isize, page: Page<Vec<(usize, isize)>>) -> Page<Vec<(usize, isize)>> {
+        assert_eq!(n, page.item[0].1);
+        page
+    }
+
+    #[qubit::handler(mutation)]
+    fn narrow(_ctx: (), count: u32, n: usize, fraction: f64) -> u32 {
+        assert_eq!(n, usize::MAX);
+        assert_eq!(fraction, 1.25);
+        count
+    }
+
+    #[cfg(feature = "ts-serde-json")]
+    #[qubit::handler(query)]
+    fn json_echo(_ctx: (), value: serde_json::Value) -> serde_json::Value {
+        value
     }
 
     #[qubit::ts]
@@ -372,10 +396,8 @@ async fn strict_typescript_bindings() {
     }
 
     #[qubit::handler(subscription)]
-    fn watch(_ctx: (), id: u64) -> impl futures::Stream<Item = Page<(usize, u64)>> {
-        futures::stream::iter([Page {
-            item: (usize::MAX, id),
-        }])
+    fn watch(_ctx: (), size: usize, id: u64) -> impl futures::Stream<Item = Page<(usize, u64)>> {
+        futures::stream::iter([Page { item: (size, id) }])
     }
 
     #[qubit::handler(mutation)]
@@ -421,12 +443,17 @@ async fn strict_typescript_bindings() {
         .handler(positions)
         .handler(wide)
         .handler(size)
+        .handler(echo_size)
+        .handler(offsets)
+        .handler(narrow)
         .handler(counts)
         .handler(echo)
         .handler(round_trip)
         .handler(watch)
         .handler(set_type)
         .handler(ping);
+    #[cfg(feature = "ts-serde-json")]
+    let router = router.handler(json_echo);
     let module = router.as_rpc(()).into_module();
     let reply: String = module.call("set_type", (7, "book")).await.unwrap();
     assert_eq!(reply, "book:7");
@@ -463,9 +490,14 @@ async fn strict_typescript_bindings() {
             "{output}\n\
         type Actual = Awaited<ReturnType<QubitServer['numbers']['query']>>;\n\
         export const result: Actual = {result};\n\
-        export const list: number[] = result;\n{}\n{}",
+        export const list: number[] = result;\n{}\n{}\n{}",
             include_str!("path-consumer.ts.inc"),
-            include_str!("numeric-consumer.ts.inc")
+            include_str!("numeric-consumer.ts.inc"),
+            if cfg!(feature = "ts-serde-json") {
+                include_str!("json-consumer.ts.inc")
+            } else {
+                ""
+            }
         ),
     )
     .unwrap();

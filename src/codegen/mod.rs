@@ -140,8 +140,8 @@ impl Default for Codegen {
 pub struct HandlerCodegen {
     /// The kind of handler.
     kind: HandlerKind,
-    /// Parameter name and types that the handler accepts.
-    params: Vec<(&'static str, CodegenType)>,
+    /// Parameter name, TypeScript type and pointer-sized integer hint.
+    params: Vec<(&'static str, CodegenType, bool)>,
     /// Return type of the handler.
     return_ty: CodegenType,
     /// ts-rs spells both pointer-sized integers and ordinary floats `number`.
@@ -173,17 +173,35 @@ impl TypeVisitor for SizeVisitor {
         if T::output_path().is_some() {
             // ts-rs omits inline and overridden fields and deduplicates siblings.
             // A known u32 cannot rule out a second, hidden usize.
-            let declaration = T::WithoutGenerics::decl(&ts_rs::Config::default());
+            // Inspect the concrete type: a flattened generic map cannot inline
+            // the placeholder that ts-rs substitutes while rendering decl().
+            let declaration = T::inline(&ts_rs::Config::default());
             let numbers = count_references(&declaration, "number");
             if numbers > 0 {
                 let mut fields = NumberFields::default();
-                T::WithoutGenerics::visit_dependencies(&mut fields);
+                T::visit_dependencies(&mut fields);
                 self.ambiguous = numbers > fields.0.len();
             }
         }
         T::visit_generics(self);
         T::visit_dependencies(self);
     }
+}
+
+fn has_sizes<T: TS + ?Sized + 'static>() -> bool {
+    let mut types = SizeVisitor::default();
+    types.visit::<T>();
+    types.ambiguous
+        || [
+            TypeId::of::<usize>(),
+            TypeId::of::<isize>(),
+            TypeId::of::<std::num::NonZeroUsize>(),
+            TypeId::of::<std::num::NonZeroIsize>(),
+            TypeId::of::<serde_json::Number>(),
+            TypeId::of::<serde_json::Value>(),
+        ]
+        .iter()
+        .any(|id| types.seen.contains(id))
 }
 
 impl HandlerCodegen {
@@ -194,23 +212,11 @@ impl HandlerCodegen {
         MValue: marker::ResponseMarker,
         MReturn: marker::HandlerReturnMarker,
     {
-        let mut types = SizeVisitor::default();
-        types.visit::<<F::Response as ResponseValue<MValue>>::Value>();
         HandlerCodegen {
             kind: meta.callback_kind(MReturn::IS_STREAM),
             params: ParamVisitor::visit::<F::Params>(meta.param_names).unwrap(),
             return_ty: CodegenType::from_type::<<F::Response as ResponseValue<MValue>>::Value>(),
-            has_sizes: types.ambiguous
-                || [
-                    TypeId::of::<usize>(),
-                    TypeId::of::<isize>(),
-                    TypeId::of::<std::num::NonZeroUsize>(),
-                    TypeId::of::<std::num::NonZeroIsize>(),
-                    TypeId::of::<serde_json::Number>(),
-                    TypeId::of::<serde_json::Value>(),
-                ]
-                .iter()
-                .any(|id| types.seen.contains(id)),
+            has_sizes: has_sizes::<<F::Response as ResponseValue<MValue>>::Value>(),
         }
     }
 }
