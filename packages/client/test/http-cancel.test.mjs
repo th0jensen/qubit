@@ -5,6 +5,27 @@ import { text } from 'node:stream/consumers';
 import test from 'node:test';
 import { build_client, http, multi, with_signal } from '../dist/index.js';
 
+test('HTTP queries put input before fragments and preserve relative paths and base parameters', async () => {
+  for (const root of ['https://example.test/rpc', '/rpc', '../rpc']) {
+    for (const suffix of ['#test', '?tenant=2', '?tenant=2&tag=a%2Bb&tag=c&input=old#test?ignored']) {
+      const base = new URL(root + suffix, 'https://example.test/app/');
+      const api = build_client(http(root + suffix, { fetch: async url => {
+        assert.ok(url.startsWith(`${root}?`));
+        const actual = new URL(url, base.origin);
+        assert.equal(actual.hash, base.hash);
+        const [input, ...extra] = actual.searchParams.getAll('input');
+        assert.equal(extra.length, 0);
+        actual.searchParams.delete('input');
+        base.searchParams.delete('input');
+        assert.deepEqual([...actual.searchParams], [...base.searchParams]);
+        const request = JSON.parse(decodeURIComponent(input));
+        return Response.json({ jsonrpc: '2.0', id: request.id, result: request.params });
+      }}));
+      assert.deepEqual(await api.lookup.query('a#b?c&d'), ['a#b?c&d']);
+    }
+  }
+});
+
 for (const factory of [http, multi]) {
   for (const verb of ['mutate', 'query']) {
     test(`${factory.name}: ${verb} only accepts replies for its own HTTP request`, async t => {
@@ -42,7 +63,7 @@ for (const factory of [http, multi]) {
     await once(server, 'listening');
     t.after(() => { server.close(); server.closeAllConnections(); });
     const url = `http://127.0.0.1:${server.address().port}`;
-    const transport = factory(url, { ws: { WebSocket: class extends EventTarget { close() {} } } });
+    const transport = factory(factory === http ? `${url}/rpc#test` : url, { ws: { WebSocket: class extends EventTarget { close() {} } } });
     const api = build_client(transport);
     let received = 0;
     server.on('request', () => received++);
