@@ -57,6 +57,7 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
                     .iter()
                     .any(|v| options(&v.attrs, "serde").any(|m| m.path().is_ident("untagged")));
             for variant in &mut data.variants {
+                escape_rename(&mut variant.attrs);
                 prepare_fields(&mut variant.fields, schema, buffered);
             }
         }
@@ -142,6 +143,24 @@ fn skips_none(attrs: &[Attribute]) -> bool {
     })
 }
 
+// ts-rs supplies the surrounding double quotes but interpolates the name
+// verbatim. Escape only the TS literal, leaving Serde and schemars untouched.
+fn escape_rename(attrs: &mut Vec<Attribute>) {
+    let rename = options(attrs, "serde").find(|m| m.path().is_ident("rename"));
+    if let Some(Meta::NameValue(rename)) = rename
+        && let syn::Expr::Lit(expr) = rename.value
+        && let syn::Lit::Str(name) = expr.lit
+        && !has_ts_option(attrs, &["rename", "skip"])
+    {
+        let name = name.value();
+        let quoted = serde_json::to_string(&name).unwrap();
+        let escaped = &quoted[1..quoted.len() - 1];
+        if escaped != name {
+            attrs.push(parse_quote!(#[ts(rename = #escaped)]));
+        }
+    }
+}
+
 fn prepare_fields(fields: &mut Fields, schema: bool, buffered: bool) {
     // Only Rust can resolve an alias to the primitive behind it.
     for field in fields.iter_mut() {
@@ -172,18 +191,7 @@ fn prepare_fields(fields: &mut Fields, schema: bool, buffered: bool) {
         return;
     };
     for field in &mut fields.named {
-        // ts-rs adds double quotes around non-identifiers but does not escape
-        // their contents. Override only its spelling, not Serde's wire name.
-        let rename = options(&field.attrs, "serde").find(|m| m.path().is_ident("rename"));
-        if !has_ts_option(&field.attrs, &["rename", "skip"])
-            && let Some(Meta::NameValue(rename)) = rename
-            && let syn::Expr::Lit(expr) = rename.value
-            && let syn::Lit::Str(name) = expr.lit
-            && name.value().contains(['"', '\\', '\n', '\r'])
-        {
-            let escaped = name.value().escape_debug().to_string();
-            field.attrs.push(parse_quote!(#[ts(rename = #escaped)]));
-        }
+        escape_rename(&mut field.attrs);
         if !skips_none(&field.attrs) {
             continue;
         }

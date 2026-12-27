@@ -125,6 +125,38 @@ fn entry(_ctx: (), input: EntryRequest) -> EntryReply {
     }
 }
 
+#[qubit::rpc_type]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+enum External {
+    #[serde(rename = "a\\b")]
+    Unit,
+    #[serde(rename = "say\"hi")]
+    Message(String),
+}
+
+#[qubit::rpc_type]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "kind")]
+enum Internal {
+    #[serde(rename = "line\n\r\t")]
+    Line { text: String },
+}
+
+#[qubit::rpc_type]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "kind", content = "data")]
+enum Adjacent {
+    #[serde(rename = "\u{8}\u{c}\x007")]
+    Control(String),
+}
+
+type Variants = (External, External, Internal, Adjacent);
+
+#[qubit::handler(mutation)]
+fn variants(_ctx: (), input: Variants) -> Variants {
+    input
+}
+
 #[tokio::test]
 async fn serde_wire_shapes() {
     use axum::{
@@ -146,7 +178,7 @@ async fn serde_wire_shapes() {
         WRITES.fetch_add(1, SeqCst);
         id
     }
-    let router = qubit::handlers!(save_id, memo, wrap, metrics, entry);
+    let router = qubit::handlers!(save_id, memo, wrap, metrics, entry, variants);
     let bindings = router
         .as_codegen()
         .generate_type(TypeScript::new())
@@ -168,6 +200,11 @@ async fn serde_wire_shapes() {
         assert!(rpc.call::<_, Value>("entry", [invalid]).await.is_err());
     }
     for (method, value, tagged) in [
+        (
+            "variants",
+            json!(["a\\b", {"say\"hi":"v"}, {"kind":"line\n\r\t","text":"v"}, {"kind":"\u{8}\u{c}\x007","data":"v"}]),
+            json!(["sa\\b", {"say\"hi":"sv"}, {"kind":"sline\n\r\t","text":"sv"}, {"kind":"s\u{8}\u{c}\x007","data":"sv"}]),
+        ),
         ("save_id", json!(7), json!("i7")),
         ("save_id", json!(u64::MAX), json!("i18446744073709551615")),
         ("wrap", json!(7), json!("i7")),
@@ -210,6 +247,14 @@ async fn serde_wire_shapes() {
     #[cfg(feature = "openrpc")]
     {
         let doc = router.openrpc("Serde", "1").unwrap();
+        for name in ["a\\b", "say\"hi", "line\n\r\t", "\u{8}\u{c}\x007"] {
+            assert!(
+                doc["components"]["schemas"]
+                    .to_string()
+                    .contains(&json!(name).to_string()),
+                "{doc}"
+            );
+        }
         for method in ["save_id", "wrap"] {
             let id = doc["methods"]
                 .as_array()
@@ -1226,6 +1271,7 @@ fn strict_map_bindings() {
     let router = Router::<()>::new()
         .handler(labels)
         .handler(properties)
+        .handler(variants)
         .handler(totals)
         .handler(flags)
         .with_type::<ScalarKeys>()
@@ -1250,6 +1296,9 @@ fn strict_map_bindings() {
             import { build_client, http, plain_http } from "../packages/client/dist/index.js";
             const rpc = build_client<QubitServer>(http("/rpc"));
             const plain = build_client<QubitServer>(plain_http("/plain"));
+            await rpc.variants.mutate(['a\\b', { 'say"hi': 'v' }, { kind: 'line\n\r\t', text: 'v' }, { kind: '\b\f\u00007', data: 'v' }]);
+            // @ts-expect-error A backspace is not a literal backslash followed by b.
+            const wrong: External = 'a\b';
             const quoted = { 'abc"xyz': 'title', 'path\\key': 'value' };
             const [record, fields] = await rpc.properties.query({ name: 'n', extra: 'v' }, quoted);
             record.name.toUpperCase();
