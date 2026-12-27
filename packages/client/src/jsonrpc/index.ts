@@ -1,4 +1,4 @@
-import { isInteger, parse } from "lossless-json";
+import { LosslessNumber, compareNumber, isInteger, parse } from "lossless-json";
 
 // Local routing metadata survives object spread in decorators but never enters JSON.
 export const subscription_rpc = Symbol.for("@qubit-rs/client/subscription-rpc");
@@ -94,24 +94,42 @@ export type RpcSubscriptionMessage<T> = {
 };
 
 export type RpcResponse<T> =
-  | { type: "ok"; id: string | number; value: T }
+  | { type: "ok"; id: string | number; value: T; rounded_result?: true }
   | { type: "error"; id: string | number | null; value: RpcError }
   | RpcSubscriptionMessage<T>;
 
+// A field can be application data or a protocol integer depending on its envelope.
+// Remember only fractions that Number rounded to a safe integer, without decorating user objects.
+const rounded_fields = new Map(
+  ["id", "code", "subscription", "result", "close_stream", "count"].map((key) => [key, new WeakSet<object>()] as const),
+);
+
 export function parse_json(text: string): unknown {
-  return parse(text, null, {
-    parseNumber(token) {
-      const value = Number(token);
-      // Decimal and exponent notation denote floats, even when the value is integral.
-      return !Number.isSafeInteger(value) && isInteger(token) ? BigInt(token) : value;
+  return parse(
+    text,
+    function (this: object, key, value) {
+      if (!(value instanceof LosslessNumber)) return value;
+      rounded_fields.get(key)?.add(this);
+      return Number(value.value);
     },
-    // Match JSON.parse when a peer repeats an object key.
-    onDuplicateKey: ({ newValue }) => newValue,
-  });
+    {
+      parseNumber(token) {
+        const value = Number(token);
+        // Decimal and exponent notation denote floats, even when the value is integral.
+        if (isInteger(token)) return Number.isSafeInteger(value) ? value : BigInt(token);
+        if (Number.isSafeInteger(value) && compareNumber(token, String(value)) !== 0) return new LosslessNumber(token);
+        return value;
+      },
+      // Match JSON.parse when a peer repeats an object key.
+      onDuplicateKey: ({ newValue }) => newValue,
+    },
+  );
 }
 
 export function is_rpc_error(error: any): error is RpcError {
-  return typeof error?.code === "number" && typeof error.message === "string";
+  return (
+    Number.isSafeInteger(error?.code) && !rounded_fields.get("code")?.has(error) && typeof error.message === "string"
+  );
 }
 
 export function is_subscription_id(id: unknown): id is string | number {
@@ -139,9 +157,18 @@ export function parse_response<T>(response: any): RpcResponse<T> | "ignored-noti
         typeof params !== "object" ||
         Array.isArray(params) ||
         !("result" in params) ||
-        !is_subscription_id(params.subscription)
+        !is_subscription_id(params.subscription) ||
+        rounded_fields.get("subscription")?.has(params)
       ) {
         return "ignored-notification";
+      }
+      if (!item && params.result?.close_stream === params.subscription) {
+        if (
+          rounded_fields.get("close_stream")?.has(params.result) ||
+          rounded_fields.get("count")?.has(params.result) ||
+          (params.result.error && !is_rpc_error(params.result.error))
+        )
+          return "ignored-notification";
       }
       return { type: "message", id: params.subscription, value: params.result, item };
     }
@@ -150,8 +177,16 @@ export function parse_response<T>(response: any): RpcResponse<T> | "ignored-noti
       throw new Error("invalid value for `jsonrpc`");
     }
 
+    if (
+      typeof response.id === "number" &&
+      (!Number.isSafeInteger(response.id) || rounded_fields.get("id")?.has(response))
+    ) {
+      throw new Error("invalid numeric response ID");
+    }
     if ("result" in response && !("error" in response)) {
       if (typeof response.id !== "number" && typeof response.id !== "string") throw new Error("missing response ID");
+      if (rounded_fields.get("result")?.has(response))
+        return { type: "ok", id: response.id, value: response.result, rounded_result: true };
       return { type: "ok", id: response.id, value: response.result };
     }
 

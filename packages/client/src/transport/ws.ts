@@ -72,7 +72,7 @@ export function ws(host: string, socket_options?: SocketOptions) {
       wire_id,
       scope && !scope.stopping
         ? (response) => {
-            if (response.type === "ok" && is_subscription_id(response.value)) {
+            if (response.type === "ok" && !response.rounded_result && is_subscription_id(response.value)) {
               scope.owner = socket.connection();
               subscriptions.acknowledge(response.value, scope);
             }
@@ -120,7 +120,10 @@ export function ws(host: string, socket_options?: SocketOptions) {
       requests.reject(wire_id, error);
     }
     try {
-      return { ...(await result), id };
+      const reply = await result;
+      if (scope && !scope.stopping && reply.type === "ok" && reply.rounded_result)
+        throw new Error("Invalid subscription ID in acknowledgement");
+      return { ...reply, id };
     } finally {
       signal?.removeEventListener("abort", abort);
       setup_signal?.removeEventListener("abort", stop_setup);

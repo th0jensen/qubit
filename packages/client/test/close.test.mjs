@@ -21,6 +21,53 @@ function sockets(t) {
   return { WebSocket, instances };
 }
 
+for (const factory of [http, ws]) {
+  test(`${factory.name}: correlate original numeric IDs and reject fractional error codes`, async t => {
+    const fixture = sockets(t);
+    const result = '"result":{"id":1e-400,"code":1.25,"large":9007199254740993,"near":1.00000000000000001}';
+    const rpcError = code => `"error":{"code":${code},"message":"peer","data":1e-400}`;
+    for (const [id, field, expected] of [
+      ['0', result, 'data'], ['0e-20', result, 'data'], ['1e-400', result, 'invalid'],
+      ['-1e-400', rpcError('-32603'), 'invalid'], ['0', rpcError('-32603'), 'error'],
+      ['0', rpcError('1.25'), 'invalid'], ['0', rpcError('-32603.000000000000000001'), 'invalid'],
+    ]) {
+      const raw = `{"jsonrpc":"2.0","id":${id},${field}}`;
+      const transport = factory('/rpc', { ...fixture, fetch: async () => new Response(raw) });
+      const peer = fixture.instances.at(-1);
+      if (peer) peer.dispatchEvent(new Event('open'));
+      const api = build_client(transport);
+      const call = factory === ws ? api.save.mutate() : api.read.query();
+      if (peer) peer.dispatchEvent(new MessageEvent('message', { data: raw }));
+      if (expected === 'data') assert.deepEqual(await call, { id: 0, code: 1.25, large: 9007199254740993n, near: 1 });
+      else if (expected === 'error') await assert.rejects(call, { code: -32603, message: 'peer', data: 0 });
+      else await assert.rejects(call, /malformed.*response/i);
+      transport.close?.();
+    }
+  });
+}
+
+test('rounded subscription IDs cannot open, deliver to, or close stream zero', async t => {
+  const fixture = sockets(t), transport = ws('/rpc', fixture), api = build_client(transport);
+  t.after(() => transport.close());
+  const [peer] = fixture.instances;
+  peer.dispatchEvent(new Event('open'));
+  const send = fields => peer.dispatchEvent(new MessageEvent('message', { data: `{"jsonrpc":"2.0",${fields}}` }));
+  const bad = new Promise(resolve => api.watch.subscribe({ on_error: resolve }));
+  send('"id":0,"result":1e-400');
+  assert.match((await bad).message, /invalid subscription id/i);
+  const seen = [];
+  api.watch.subscribe({ on_data: x => seen.push(x), on_end: () => seen.push('end') });
+  send('"id":1,"result":0');
+  const notify = (subscription, value, method = 'watch_notif') => send(`"method":"${method}","params":{"subscription":${subscription},"result":${value}}`);
+  notify('1e-400', '"wrong"');
+  notify('0', '{"close_stream":1e-400,"count":0}');
+  notify('0', '{"close_stream":0,"count":0,"error":{"code":1.25,"message":"wrong"}}');
+  notify('0', '{"close_stream":1e-400,"count":2.5}', 'qubit.item');
+  notify('0', '{"close_stream":0,"count":1}');
+  await new Promise(setImmediate);
+  assert.deepEqual(seen, [{ close_stream: 0, count: 2.5 }, 'end']);
+});
+
 for (const factory of [http, plain_http, ws, multi]) {
   test(`${factory.name}: preserve toJSON and validate numbers after serialization`, async t => {
     const fixture = sockets(t);
