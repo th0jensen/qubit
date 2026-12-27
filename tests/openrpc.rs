@@ -125,6 +125,80 @@ mod export {
     use serde_json::{Value, json};
 
     #[tokio::test]
+    async fn result_map_keys_match_dispatch_through_component_refs() {
+        use std::collections::BTreeMap;
+        type Flags = Result<BTreeMap<bool, String>, String>;
+        #[rpc_type]
+        #[derive(Clone, serde::Deserialize, Serialize)]
+        struct Envelope {
+            nested: Result<Result<String, BTreeMap<i8, String>>, BTreeMap<u8, String>>,
+        }
+        #[handler(query)]
+        fn echo(_ctx: (), direct: Flags, envelope: Envelope) -> (Flags, Envelope) {
+            (direct, envelope)
+        }
+        let router = handlers!(echo);
+        let doc = router.openrpc("Result keys", "1").unwrap();
+        let rpc = router.as_rpc(()).into_module();
+        let method = &doc["methods"][0];
+        // A consumer can load the component directly, without the parameter schema.
+        let flags_ref = method["params"][0]["schema"]["$ref"].as_str().unwrap();
+        let flags =
+            jsonschema::draft7::new(doc.pointer(flags_ref.strip_prefix('#').unwrap()).unwrap())
+                .unwrap();
+        assert!(flags.is_valid(&json!({"Ok":{"true":"a"}})));
+        assert!(!flags.is_valid(&json!({"Ok":{"oops":"a"}})));
+        let input =
+            jsonschema::draft7::new(&json!({"type":"array", "components":doc["components"],
+            "items":[method["params"][0]["schema"], method["params"][1]["schema"]]}))
+            .unwrap();
+        let output = jsonschema::draft7::new(
+            &json!({"components":doc["components"], "allOf":[method["result"]["schema"]]}),
+        )
+        .unwrap();
+        for (direct, nested, valid) in [
+            (json!({"Ok":{"oops":"a"}}), json!({"Err":{}}), false),
+            (
+                json!({"Ok":{"false":"a"}}),
+                json!({"Err":{"255":"last"}}),
+                true,
+            ),
+            (
+                json!({"Err":"reason"}),
+                json!({"Ok":{"Err":{"-128":"a"}}}),
+                true,
+            ),
+            (
+                json!({"Err":"reason"}),
+                json!({"Ok":{"Err":{"-129":"a"}}}),
+                false,
+            ),
+            (
+                json!({"Err":"reason"}),
+                json!({"Err":{"256":"overflow"}}),
+                false,
+            ),
+            (
+                json!({"Err":"reason"}),
+                json!({"Err":{"01":"padded"}}),
+                false,
+            ),
+        ] {
+            let params = json!([direct, {"nested":nested}]);
+            let request = json!({"jsonrpc":"2.0","id":1,"method":"echo","params":params});
+            let (reply, _) = rpc.raw_json_request(&request.to_string(), 1).await.unwrap();
+            let reply: Value = serde_json::from_str(reply.get()).unwrap();
+            if valid {
+                assert_eq!(reply["result"], params);
+            } else {
+                assert_eq!(reply["error"]["code"], -32602);
+            }
+            assert_eq!(input.is_valid(&params), valid, "input: {params}");
+            assert_eq!(output.is_valid(&params), valid, "output: {params}");
+        }
+    }
+
+    #[tokio::test]
     async fn map_key_schemas_match_dispatch() {
         use std::collections::{BTreeMap, HashMap};
         type Counts = BTreeMap<u64, bool>;

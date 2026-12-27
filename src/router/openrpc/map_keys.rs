@@ -1,4 +1,6 @@
-use schemars::{JsonSchema, Schema};
+use std::collections::{BTreeMap, BTreeSet};
+
+use schemars::{JsonSchema, Schema, SchemaGenerator, transform::Transform};
 use serde_json::{Value, json};
 
 /// Schemars' standard map schema loses the key type (bool and String even
@@ -6,10 +8,7 @@ use serde_json::{Value, json};
 /// including through type aliases. Only interpret its built-in container IDs;
 /// named components are handled on their fields by `rpc_type`.
 pub fn map_keys<T: JsonSchema>(schema: &mut Schema) {
-    let id = T::schema_id();
-    if id.contains("Map<") {
-        apply(schema, &id);
-    }
+    apply(schema, &T::schema_id());
 }
 
 // Separate immediate arguments, not the commas inside a nested map or tuple.
@@ -36,7 +35,25 @@ fn apply(schema: &mut Schema, id: &str) {
             apply(schema, id);
         }
     }
-    if let Some(args) = id.strip_prefix("Map<").and_then(|s| s.strip_suffix('>')) {
+    if !id.contains("Map<") {
+        return;
+    }
+    if let Some(args) = id.strip_prefix("Result<").and_then(|s| s.strip_suffix('>')) {
+        if schema.get("$ref").is_some() {
+            // Field transforms only see the use site. Carry its type ID to
+            // the export pass that owns the referenced definition.
+            schema.insert(RESULT_ID.into(), id.into());
+        } else if let Some(branches) = schema.get_mut("oneOf").and_then(Value::as_array_mut) {
+            for (tag, ty) in ["Ok", "Err"].into_iter().zip(arguments(args)) {
+                for branch in &mut *branches {
+                    if let Some(payload) = branch.get_mut("properties").and_then(|p| p.get_mut(tag))
+                    {
+                        child(payload, ty);
+                    }
+                }
+            }
+        }
+    } else if let Some(args) = id.strip_prefix("Map<").and_then(|s| s.strip_suffix('>')) {
         let mut args = arguments(args);
         let Some(first) = args.next() else { return };
         let value = if let Some(value) = args.next() {
@@ -86,6 +103,53 @@ fn apply(schema: &mut Schema, id: &str) {
         && let Some(item) = schema.get_mut("items")
     {
         child(item, inner);
+    }
+}
+
+const RESULT_ID: &str = "x-qubit-result-key-schema-id";
+
+#[derive(Default)]
+pub(super) struct ResultRefs(BTreeMap<String, String>);
+
+impl Transform for ResultRefs {
+    fn transform(&mut self, schema: &mut Schema) {
+        if let Some(Value::String(id)) = schema.remove(RESULT_ID)
+            && let Some(reference) = schema.get("$ref").and_then(Value::as_str)
+        {
+            self.0.insert(reference.to_owned(), id);
+        }
+        schemars::transform::transform_subschemas(self, schema);
+    }
+}
+
+impl ResultRefs {
+    pub(super) fn resolve(mut self, generator: &mut SchemaGenerator) -> std::io::Result<()> {
+        // Keep Schemars' original URI fragments (including escaped names)
+        // until all nested Result references have been followed.
+        let mut document = schemars::json_schema!({});
+        document.insert(
+            "definitions".into(),
+            Value::Object(generator.take_definitions(false)),
+        );
+        self.transform(&mut document);
+        let mut resolved = BTreeSet::new();
+        while let Some((reference, id)) = self.0.pop_first() {
+            if !resolved.insert(reference.clone()) {
+                continue;
+            }
+            let target = document
+                .pointer_mut(&reference)
+                .and_then(|v| <&mut Schema>::try_from(v).ok())
+                .ok_or_else(|| {
+                    std::io::Error::other(format!("missing Result definition: {reference}"))
+                })?;
+            apply(target, &id);
+            self.transform(target);
+        }
+        if let Some(Value::Object(defs)) = document.remove("definitions") {
+            *generator.definitions_mut() = defs;
+        }
+        Ok(())
     }
 }
 
