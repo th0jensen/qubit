@@ -172,7 +172,10 @@ impl<W: Write> Backend<W> for TypeScript {
                 .definitions
                 .values()
                 .map(|(name, body, _)| (name.identifier(), body.as_str()))
-                .collect();
+                .collect::<BTreeMap<_, _>>();
+            for (&name, &body) in &aliases {
+                validate_flattened_maps(name, body, &aliases)?;
+            }
             for concrete in &types.concrete_maps {
                 map_keys(&concrete(), &aliases)?;
             }
@@ -201,6 +204,100 @@ impl<W: Write> Backend<W> for TypeScript {
     fn begin(&self, writer: &mut W) -> std::io::Result<()> {
         self.write_preamble(writer, None)
     }
+}
+
+// Serde excludes named fields from a flattened map. A TypeScript string index
+// also covers those fields, so widening it would admit invalid dynamic entries.
+fn validate_flattened_maps(
+    name: &str,
+    body: &str,
+    aliases: &BTreeMap<&str, &str>,
+) -> io::Result<()> {
+    const INDEX: &str = "{ [key in string]: ";
+    if !body.contains(INDEX) || !body.contains(" & ") {
+        return Ok(());
+    }
+
+    // ts-rs emits `{ fields } & ({ [key in string]: value })`, possibly
+    // reversed or nested inside another object. Pair only adjacent records.
+    let mut stack = Vec::new();
+    let mut records = BTreeMap::new();
+    for (i, ch) in code_chars(body) {
+        match ch {
+            '{' => stack.push(i),
+            '}' => {
+                if let Some(start) = stack.pop() {
+                    records.insert(start, i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    for (&start, &end) in &records {
+        let Some(rest) = body[end..]
+            .strip_prefix(" & (")
+            .or_else(|| body[end..].strip_prefix(") & "))
+        else {
+            continue;
+        };
+        let next = body.len() - rest.len();
+        let Some(&last) = records.get(&next) else {
+            continue;
+        };
+        let left = &body[start..end];
+        let right = &body[next..last];
+        let (map, record) = if left.starts_with(INDEX) {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        let Some(value) = map.strip_prefix(INDEX).and_then(|s| s.strip_suffix(" }")) else {
+            continue;
+        };
+
+        for member in top_level_parts(&record[1..record.len() - 1], ',') {
+            let mut parts = top_level_parts(member, ':');
+            let (Some(field), Some(ty)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            let resolved = aliases.get(ty).copied().unwrap_or(ty);
+            if matches!(value, "unknown" | "any")
+                || value == ty
+                || value == resolved
+                || top_level_parts(value, '|').any(|part| part == resolved)
+            {
+                continue;
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "cannot represent `{name}` in TypeScript: field `{field}` has type `{ty}`, but the flattened string map requires `{value}` for every key; remove #[serde(flatten)] and nest the map"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+// Separators inside quoted names, tuples and inline field types belong to the field.
+fn top_level_parts(text: &str, separator: char) -> impl Iterator<Item = &str> {
+    let mut depth = 0usize;
+    let mut start = 0;
+    code_chars(text)
+        .chain([(text.len(), separator)])
+        .filter_map(move |(i, ch)| {
+            match ch {
+                '{' | '[' | '(' | '<' => depth += 1,
+                '}' | ']' | ')' | '>' => depth = depth.saturating_sub(1),
+                _ if ch == separator && depth == 0 => {
+                    let part = text[start..i].trim();
+                    start = i + 1;
+                    return Some(part);
+                }
+                _ => {}
+            }
+            None
+        })
 }
 
 // ts-rs renders maps as mapped types. JSON object keys are strings, even when

@@ -320,6 +320,69 @@ fn nested_routers_carry_extra_types_into_each_export() {
 }
 
 #[test]
+fn incompatible_flattened_map_leaves_bindings_intact() {
+    use std::collections::BTreeMap;
+
+    #[derive(Clone, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+    struct Labels {
+        name: String,
+        #[serde(flatten)]
+        vals: BTreeMap<String, u64>,
+    }
+    #[handler(query)]
+    fn labels(_ctx: (), input: Labels) -> Labels {
+        input
+    }
+
+    let path = std::env::temp_dir().join(format!("qubit-flatten-{}.ts", std::process::id()));
+    std::fs::write(&path, "previous bindings").unwrap();
+    let result = Router::<()>::new()
+        .handler(labels)
+        .as_codegen()
+        .write_type(&path, TypeScript::new());
+    let contents = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(contents, "previous bindings");
+    let error = result.unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    for detail in ["Labels", "name", "string", "bigint", "flatten"] {
+        assert!(error.to_string().contains(detail), "{error}");
+    }
+
+    #[derive(serde::Serialize, ts_rs::TS)]
+    struct Nested {
+        #[ts(inline)]
+        labels: Labels,
+    }
+    let error = Router::<()>::new()
+        .as_codegen()
+        .with_type::<Nested>()
+        .generate_type(TypeScript::new().without_preamble())
+        .unwrap_err();
+    assert!(error.to_string().contains("Nested"), "{error}");
+
+    #[derive(serde::Serialize, ts_rs::TS)]
+    struct Fields {
+        count: u64,
+        #[serde(rename = "a,b:c")]
+        label: String,
+    }
+    #[derive(serde::Serialize, ts_rs::TS)]
+    struct Reversed {
+        #[serde(flatten)]
+        vals: BTreeMap<String, u64>,
+        #[serde(flatten)]
+        fields: Fields,
+    }
+    let error = Router::<()>::new()
+        .as_codegen()
+        .with_type::<Reversed>()
+        .generate_type(TypeScript::new())
+        .unwrap_err();
+    assert!(error.to_string().contains("a,b:c"), "{error}");
+}
+
+#[test]
 fn unsupported_map_keys_leave_bindings_intact() {
     #[derive(Clone, serde::Serialize, ts_rs::TS)]
     struct Composite {

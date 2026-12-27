@@ -652,7 +652,7 @@ fn lookup(_ctx: (), page: Option<Page<String>>) -> (Option<Page<String>>, bool) 
 
 #[test]
 #[ignore = "requires TypeScript and a built workspace client"]
-fn strict_map_key_scope() {
+fn strict_map_bindings() {
     use std::collections::BTreeMap;
 
     #[derive(Clone, serde::Serialize, ts_rs::TS)]
@@ -667,7 +667,30 @@ fn strict_map_key_scope() {
         Index(BTreeMap::new())
     }
 
-    let router = Router::<()>::new().handler(labels);
+    #[derive(Clone, serde::Deserialize, serde::Serialize, ts_rs::TS)]
+    struct Totals {
+        count: u64,
+        #[serde(flatten)]
+        extra: BTreeMap<String, u64>,
+    }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    struct OnlyMap {
+        #[serde(flatten)]
+        values: BTreeMap<String, u64>,
+    }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    struct Nested {
+        name: String,
+        values: BTreeMap<String, u64>,
+    }
+    #[qubit::handler(mutation)]
+    fn totals(_ctx: (), mut input: Totals, other: OnlyMap, nested: Nested) -> Totals {
+        input.extra.extend(other.values);
+        input.extra.insert(nested.name, nested.values.len() as u64);
+        input
+    }
+
+    let router = Router::<()>::new().handler(labels).handler(totals);
     let path = format!("target/map-scope-{}.mts", std::process::id());
     std::fs::create_dir_all("target").unwrap();
     for export in [false, true] {
@@ -684,6 +707,18 @@ fn strict_map_key_scope() {
             .unwrap();
         assert!(!bindings.contains("@ts-nocheck"));
         bindings.push_str("\ndeclare const api: QubitServer; export const label: string = (await api.labels.query()).title;\n");
+        bindings.push_str(r#"
+            import { build_client, http, plain_http } from "../packages/client/dist/index.js";
+            const rpc = build_client<QubitServer>(http("/rpc"));
+            const plain = build_client<QubitServer>(plain_http("/plain"));
+            const args = [{ count: 1n, extra: 2n }, { total: 3n }, { name: "n", values: { n: 4n } }] as const;
+            export const total: number | bigint = (await rpc.totals.mutate(...args)).extra;
+            export const exact: bigint = (await plain.totals.mutate(...args)).count;
+            // @ts-expect-error Dynamic entries still require integers.
+            await rpc.totals.mutate({ count: 1, invalid: "text" }, {}, args[2]);
+            // @ts-expect-error The plain client still requires bigint entries.
+            await plain.totals.mutate({ count: 1n, invalid: 2 }, {}, args[2]);
+        "#);
         if export {
             bindings.push_str("declare const named: Named; export const id: string = named['18446744073709551615'];\n");
         }
