@@ -107,6 +107,17 @@ node client.mts
 
 Expected output: `received from server: Hello, world!`. Stop the server with Ctrl+C.
 
+## JSON-RPC GET runs queries only (checkout)
+
+Native HTTP and the Worker example check each GET entry against the router’s registered
+queries. A mutation returns `-32601` (method not found) with its request ID. Mutation
+notifications do nothing and send no reply. Queries in the same batch still run.
+
+If you sent writes through `GET ?input=…`, send the same JSON-RPC message as the body
+of a `POST` with `Content-Type: application/json`, or use a WebSocket for individual calls.
+`http()` and `multi()` already use POST for `.mutate()`. Custom Worker adapters must use
+`UnaryRpc::call_get` for GET and reserve `UnaryRpc::call` for POST.
+
 ## Axum shutdown (checkout)
 
 The [hello-world example](./examples/hello-world/src/main.rs) uses Tokio's `signal` feature

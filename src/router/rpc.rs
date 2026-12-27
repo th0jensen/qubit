@@ -3,7 +3,7 @@ use jsonrpsee::RpcModule as JsonRpseeModule;
 use crate::{
     FromRequestExtensions, RegisterableHandler,
     handler::marker,
-    reflection::handler::HandlerMeta,
+    reflection::handler::{HandlerKind, HandlerMeta},
     router::{RouterModule, RouterModuleHandler},
 };
 
@@ -12,6 +12,7 @@ use crate::{
 /// [`Router`]: crate::Router
 pub struct RpcModule<Ctx> {
     module: JsonRpseeModule<Ctx>,
+    queries: jsonrpsee::Methods,
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     max_connections: usize,
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -23,6 +24,7 @@ impl<Ctx> RpcModule<Ctx> {
     pub(crate) fn new(ctx: Ctx) -> Self {
         Self {
             module: JsonRpseeModule::new(ctx),
+            queries: jsonrpsee::Methods::new(),
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             max_connections: 100,
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -90,6 +92,7 @@ impl<Ctx> RpcModule<Ctx> {
             crate::dispatch::native::serve(
                 req,
                 methods.clone(),
+                self.queries.clone(),
                 connections.clone(),
                 jsonrpsee::ConnectionId(next_id.fetch_add(1, Ordering::Relaxed)),
                 stop.clone(),
@@ -112,7 +115,7 @@ impl<Ctx: Send + Sync + 'static> RpcModule<Ctx> {
     /// Build once per isolate, before serving fetch events.
     pub fn into_unary(self) -> crate::UnaryRpc {
         use jsonrpsee::MethodCallback;
-        let mut module = self.into_module();
+        let mut module = self.module;
         let streaming: Vec<_> = module
             .method_names()
             .filter(|name| {
@@ -128,13 +131,20 @@ impl<Ctx: Send + Sync + 'static> RpcModule<Ctx> {
         let conn = jsonrpsee::ConnectionId(0);
         let mut extensions = module.extensions().clone();
         extensions.insert(conn);
-        crate::UnaryRpc(crate::dispatch::Dispatch {
+        let post = crate::dispatch::Dispatch {
             methods: module.into(),
             conn,
             extensions,
             response_limit: usize::MAX,
             subscriptions: None,
-        })
+        };
+        crate::UnaryRpc {
+            get: crate::dispatch::Dispatch {
+                methods: self.queries,
+                ..post.clone()
+            },
+            post,
+        }
     }
 }
 
@@ -142,16 +152,16 @@ impl<Ctx> RouterModule<Ctx> for RpcModule<Ctx> {
     type Handler = Handler<Ctx>;
 
     fn visit_handler(&mut self, path: &[&str], handler: &Self::Handler) {
-        (handler.0)(&mut self.module, path.join("."));
+        (handler.0)(self, path.join("."));
     }
 }
 
-/// Callback function to register a handler against the provided [`JsonRpseeModule`] at the
+/// Callback function to register a handler against the provided [`RpcModule`] at the
 /// specified path.
 ///
 /// This is a type-erased closure, so it's expected that the closure creator had ownership on the
 /// handler implementation, and can move it into the closure.
-type HandlerRegistrationFn<Ctx> = Box<dyn Fn(&mut JsonRpseeModule<Ctx>, String)>;
+type HandlerRegistrationFn<Ctx> = Box<dyn Fn(&mut RpcModule<Ctx>, String)>;
 
 /// Handler representation, which just contains the registration callback.
 pub struct Handler<Ctx>(HandlerRegistrationFn<Ctx>);
@@ -159,14 +169,21 @@ pub struct Handler<Ctx>(HandlerRegistrationFn<Ctx>);
 impl<Ctx> RouterModuleHandler<Ctx> for Handler<Ctx> {
     fn from_handler<F, MSig, MValue: marker::ResponseMarker, MReturn: marker::HandlerReturnMarker>(
         handler: F,
-        _meta: &'static HandlerMeta,
+        meta: &'static HandlerMeta,
     ) -> Self
     where
         F: RegisterableHandler<Ctx, MSig, MValue, MReturn>,
         F::Ctx: FromRequestExtensions<Ctx>,
     {
         Self(Box::new(move |module, path| {
-            handler.clone().register(module, path);
+            handler.clone().register(&mut module.module, path.clone());
+            if meta.callback_kind(MReturn::IS_STREAM) == HandlerKind::Query {
+                let (name, callback) = module.module.method_with_name(&path).unwrap();
+                module
+                    .queries
+                    .verify_and_insert(name, callback.clone())
+                    .unwrap();
+            }
         }))
     }
 }

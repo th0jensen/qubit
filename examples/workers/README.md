@@ -13,6 +13,8 @@ Wrangler runs `sh build.sh`, which builds the Worker and writes `bindings.ts` fr
 
 Point `http()` from `@qubit-rs/client` at the local `/rpc` endpoint. `api.math.subtract.query(51, 9)` returns `42` via GET; `api.greet.mutate("Ada")` returns `"Hi, Ada!"` via POST. The fetch handler accepts the client's URL-encoded `input` and JSON request body without any client changes.
 
+If you maintain your own fetch adapter, pass GET input to `UnaryRpc::call_get` and POST bodies to `UnaryRpc::call`. Move GET writes to POST with `Content-Type: application/json`. GET returns `-32601` for mutation calls and ignores mutation notifications, including in mixed batches. Queries in those batches still run.
+
 To reproduce the `worker-runtime` CI job locally, run the following from this directory with the tools above and Node.js 24. The test starts and disposes its own local `workerd`; it does not need a Cloudflare account.
 
 ```sh

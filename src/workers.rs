@@ -1,4 +1,4 @@
-use crate::dispatch::Call;
+use crate::dispatch::{Call, Dispatch};
 use jsonrpsee::{
     MethodResponse,
     types::{ErrorCode, Id},
@@ -7,11 +7,25 @@ use serde_json::value::RawValue;
 
 /// Cached unary dispatch table for a Worker's HTTP fetch handler.
 #[derive(Clone)]
-pub struct UnaryRpc(pub(crate) crate::dispatch::Dispatch);
+pub struct UnaryRpc {
+    pub(crate) get: Dispatch,
+    pub(crate) post: Dispatch,
+}
 
 impl UnaryRpc {
-    /// Execute a JSON-RPC message. An empty string means there is no response body.
+    /// Execute a POST message, allowing queries and mutations. An empty string means no response body.
     pub async fn call(&self, input: &str) -> String {
+        self.post.unary_message(input).await
+    }
+
+    /// Execute a GET message. Only queries can run, including in batches and notifications.
+    pub async fn call_get(&self, input: &str) -> String {
+        self.get.unary_message(input).await
+    }
+}
+
+impl Dispatch {
+    async fn unary_message(&self, input: &str) -> String {
         if input.trim_start().starts_with('[') {
             // Validate the entire batch before running any side effects.
             let Ok(entries) = serde_json::from_str::<Vec<&RawValue>>(input) else {
@@ -51,7 +65,7 @@ impl UnaryRpc {
             return Some(error(ErrorCode::InvalidRequest));
         };
         let expects_reply = call.id.is_some();
-        let reply = self.0.call(call).await;
+        let reply = self.call(call).await;
         let success = reply.is_success();
         let (json, notify, _) = reply.into_parts();
         if let Some(n) = notify {

@@ -114,7 +114,12 @@ mod worker {
     }
 
     #[wasm_bindgen]
-    pub async fn rpc(input: String) -> String {
-        RPC.with(Clone::clone).call(&input).await
+    pub async fn rpc(input: String, post: bool) -> String {
+        let rpc = RPC.with(Clone::clone);
+        if post {
+            rpc.call(&input).await
+        } else {
+            rpc.call_get(&input).await
+        }
     }
 }

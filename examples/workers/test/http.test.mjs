@@ -13,6 +13,20 @@ test("Worker HTTP executes notifications once and replies only to calls and inva
 
   const post = (body) => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body });
   const note = { jsonrpc: "2.0", method: "increment" };
+  const get = payload => fetch(`${url}?${new URLSearchParams({ input: encodeURIComponent(JSON.stringify(payload)) })}`);
+  const write = { ...note, id: "write" };
+  const read = { jsonrpc: "2.0", method: "math.subtract", params: [51, 9], id: 2 };
+  const rejected = await (await get(write)).json();
+  assert.equal(rejected.id, "write");
+  assert.equal(rejected.error?.code, -32601);
+  for (const input of [note, [note, note]]) {
+    const response = await get(input);
+    assert.equal(response.status, 204);
+    assert.equal(await response.text(), "");
+  }
+  const batch = await (await get([note, write, read, { ...write, id: null }])).json();
+  assert.deepEqual(batch, [rejected, { jsonrpc: "2.0", id: 2, result: 42 }, { ...rejected, id: null }]);
+  // The exact POST counts below also catch any GET write that ran silently.
   for (const msg of [note, [note, note, { ...note, params: null }, { ...note, method: "unknown" }]]) {
     const res = await post(JSON.stringify(msg));
     assert.equal(res.status, 204);
@@ -33,7 +47,7 @@ test("Worker HTTP executes notifications once and replies only to calls and inva
   }
   assert.equal(await api.increment.mutate(), 7);
   const streams = await post(JSON.stringify([{ ...note, method: "watch", id: 8 }, { ...note, method: "active", id: 9 }]));
-  const [rejected, active] = await streams.json();
-  assert.equal(rejected.error.code, -32601);
+  const [rejectedStream, active] = await streams.json();
+  assert.equal(rejectedStream.error.code, -32601);
   assert.equal(active.result, 0);
 });

@@ -90,6 +90,7 @@ test("Worker subscriptions with the built client", { timeout: 10000 }, async (t)
   const api = build_client(transport);
   const other = build_client(observer);
 
+  assert.equal(await other.increment.mutate(), 1);
   await checkFraming(api);
   assert.deepEqual(frames.slice(1, 4).map(frame => frame.method), ["qubit.item", "qubit.item", "events_notif"]);
   assert.deepEqual(frames[3].params.result, { close_stream: 1, count: 2 });

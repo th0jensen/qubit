@@ -17,7 +17,6 @@ test("native RPC normalizes only omitted params before running a mutation", asyn
   let count = 0;
   for (const send of [
     async payload => (await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })).json(),
-    async payload => (await fetch(`${url}?${new URLSearchParams({ input: encodeURIComponent(JSON.stringify(payload)) })}`)).json(),
     payload => new Promise(resolve => {
       socket.addEventListener("message", event => resolve(JSON.parse(event.data)), { once: true });
       socket.send(JSON.stringify(payload));
@@ -30,6 +29,27 @@ test("native RPC normalizes only omitted params before running a mutation", asyn
     const batch = await send([{ ...call, params: null }, { ...call, params: [] }, { ...call, params: [false] }, call]);
     assert.deepEqual(batch.map(r => r.error?.code ?? r.result), [-32602, ++count, -32602, ++count]);
   }
+});
+
+test("native GET dispatches only queries, even in mixed batches", async () => {
+  const url = process.env.QUBIT_TEST_URL.replace(/^ws:/, "http:");
+  const get = payload => fetch(`${url}?${new URLSearchParams({ input: encodeURIComponent(JSON.stringify(payload)) })}`);
+  const read = { jsonrpc: "2.0", id: 9, method: "current_count" };
+  const note = { jsonrpc: "2.0", method: "increment" };
+  const write = { ...note, id: "write" };
+  const before = (await (await get(read)).json()).result;
+  assert.equal(typeof before, "number");
+  const rejected = await (await get(write)).json();
+  assert.equal(rejected.id, "write");
+  assert.equal(rejected.error?.code, -32601);
+  for (const input of [note, [note, note]]) {
+    const response = await get(input);
+    assert.equal(response.status, 204);
+    assert.equal(await response.text(), "");
+  }
+  const batch = await (await get([note, write, read, { ...write, id: null }])).json();
+  assert.deepEqual(batch, [rejected, { jsonrpc: "2.0", id: 9, result: before }, { ...rejected, id: null }]);
+  assert.equal((await (await get(read)).json()).result, before);
 });
 
 test("native unary notifications run once without HTTP bodies or socket frames", async (t) => {

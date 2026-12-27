@@ -157,6 +157,7 @@ impl Dispatch {
 pub(crate) async fn serve(
     mut req: Request<Body>,
     methods: Methods,
+    queries: Methods,
     guard: ConnectionGuard,
     conn: ConnectionId,
     stop: StopHandle,
@@ -319,6 +320,7 @@ pub(crate) async fn serve(
         return Ok(reply.map(|()| HttpBody::empty()));
     }
     if req.method() == Method::GET {
+        dispatch.methods = queries;
         if let Some(body) = req
             .uri()
             .query()
