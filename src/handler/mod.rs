@@ -295,6 +295,9 @@ fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
             move |params, pending, ctx, mut extensions| {
                 let handler = handler.clone();
                 let shutdown = extensions.remove::<crate::dispatch::native::SubscriptionShutdown>();
+                let separate_items = extensions
+                    .remove::<crate::dispatch::SeparateItems>()
+                    .is_some();
                 async move {
                     let subscribe = async move {
                         let ctx = match T::Ctx::from_request_extensions((*ctx).clone(), extensions)
@@ -320,8 +323,17 @@ fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
                             let mut count = 0_u64;
                             let mut stream = pin!(into_future(stream).await);
                             while let Some(item) = stream.next().await {
-                                let Ok(item) = serde_json::value::to_raw_value(&item.transform())
-                                else {
+                                let item = if separate_items {
+                                    SubscriptionMessage::new(
+                                        "qubit.item",
+                                        sink.subscription_id(),
+                                        &item.transform(),
+                                    )
+                                } else {
+                                    serde_json::value::to_raw_value(&item.transform())
+                                        .map(SubscriptionMessage::from)
+                                };
+                                let Ok(item) = item else {
                                     break;
                                 };
                                 if sink.send(item).await.is_err() {

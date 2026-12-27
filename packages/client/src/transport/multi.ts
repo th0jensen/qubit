@@ -13,14 +13,13 @@ export function multi(host: string, options?: MultiOptions) {
   const ws_client = ws(host, options?.ws);
 
   return {
-    query: (id, payload) => {
-      return http_client.query(id, payload);
-    },
-    mutate: (id, payload) => {
-      return http_client.mutate(id, payload);
-    },
-    subscribe: (id, on_data) => {
-      return ws_client.subscribe(id, on_data);
+    query: http_client.query,
+    mutate: http_client.mutate,
+    subscription_transport: ws_client,
+    subscribe: ws_client.subscribe,
+    close: () => {
+      http_client.close();
+      ws_client.close();
     },
   } satisfies Transport;
 }

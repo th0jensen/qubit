@@ -1,77 +1,84 @@
-import { type RpcResponse, parse_response } from "../jsonrpc";
-
-type Socket = { send: (payload: string) => void };
-
-export type SocketOptions = {
-  WebSocket: unknown; // TODO: Work out how to properly type this
-};
+export type SocketOptions = { WebSocket: unknown };
 
 export function create_socket(
   host: string,
-  on_message: (message: RpcResponse<unknown>) => void,
+  on_message: (data: string) => void,
+  on_disconnect: (error: Error) => void,
   options?: SocketOptions,
-): Socket {
-  /** Track whether the socket has been opened. */
-  let socket_open = false;
-  let next_timeout = 0.5;
+) {
+  const WS = (options?.WebSocket ?? WebSocket) as typeof WebSocket;
+  const queue = new Map<number, string>();
+  let active: WebSocket | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+  let delay = 500;
+  let retire: () => void;
 
-  /** Queue of requests that were made before the socket was opened. */
-  let queue: string[] = [];
-
-  // TODO: Type this
-  const WS: any = options?.WebSocket || WebSocket;
-
-  let socket: WebSocket;
-
-  function new_socket() {
-    socket = new WS(host);
-
-    socket.addEventListener("open", () => {
-      socket_open = true;
-      next_timeout = 0.5; // Reset timeout
-
-      // Run through the items in the queue and send them off
-      for (const payload of queue) {
-        socket.send(payload);
+  function connect() {
+    const peer = new WS(host);
+    function open() {
+      active = peer;
+      delay = 500;
+      for (const [id, data] of queue) {
+        if (active !== peer) break;
+        queue.delete(id);
+        send(id, data);
       }
-
-      queue = [];
-    });
-
-    socket.addEventListener("message", (e) => {
-      const message = parse_response(e.data);
-
-      if (message) {
-        on_message(message);
+    }
+    function message(event: MessageEvent) {
+      on_message(event.data);
+    }
+    function lost() {
+      disconnect(new Error("WebSocket disconnected"));
+    }
+    peer.addEventListener("open", open);
+    peer.addEventListener("message", message);
+    peer.addEventListener("close", lost);
+    peer.addEventListener("error", lost);
+    retire = () => {
+      retire = () => {};
+      active = undefined;
+      peer.removeEventListener("open", open);
+      peer.removeEventListener("message", message);
+      peer.removeEventListener("close", lost);
+      peer.removeEventListener("error", lost);
+      // Node's ws emits an error when closing a connecting socket.
+      if (peer.readyState === 0) {
+        const ignore = () => {};
+        peer.addEventListener("error", ignore);
+        peer.addEventListener("close", () => peer.removeEventListener("error", ignore), { once: true });
       }
-    });
-
-    socket.addEventListener("close", () => {
-      // Start attempting to re-open the socket
-      socket_open = false;
-
-      setTimeout(() => {
-        // Increase the timeout
-        next_timeout *= 2;
-
-        // Try re-create the socket
-        new_socket();
-
-        // TODO: Re-subscribe to subscriptions
-      }, next_timeout * 1000);
-    });
+      if (peer.readyState !== 3) peer.close();
+    };
   }
 
-  new_socket();
+  function disconnect(error: Error) {
+    retire();
+    if (closed) return;
+    timer = setTimeout(connect, delay);
+    delay = Math.min(30000, delay * 2);
+    on_disconnect(error);
+  }
 
+  function send(id: number, data: string) {
+    if (!active) return void queue.set(id, data);
+    try {
+      active.send(data);
+    } catch (cause) {
+      disconnect(new Error("WebSocket disconnected during send", { cause }));
+    }
+  }
+
+  connect();
   return {
-    send: (payload: string) => {
-      if (!socket_open) {
-        // Queue the request up for when the socket opens
-        queue.push(payload);
-      } else {
-        socket.send(payload);
-      }
+    send,
+    disconnect,
+    queue,
+    close() {
+      closed = true;
+      clearTimeout(timer);
+      queue.clear();
+      retire();
     },
   };
 }

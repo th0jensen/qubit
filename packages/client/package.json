@@ -18,6 +18,8 @@
   "type": "module",
   "scripts": {
     "build": "tsup ./src/index.ts",
+    "test": "pnpm build && node --test test/*.test.mjs",
+    "test:native": "pnpm test && cargo test --test e2e native_client_lifecycle -- --ignored",
     "check": "tsc"
   },
   "files": [
@@ -45,7 +47,8 @@
   "license": "MIT",
   "devDependencies": {
     "tsup": "^8.5.1",
-    "typescript": "^5.7.2"
+    "typescript": "^5.7.2",
+    "ws": "8.21.3"
   },
   "tsup": {
     "format": [

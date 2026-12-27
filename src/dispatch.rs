@@ -50,7 +50,12 @@ struct Call<'a> {
     // Only an absent key gets the default. A present null remains the raw text "null".
     #[serde(borrow, default, deserialize_with = "present")]
     params: Option<&'a RawValue>,
+    #[serde(borrow, rename = "x-qubit-stream")]
+    stream_version: Option<&'a RawValue>,
 }
+
+#[derive(Clone)]
+pub(crate) struct SeparateItems;
 
 fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     de: D,
@@ -176,13 +181,16 @@ impl Dispatch {
                 } else {
                     sink.clone()
                 };
+                let mut ext = ext;
+                if call.stream_version.map(RawValue::get) == Some("2") {
+                    ext.insert(SeparateItems);
+                }
                 cb(
                     id,
                     params,
                     sink,
                     jsonrpsee::SubscriptionState {
                         conn_id: self.conn,
-                        // The client keeps its subscription table across reconnects.
                         id_provider: &RandomStringIdProvider::new(24),
                         subscription_permit: permit,
                     },
