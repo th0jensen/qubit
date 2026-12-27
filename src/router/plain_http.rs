@@ -68,7 +68,7 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
     /// Paths follow the router hierarchy. Send positional arguments as a JSON array in the
     /// `args` query parameter for GET or the JSON body for POST. Success returns the value itself.
     /// Dots within a name also accept the slash-separated spelling used by the client.
-    /// Panics if two methods would share a path.
+    /// Panics if a plain HTTP method has an empty dot-separated component or two methods share a path.
     pub fn as_plain_http(&self, ctx: Ctx) -> axum::Router {
         let methods = self.as_rpc(ctx).into_module();
         let mut routes = HashMap::new();
@@ -80,6 +80,10 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
             };
             let path: Vec<_> = path.into_iter().map(String::as_str).collect();
             let name = path.join(".");
+            assert!(
+                !name.split('.').any(str::is_empty),
+                "empty method component in plain HTTP method `{name}`"
+            );
             let literal = path.join("/");
             let arguments = (handler.plain_args)();
             if literal.contains('.') {

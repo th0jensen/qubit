@@ -30,6 +30,19 @@ fn ticks() -> impl futures::Stream<Item = u32> {
 }
 
 #[tokio::test]
+#[should_panic(expected = "empty method component in plain HTTP method `a..b`")]
+async fn only_plain_http_rejects_empty_method_components() {
+    #[qubit::handler(query, name = "a..b")]
+    fn ping() -> bool {
+        true
+    }
+    let router = Router::new().handler(ping);
+    let rpc = router.as_rpc(()).into_module();
+    assert!(rpc.call::<_, bool>("a..b", [0u32; 0]).await.unwrap());
+    let _ = router.as_plain_http(());
+}
+
+#[tokio::test]
 async fn plain_http_preserves_large_json_integers() {
     #[qubit::handler(query)]
     fn large() -> u128 {
