@@ -249,7 +249,6 @@ fn prepare_fields(fields: &mut Fields, schema: bool, buffered: bool) {
                         "with",
                         "schema_with",
                         "transform",
-                        "flatten",
                         "skip",
                         "deserialize_with",
                         "serialize_with",
@@ -260,9 +259,16 @@ fn prepare_fields(fields: &mut Fields, schema: bool, buffered: bool) {
             })
         {
             let ty = &field.ty;
-            field
-                .attrs
-                .push(parse_quote!(#[schemars(transform = ::qubit::__private::map_keys::<#ty>)]));
+            let attr = if ["serde", "schemars"]
+                .iter()
+                .any(|attr| options(&field.attrs, attr).any(|m| m.path().is_ident("flatten")))
+            {
+                let wrapper = quote!(::qubit::__private::FlattenedField<#ty>).to_string();
+                parse_quote!(#[schemars(with = #wrapper)])
+            } else {
+                parse_quote!(#[schemars(transform = ::qubit::__private::map_keys::<#ty>)])
+            };
+            field.attrs.push(attr);
         }
         if has_ts_option(&field.attrs, &["type"]) && !has_ts_option(&field.attrs, &["inline", "as"])
         {

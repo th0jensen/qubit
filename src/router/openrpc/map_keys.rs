@@ -8,7 +8,27 @@ use serde_json::{Value, json};
 /// including through type aliases. Only interpret its built-in container IDs;
 /// named components are handled on their fields by `rpc_type`.
 pub fn map_keys<T: ?Sized + JsonSchema>(schema: &mut Schema) {
-    apply(schema, &T::schema_id());
+    apply(schema, &T::schema_id(), false);
+}
+
+// Schemars bypasses field transforms when it merges a flattened schema.
+// Supply the constraints before the merge, preserving its special Option handling.
+pub struct FlattenedField<T: ?Sized>(std::marker::PhantomData<T>);
+
+impl<T: ?Sized + JsonSchema> JsonSchema for FlattenedField<T> {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        T::schema_name()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let mut schema = T::_schemars_private_non_optional_json_schema(generator);
+        apply(&mut schema, &T::schema_id(), true);
+        schema
+    }
+
+    fn _schemars_private_is_option() -> bool {
+        T::_schemars_private_is_option()
+    }
 }
 
 // Separate immediate arguments, not the commas inside a nested map or tuple.
@@ -29,10 +49,10 @@ fn arguments(id: &str) -> impl Iterator<Item = &str> {
     .map(str::trim)
 }
 
-fn apply(schema: &mut Schema, id: &str) {
+fn apply(schema: &mut Schema, id: &str, flattened: bool) {
     fn child(value: &mut Value, id: &str) {
         if let Ok(schema) = <&mut Schema>::try_from(value) {
-            apply(schema, id);
+            apply(schema, id, false);
         }
     }
     if !id.contains("Map<") {
@@ -57,10 +77,14 @@ fn apply(schema: &mut Schema, id: &str) {
         let mut args = arguments(args);
         let Some(first) = args.next() else { return };
         let value = if let Some(value) = args.next() {
-            if let Some(names) = property_names(first) {
-                schema.insert("propertyNames".into(), names);
-            } else {
-                schema.insert(NEWTYPE_KEY.into(), first.into());
+            // A flattened map shares the enclosing object's property names.
+            // Its nested maps still own all their keys.
+            if !flattened {
+                if let Some(names) = property_names(first) {
+                    schema.insert("propertyNames".into(), names);
+                } else {
+                    schema.insert(NEWTYPE_KEY.into(), first.into());
+                }
             }
             value
         } else {
@@ -85,7 +109,7 @@ fn apply(schema: &mut Schema, id: &str) {
                 child(v, inner);
             }
         } else {
-            apply(schema, inner);
+            apply(schema, inner, flattened);
         }
     } else if let Some(elements) = id.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
         if let Some(items) = schema.get_mut("prefixItems").and_then(Value::as_array_mut) {
@@ -192,7 +216,7 @@ impl ResultRefs {
                 .ok_or_else(|| {
                     std::io::Error::other(format!("missing Result definition: {reference}"))
                 })?;
-            apply(target, &id);
+            apply(target, &id, false);
             self.transform(target);
         }
         if let Some(Value::Object(defs)) = document.remove("definitions") {

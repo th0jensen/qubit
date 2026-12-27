@@ -9,7 +9,7 @@ use super::*;
 use crate::handler::response::ResponseValue;
 
 mod map_keys;
-pub use map_keys::{NewtypeField, map_keys};
+pub use map_keys::{FlattenedField, NewtypeField, map_keys};
 use map_keys::{NewtypeKeys, ResultRefs};
 
 fn wire_schema<T: ?Sized + JsonSchema>(generator: &mut SchemaGenerator) -> Schema {

@@ -125,6 +125,40 @@ mod export {
     use serde_json::{Value, json};
 
     #[tokio::test]
+    async fn flattened_response_preserves_inner_map_keys() {
+        use std::collections::BTreeMap;
+
+        #[rpc_type]
+        #[derive(Clone, Serialize)]
+        struct Counts {
+            version: u32,
+            #[serde(flatten)]
+            groups: BTreeMap<String, BTreeMap<bool, u32>>,
+        }
+        #[handler(query)]
+        fn counts() -> Counts {
+            Counts {
+                version: 1,
+                groups: BTreeMap::from([("other".into(), BTreeMap::from([(false, 2), (true, 3)]))]),
+            }
+        }
+
+        let router = handlers!(counts);
+        let doc = router.openrpc("Counts", "1").unwrap();
+        let output = jsonschema::draft7::new(&json!({
+            "components": doc["components"], "allOf": [doc["methods"][0]["result"]["schema"]]
+        }))
+        .unwrap();
+        let rpc = router.as_rpc(()).into_module();
+        let response: Value = rpc.call("counts", [] as [(); 0]).await.unwrap();
+        assert_eq!(response, json!({"version":1,"other":{"false":2,"true":3}}));
+        assert!(output.is_valid(&response));
+        let mut invalid = response;
+        invalid["other"]["neither"] = json!(4);
+        assert!(!output.is_valid(&invalid), "schema accepted {invalid}");
+    }
+
+    #[tokio::test]
     async fn integer_newtype_map_keys_match_dispatch() {
         use std::collections::BTreeMap;
         #[rpc_type]
