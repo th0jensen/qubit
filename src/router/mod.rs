@@ -2,6 +2,8 @@
 //! structure, but delegates any actual work (codegen, RPC integration) to [`RpcModule`]s.
 
 mod codegen;
+#[cfg(feature = "openrpc")]
+pub(crate) mod openrpc;
 #[cfg(not(target_arch = "wasm32"))]
 mod plain_http;
 mod rpc;
@@ -19,6 +21,11 @@ use crate::{
     util::Graph,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+type HandlerInput<F> = F;
+#[cfg(target_arch = "wasm32")]
+type HandlerInput<F> = (F, &'static HandlerMeta);
+
 /// Qubit router, which will contain all handlers.
 pub struct Router<Ctx> {
     handlers: Graph<String, Handler<Ctx>>,
@@ -28,6 +35,10 @@ pub struct Router<Ctx> {
 /// Actual information stored for each handler added to the router. Each [`RpcModule`] will have
 /// its own handler representation, used to type-erase the actual handler.
 struct Handler<Ctx> {
+    #[cfg(feature = "openrpc")]
+    openrpc: Option<openrpc::Method>,
+    #[cfg(feature = "openrpc")]
+    subscription: bool,
     #[cfg(not(target_arch = "wasm32"))]
     kind: HandlerKind,
     rpc: <RpcModule<Ctx> as RouterModule<Ctx>>::Handler,
@@ -55,9 +66,20 @@ where
 
     /// Register the provided handler to this router.
     pub fn handler<F, MSig, MValue: marker::ResponseMarker, MReturn: marker::HandlerReturnMarker>(
+        self,
+        handler: HandlerInput<F>,
+    ) -> Self
+    where
+        F: RegisterableHandler<Ctx, MSig, MValue, MReturn>,
+        F::Ctx: FromRequestExtensions<Ctx>,
+    {
+        self.register(handler, |_, _| {})
+    }
+
+    fn register<F, MSig, MValue: marker::ResponseMarker, MReturn: marker::HandlerReturnMarker>(
         mut self,
-        #[cfg(not(target_arch = "wasm32"))] handler: F,
-        #[cfg(target_arch = "wasm32")] (handler, handler_meta): (F, &'static HandlerMeta),
+        handler: HandlerInput<F>,
+        configure: impl FnOnce(&mut Handler<Ctx>, &'static HandlerMeta),
     ) -> Self
     where
         F: RegisterableHandler<Ctx, MSig, MValue, MReturn>,
@@ -65,6 +87,8 @@ where
     {
         #[cfg(not(target_arch = "wasm32"))]
         let handler_meta = HandlerMeta::of(&handler);
+        #[cfg(target_arch = "wasm32")]
+        let (handler, handler_meta) = handler;
 
         // Insert a prefix corresponding with the handler's name.
         let prefix = self
@@ -72,21 +96,24 @@ where
             .insert_prefix(None, handler_meta.name.to_string());
 
         // Insert the handler.
-        self.handlers.insert_item(
-            prefix,
-            Handler {
-                #[cfg(not(target_arch = "wasm32"))]
-                kind: handler_meta.kind,
-                codegen: <CodegenModule as RouterModule<Ctx>>::Handler::from_handler(
-                    handler.clone(),
-                    handler_meta,
-                ),
-                rpc: <RpcModule<Ctx> as RouterModule<Ctx>>::Handler::from_handler(
-                    handler.clone(),
-                    handler_meta,
-                ),
-            },
-        );
+        let mut entry = Handler {
+            #[cfg(feature = "openrpc")]
+            openrpc: None,
+            #[cfg(feature = "openrpc")]
+            subscription: MReturn::SUBSCRIPTION,
+            #[cfg(not(target_arch = "wasm32"))]
+            kind: handler_meta.kind,
+            codegen: <CodegenModule as RouterModule<Ctx>>::Handler::from_handler(
+                handler.clone(),
+                handler_meta,
+            ),
+            rpc: <RpcModule<Ctx> as RouterModule<Ctx>>::Handler::from_handler(
+                handler,
+                handler_meta,
+            ),
+        };
+        configure(&mut entry, handler_meta);
+        self.handlers.insert_item(prefix, entry);
 
         self
     }

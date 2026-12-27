@@ -8,7 +8,25 @@ mod util;
 #[cfg(feature = "workers")]
 mod workers;
 
-pub use qubit_macros::*;
+#[cfg(feature = "openrpc")]
+pub use qubit_macros::rpc_type;
+#[cfg(not(feature = "openrpc"))]
+pub use qubit_macros::ts as rpc_type;
+pub use qubit_macros::{handler, ts};
+
+/// Register handlers on a new router, retaining schemas when OpenRPC is enabled.
+#[cfg(feature = "openrpc")]
+#[macro_export]
+macro_rules! handlers {
+    ($($handler:expr),+ $(,)?) => { $crate::Router::new()$(.openrpc_handler($handler))+ };
+}
+
+/// Register handlers on a new router without requiring JSON Schema.
+#[cfg(not(feature = "openrpc"))]
+#[macro_export]
+macro_rules! handlers {
+    ($($handler:expr),+ $(,)?) => { $crate::Router::new()$(.handler($handler))+ };
+}
 
 pub use self::{
     codegen::*,

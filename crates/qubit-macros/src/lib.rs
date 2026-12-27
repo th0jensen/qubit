@@ -19,3 +19,9 @@ pub fn handler(attrs: TokenStream, item: TokenStream) -> TokenStream {
 pub fn ts(attr: TokenStream, item: TokenStream) -> TokenStream {
     macros::ts(attr.into(), item.into()).into()
 }
+
+/// Derive TypeScript and directional JSON Schema using Qubit's re-exports.
+#[proc_macro_attribute]
+pub fn rpc_type(attr: TokenStream, item: TokenStream) -> TokenStream {
+    macros::rpc_type(attr.into(), syn::parse_macro_input!(item)).into()
+}
