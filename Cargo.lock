@@ -1631,6 +1631,7 @@ dependencies = [
  "trait-variant",
  "ts-rs",
  "typeid",
+ "unicode-id-start",
  "urlencoding",
  "wasm-bindgen-futures",
 ]

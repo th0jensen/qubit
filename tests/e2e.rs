@@ -1252,6 +1252,16 @@ fn strict_map_bindings() {
     struct Local<User> {
         value: User,
     }
+    #[qubit::ts(rename = "$Book_2")]
+    #[derive(serde::Serialize)]
+    #[serde(rename = "book-record")]
+    struct Book<T> {
+        #[serde(rename = "book-title")]
+        title: T,
+    }
+    #[qubit::ts(rename = "ספר")]
+    #[derive(serde::Serialize)]
+    struct Library(Book<String>);
     #[qubit::handler(query)]
     fn properties(_ctx: (), input: Generic<String>, quoted: Quoted) -> (Generic<String>, Quoted) {
         (input, quoted)
@@ -1336,6 +1346,7 @@ fn strict_map_bindings() {
         .with_type::<Scoped<String>>()
         .with_type::<Local<Person>>()
         .with_type::<Local<String>>()
+        .with_type::<Library>()
         .with_type::<Matching>()
         .with_type::<Disjoint>()
         .with_type::<Sparse>();
@@ -1361,6 +1372,9 @@ fn strict_map_bindings() {
             const plain = build_client<QubitServer>(plain_http("/plain"));
             const local: Local<string> = { value: 'me' };
             const person: Local<User> = { value: { id: 2 } };
+            const book: $Book_2<string> = { 'book-title': 'Title' };
+            const library: ספר = book;
+            library['book-title'].toUpperCase();
             local.value.toUpperCase();
             person.value.id.toFixed();
             const status: External = 'in_Progress';

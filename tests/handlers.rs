@@ -678,6 +678,51 @@ fn procedure_namespace_conflicts_leave_bindings_intact() {
 }
 
 #[test]
+fn invalid_declaration_names_leave_bindings_intact() {
+    #[qubit::ts]
+    #[derive(serde::Serialize)]
+    #[serde(rename = "book-record")]
+    struct Book {
+        title: String,
+    }
+    #[derive(ts_rs::TS)]
+    #[ts(rename = "Book<T>")]
+    struct Literal;
+    #[derive(ts_rs::TS)]
+    #[ts(rename = "Book=Other")]
+    struct Equals;
+
+    let path = std::env::temp_dir().join(format!("qubit-name-{}.ts", std::process::id()));
+    std::fs::write(&path, "previous bindings").unwrap();
+    for (router, name) in [
+        (Router::<()>::new().with_type::<Book>(), "book-record"),
+        (Router::new().with_type::<Literal>(), "Book<T>"),
+        (Router::new().with_type::<Equals>(), "Book=Other"),
+    ] {
+        let codegen = router.as_codegen();
+        let error = codegen.write_type(&path, TypeScript::new()).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(
+            error.to_string().contains(name) && error.to_string().contains("ts(rename"),
+            "{error}"
+        );
+        let generated = codegen
+            .generate_type(TypeScript::new().without_preamble())
+            .unwrap_err();
+        assert_eq!(generated.to_string(), error.to_string());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "previous bindings");
+    }
+    std::fs::remove_file(path).unwrap();
+    let codegen = Router::<()>::new().as_codegen();
+    for name in ["", "1Api", "my api", "class", "string", "keyof", "Api💡"] {
+        let error = codegen
+            .generate_type(TypeScript::new().with_router_name(name))
+            .unwrap_err();
+        assert!(error.to_string().contains("with_router_name"), "{error}");
+    }
+}
+
+#[test]
 fn conflicting_types_leave_existing_bindings_intact() {
     mod actual {
         #[derive(Clone, ts_rs::TS, serde::Serialize)]

@@ -23,6 +23,26 @@ fn kind_name(kind: HandlerKind) -> &'static str {
     }
 }
 
+// An exported alias must work both after `export type` and as a bare type
+// reference. Contextual keywords like `type` and `from` remain valid.
+fn valid_type_identifier(name: &str) -> bool {
+    const RESERVED: &str = "
+        break case catch class const continue debugger default delete do else enum export extends
+        false finally for function if import in instanceof new null return super switch this throw
+        true try typeof var void while with
+        implements interface let package private protected public static yield await
+        as any bigint boolean infer intrinsic keyof never number object readonly string symbol
+        undefined unique unknown";
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| matches!(c, '_' | '$') || unicode_id_start::is_id_start(c))
+        && chars.all(|c| {
+            matches!(c, '$' | '\u{200c}' | '\u{200d}') || unicode_id_start::is_id_continue(c)
+        })
+        && !RESERVED.split_ascii_whitespace().any(|word| word == name)
+}
+
 /// TypeScript implementation of Qubit type generation.
 pub struct TypeScript {
     include_preamble: bool,
@@ -136,6 +156,19 @@ impl<W: Write> Backend<W> for TypeScript {
 
         let mut names = BTreeMap::new();
         let mut register = |name, source| {
+            if !valid_type_identifier(name) {
+                let hint = if source == "router" {
+                    "use with_router_name(\"Api\") or another valid identifier"
+                } else {
+                    "use #[ts(rename = \"ValidName\")] to change only the TypeScript name"
+                };
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "invalid TypeScript declaration identifier `{name}` for {source}; {hint}"
+                    ),
+                ));
+            }
             if let Some(previous) = names.insert(name, source) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -144,7 +177,7 @@ impl<W: Write> Backend<W> for TypeScript {
             }
             Ok(())
         };
-        register(self.router_name.split('<').next().unwrap().trim(), "router")?;
+        register(self.router_name.as_str(), "router")?;
         for &name in &codegen.dependent_types.builtins {
             register(name, "TypeScript built-in")?;
         }
@@ -160,6 +193,14 @@ impl<W: Write> Backend<W> for TypeScript {
             // Only built-ins can be reached through globalThis. A local alias
             // hidden by a type parameter needs a different parameter name.
             for param in name.parameters() {
+                if !valid_type_identifier(param) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "invalid TypeScript parameter `{param}` in `{name}`; rename the Rust type parameter"
+                        ),
+                    ));
+                }
                 if codegen
                     .dependent_types
                     .shadowed

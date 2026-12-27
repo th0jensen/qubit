@@ -30,6 +30,7 @@ ts-rs = { version = "12.0.1", features = [
 qubit-macros = { version = "=1.0.0-beta.1", path = "./crates/qubit-macros" }
 trait-variant = "0.1.2"
 typeid = "1.0.3"
+unicode-id-start = "1.4.0"
 derive_more = { version = "2.0.1", features = ["deref"] }
 thiserror = "2.0.12"
 tracing = "0.1"
