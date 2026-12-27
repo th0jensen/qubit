@@ -2,7 +2,12 @@ import { isInteger, parse, stringify } from "lossless-json";
 
 // Local routing metadata survives object spread in decorators but never enters JSON.
 export const subscription_rpc = Symbol.for("@qubit-rs/client/subscription-rpc");
-export type SubscriptionScope = { owner?: WebSocket; stopping?: boolean; setup_signal?: AbortSignal };
+export type SubscriptionScope = {
+  owner?: WebSocket;
+  stopping?: boolean;
+  setup_signal?: AbortSignal;
+  on_ack?: (id: string | number, release: () => void) => void;
+};
 
 export type RpcRequest = {
   [subscription_rpc]?: SubscriptionScope;

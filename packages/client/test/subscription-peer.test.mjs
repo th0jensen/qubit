@@ -1,9 +1,75 @@
 import assert from 'node:assert/strict';
 import { getEventListeners, once } from 'node:events';
 import test from 'node:test';
-import { WebSocketServer } from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
 import commonjs from '../dist/index.cjs';
 import { ws, multi } from '../dist/index.js';
+
+test('injected ws handles errors during connecting close and after open', { timeout: 5000 }, async t => {
+  const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(peer, 'listening');
+  const url = `ws://127.0.0.1:${peer.address().port}`, sockets = [];
+  const options = { WebSocket: class extends WebSocket { constructor(host) { super(host); sockets.push(this); } } };
+  t.after(() => { for (const s of peer.clients) s.terminate(); peer.close(); });
+  const connecting = ws(url, options);
+  const closed = new Promise(resolve => sockets[0].addEventListener('close', resolve));
+  connecting.close(); await closed;
+  const transport = ws(url, options), api = commonjs.build_client(transport);
+  t.after(() => transport.close());
+  const [first] = await once(peer, 'connection');
+  const sent = once(first, 'message');
+  const pending = assert.rejects(api.save.mutate(), /disconnected/i); await sent;
+  const reconnect = once(peer, 'connection');
+  sockets[1].emit('error', new Error('broken socket'));
+  await pending;
+  const fresh = api.fresh.query();
+  const [next] = await reconnect;
+  next.on('message', raw => { const { id, method } = JSON.parse(raw); next.send(JSON.stringify({ jsonrpc: '2.0', id, result: method })); });
+  assert.equal(await fresh, 'fresh');
+  assert.equal(sockets.length, 3);
+});
+
+for (const mode of ['setup throws', 'stop during setup', 'registration throws']) {
+  test(`acknowledged subscription releases its producer and buffer when ${mode}`, { timeout: 5000 }, async t => {
+    const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(peer, 'listening');
+    const transport = ws(`ws://127.0.0.1:${peer.address().port}`), control = commonjs.build_client(transport);
+    t.after(() => { transport.close(); for (const s of peer.clients) s.terminate(); peer.close(); });
+    const [socket] = await once(peer, 'connection');
+    const send = frame => socket.send(JSON.stringify({ jsonrpc: '2.0', ...frame }));
+    const item = result => send({ params: { subscription: 8, result } });
+    const cleanups = [], events = [], acknowledged = Promise.withResolvers(), resume = Promise.withResolvers();
+    socket.on('message', raw => {
+      const { id, method, params } = JSON.parse(raw);
+      if (method === 'watch_unsub') cleanups.push(params);
+      send({ id, result: method === 'watch' ? 8 : true });
+      if (method === 'watch') item('buffered');
+    });
+    const failure = new Error('decorator failed');
+    const api = commonjs.build_client({ ...transport,
+      async mutate(...args) {
+        const result = await transport.mutate(...args);
+        await control.barrier.query(); acknowledged.resolve(); await resume.promise;
+        if (mode !== 'registration throws') throw failure;
+        return result;
+      },
+      subscribe(...args) { transport.subscribe(...args); throw failure; },
+    });
+    const terminal = Promise.withResolvers();
+    const stop = api.watch.subscribe({ on_data: x => events.push(x), on_end() { events.push('end'); terminal.resolve(); },
+      on_error(e) { events.push(e); terminal.resolve(); } });
+    await acknowledged.promise;
+    if (mode === 'stop during setup') stop(); else resume.resolve();
+    await terminal.promise; stop(); stop(); await control.barrier.query();
+    assert.deepEqual(cleanups, [[8]]);
+    resume.resolve(); item('after cleanup'); await control.barrier.query();
+    const probe = [], remove = transport.subscribe(8, x => probe.push(x));
+    item('fresh'); await control.barrier.query(); remove();
+    assert.deepEqual(probe, ['fresh']);
+    assert.deepEqual(events, mode === 'registration throws' ? ['buffered', failure] : [mode === 'stop during setup' ? 'end' : failure]);
+    assert.deepEqual(cleanups, [[8]]);
+  });
+}
 
 test('subscription close counts must be valid and consistent with delivered items', { timeout: 5000 }, async t => {
   const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
@@ -446,7 +512,7 @@ for (const factory of [ws, multi]) {
   });
 }
 
-for (const manual of [false, true]) test(`delayed ${manual ? 'cancellation' : 'registration'} cannot claim a later acknowledgement of the same ID`, { timeout: 5000 }, async t => {
+for (const mode of ['registration', 'cancellation', 'setup failure']) test(`delayed ${mode} cannot claim a later acknowledgement of the same ID`, { timeout: 5000 }, async t => {
   const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(peer, 'listening');
   const transport = ws(`http://127.0.0.1:${peer.address().port}`);
@@ -474,12 +540,16 @@ for (const manual of [false, true]) test(`delayed ${manual ? 'cancellation' : 'r
   const next = Promise.withResolvers();
   api.watch.subscribe('fresh', x => { fresh.push(x); (x === 'fresh' ? ready : next).resolve(); });
   await ready.promise;
-  if (manual) stop();
-  resume.resolve(); await ended.promise;
+  if (mode === 'cancellation') stop();
+  if (mode === 'setup failure') {
+    resume.reject(new Error('setup failed')); await assert.rejects(ended.promise, /setup failed/);
+  } else {
+    resume.resolve(); await ended.promise;
+  }
   item('still live'); await next.promise;
   await api.barrier.query();
   assert.deepEqual(methods, ['watch', 'watch', 'barrier']);
-  assert.deepEqual(old, manual ? [] : ['old']);
+  assert.deepEqual(old, mode === 'registration' ? ['old'] : []);
   assert.deepEqual(fresh, ['fresh', 'still live']);
 });
 

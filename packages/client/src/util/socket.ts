@@ -27,6 +27,13 @@ export function create_socket(
     const current: WebSocket = new WS(host);
     socket = current;
 
+    // Node's ws emits an error even when we intentionally close during the handshake.
+    current.addEventListener("error", (event) => {
+      if (current !== socket) return;
+      disconnect(current, new Error("WebSocket disconnected", { cause: "error" in event ? event.error : undefined }));
+      current.close();
+    });
+
     current.addEventListener("open", () => {
       if (current !== socket) return;
       socket_open = true;

@@ -15,7 +15,10 @@ export type Transport = {
   /** Tagged plain HTTP preserves the generated distinction between number and bigint. */
   readonly tagged?: boolean;
   /** Select the setup, notification and teardown operations for one subscription. */
-  for_subscription?: (setup_signal?: AbortSignal) => Pick<Transport, "mutate" | "subscribe" | "query">;
+  for_subscription?: (
+    setup_signal?: AbortSignal,
+    on_ack?: SubscriptionScope["on_ack"],
+  ) => Pick<Transport, "mutate" | "subscribe" | "query">;
   /** Permanently close this transport and release its resources, if it owns any. */
   close?: () => void;
   /**

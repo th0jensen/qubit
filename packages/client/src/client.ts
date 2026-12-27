@@ -151,15 +151,30 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
     subscribe: (method, ...args: unknown[]) => {
       const { on_data, on_error, on_end } = get_handlers(args.pop() as StreamHandler<unknown>);
       const controller = new AbortController();
-      const stream = client.for_subscription?.(controller.signal) ?? client;
       let ended = false;
       let registering = false;
+      let acknowledged = false;
+      let required_count: number | null = null;
+      let remove: (() => void) | undefined;
       let cleanup: (() => void) | undefined;
+      const stream = client.for_subscription?.(controller.signal, own) ?? client;
+      function own(id: string | number, release?: () => void) {
+        acknowledged = true;
+        cleanup = () => {
+          cleanup = undefined;
+          (remove ?? release)?.();
+          if (required_count === null) {
+            const unsubscribe_method = [...method.slice(0, -1), `${method.at(-1)}_unsub`];
+            send(unsubscribe_method, stream.query, [id]).catch(() => {});
+          }
+        };
+        if (ended) cleanup();
+      }
       function finish(error?: Error) {
         if (ended) return;
         ended = true;
         controller.abort();
-        cleanup?.();
+        if (!registering) cleanup?.();
         const notify = () => (error ? on_error(error) : on_end());
         // Synchronous replay must return its removal handle and clean up before
         // user terminal callbacks run (they may stop, close or throw).
@@ -169,13 +184,14 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
       send(method, stream.mutate, args)
         .then((subscription_id) => {
           let count = 0;
-          let required_count: number | null = null;
           let terminal_error: Error | undefined;
 
           // Result should be a subscription ID
           if (typeof subscription_id !== "string" && typeof subscription_id !== "number") {
             throw new Error("cannot subscribe to subscription");
           }
+          if (!acknowledged) own(subscription_id);
+          if (ended) return;
 
           if (!stream.subscribe) {
             throw new Error("client does not support subscriptions");
@@ -183,64 +199,58 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
 
           // Subscribe to incoming requests
           registering = true;
-          const remove = stream.subscribe(
-            subscription_id,
-            (data, item) => {
-              if (ended) return;
-              if (
-                !item &&
-                data !== null &&
-                typeof data === "object" &&
-                "close_stream" in data &&
-                data.close_stream === subscription_id
-              ) {
+          try {
+            remove = stream.subscribe(
+              subscription_id,
+              (data, item) => {
+                if (ended) return;
                 if (
-                  !Number.isSafeInteger(data.count) ||
-                  data.count < count ||
-                  (required_count !== null && required_count !== data.count)
+                  !item &&
+                  data !== null &&
+                  typeof data === "object" &&
+                  "close_stream" in data &&
+                  data.close_stream === subscription_id
                 ) {
-                  // An invalid terminal cannot confirm remote completion, even after an earlier close.
-                  required_count = null;
-                  finish(new Error("Invalid subscription close count"));
-                  return;
-                }
-                required_count = data.count;
-                if (data.error) terminal_error = subscription_error(data.error);
-              } else {
-                // Keep a count of incoming messages
-                count += 1;
+                  if (
+                    !Number.isSafeInteger(data.count) ||
+                    data.count < count ||
+                    (required_count !== null && required_count !== data.count)
+                  ) {
+                    // An invalid terminal cannot confirm remote completion, even after an earlier close.
+                    required_count = null;
+                    finish(new Error("Invalid subscription close count"));
+                    return;
+                  }
+                  required_count = data.count;
+                  if (data.error) terminal_error = subscription_error(data.error);
+                } else {
+                  // Keep a count of incoming messages
+                  count += 1;
 
-                try {
-                  on_data(data);
-                } catch (error) {
-                  finish(subscription_error(error));
-                  return;
+                  try {
+                    on_data(data);
+                  } catch (error) {
+                    finish(subscription_error(error));
+                    return;
+                  }
                 }
-              }
 
-              if (count === required_count) {
-                // The expected amount of messages have been recieved, so it is safe to terminate the connection
-                finish(terminal_error);
-              }
-            },
-            (error) => {
-              if (ended) return;
-              ended = true;
-              // Claim every stream on the lost socket before user callbacks can stop siblings.
-              queueMicrotask(() => on_error(error));
-            },
-          );
-          registering = false;
-          cleanup = () => {
-            remove();
-            if (required_count === null) {
-              // Manual stop ends the stream locally. A failed remote cleanup cannot end it again.
-              const unsubscribe_method = [...method.slice(0, -1), `${method.at(-1)}_unsub`];
-              send(unsubscribe_method, stream.query, [subscription_id]).catch(() => {});
-            }
-          };
-          // Stop can win while awaiting the ID or replaying buffered data.
-          if (ended) cleanup();
+                if (count === required_count) {
+                  // The expected amount of messages have been recieved, so it is safe to terminate the connection
+                  finish(terminal_error);
+                }
+              },
+              (error) => {
+                if (ended) return;
+                ended = true;
+                // Claim every stream on the lost socket before user callbacks can stop siblings.
+                queueMicrotask(() => on_error(error));
+              },
+            );
+          } finally {
+            registering = false;
+            if (ended) cleanup?.();
+          }
         })
         .catch((error) => {
           if (!ended) finish(subscription_error(error));

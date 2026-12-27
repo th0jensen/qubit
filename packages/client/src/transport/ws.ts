@@ -126,8 +126,8 @@ export function ws(host: string, socket_options?: SocketOptions) {
     query: send_request,
     mutate: send_request,
     subscribe,
-    for_subscription(this: Transport, setup_signal?: AbortSignal) {
-      const scope: SubscriptionScope = { setup_signal };
+    for_subscription(this: Transport, setup_signal?: AbortSignal, on_ack?: SubscriptionScope["on_ack"]) {
+      const scope: SubscriptionScope = { setup_signal, on_ack };
       return {
         mutate: (id, payload, signal) => this.mutate(id, { ...payload, [subscription_rpc]: scope }, signal),
         subscribe: (id, on_data, on_disconnect) => {

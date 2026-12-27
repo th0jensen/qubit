@@ -25,8 +25,19 @@ export function create_subscription_manager() {
     return subscription;
   }
 
+  function release(subscription: Subscription) {
+    if (subscriptions.get(subscription.id) === subscription) subscriptions.delete(subscription.id);
+    subscription.queue = [];
+    subscription.handler = undefined;
+    subscription.on_disconnect = undefined;
+  }
+
   return {
-    acknowledge: (id: string | number, scope: SubscriptionScope) => owners.set(scope, open(id)),
+    acknowledge: (id: string | number, scope: SubscriptionScope) => {
+      const subscription = open(id);
+      owners.set(scope, subscription);
+      scope.on_ack?.(id, () => release(subscription));
+    },
     can_unsubscribe: (scope: SubscriptionScope) => {
       const owner = owners.get(scope);
       if (!owner) return false;
@@ -75,23 +86,17 @@ export function create_subscription_manager() {
         handler(message.value, message.item);
       }
       subscription.queue = [];
-      return () => {
-        if (subscriptions.get(id) === subscription) subscriptions.delete(id);
-        subscription.handler = undefined;
-        subscription.on_disconnect = undefined;
-      };
+      return () => release(subscription);
     },
     clear: (error?: Error) => {
       closed = true;
-      if (error) {
-        for (const subscription of subscriptions.values()) {
-          if (subscription.on_disconnect) {
-            const notify = subscription.on_disconnect;
-            queueMicrotask(() => notify(error));
-          }
+      for (const subscription of subscriptions.values()) {
+        if (error && subscription.on_disconnect) {
+          const notify = subscription.on_disconnect;
+          queueMicrotask(() => notify(error));
         }
+        release(subscription);
       }
-      subscriptions.clear();
     },
   };
 }
