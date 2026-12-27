@@ -9,13 +9,15 @@ for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${or
     const rpc = build_client<QubitServer>(transport);
     const saved: number | bigint = await rpc.save_id.mutate(7n);
     if (saved !== 7) throw new Error("wrong scalar reply");
+    const metrics = await rpc.metrics.mutate({ count: 7n, extra: large });
+    if (metrics.count !== 7 || metrics.extra !== large) throw new Error("wrong flattened metrics");
     const omitted = await rpc.memo.mutate({ other: null });
     const present = await rpc.memo.mutate({ note: "ok", other: null });
     const note: string | undefined = present.note;
     if ("note" in omitted || omitted.other !== null || note !== "ok") throw new Error("wrong memo shape");
     if (false) {
         // @ts-expect-error A transparent value has no object wrapper.
-        await rpc.save_id.mutate({ value: 7n });
+        await rpc.save_id.mutate({ inner: 7n });
         // @ts-expect-error A skipped field can be absent.
         omitted.note.toUpperCase();
         // @ts-expect-error Ordinary nullable fields remain required.
@@ -99,8 +101,11 @@ for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${or
     }
 }
 const plain = build_client<QubitServer>(plain_http(`${origin}/plain`));
-const saved: bigint = await plain.save_id.mutate(7n);
+const wrapped: Wrapper<bigint> = 7n;
+const saved: bigint = await plain.save_id.mutate(wrapped);
 if (saved !== 7n) throw new Error("wrong tagged scalar reply");
+const metrics = await plain.metrics.mutate({ count: 7n, extra: large });
+if (metrics.count !== 7n || metrics.extra !== large) throw new Error("wrong tagged metrics");
 if ("note" in await plain.memo.mutate({ other: null }) ||
     (await plain.memo.mutate({ note: "ok", other: null })).note !== "ok") throw new Error("wrong tagged memo shape");
 if (maxSize >= large) {

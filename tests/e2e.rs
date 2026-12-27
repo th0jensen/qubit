@@ -22,6 +22,26 @@ struct CustomerId {
 
 #[qubit::rpc_type]
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(transparent)]
+struct Wrapper<T> {
+    inner: T,
+}
+
+#[qubit::rpc_type]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+struct Metrics {
+    count: u64,
+    #[serde(flatten)]
+    extra: std::collections::BTreeMap<String, u64>,
+}
+
+#[qubit::handler(mutation)]
+fn metrics(_ctx: (), values: Metrics) -> Metrics {
+    values
+}
+
+#[qubit::rpc_type]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 struct Memo {
     #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<String>,
@@ -49,12 +69,29 @@ async fn serde_wire_shapes() {
         WRITES.fetch_add(1, SeqCst);
         id
     }
-    let router = qubit::handlers!(save_id, memo);
+    #[qubit::handler(mutation)]
+    fn wrap(_ctx: (), id: Wrapper<u64>) -> Wrapper<u64> {
+        WRITES.fetch_add(1, SeqCst);
+        id
+    }
+    let router = qubit::handlers!(save_id, memo, wrap, metrics);
+    let bindings = router
+        .as_codegen()
+        .generate_type(TypeScript::new())
+        .unwrap();
+    assert!(bindings.contains("type Wrapper<T> = T"), "{bindings}");
     let plain = router.as_plain_http(());
     let rpc = router.as_rpc(()).into_module();
     for (method, value, tagged) in [
         ("save_id", json!(7), json!("i7")),
         ("save_id", json!(u64::MAX), json!("i18446744073709551615")),
+        ("wrap", json!(7), json!("i7")),
+        ("wrap", json!(u64::MAX), json!("i18446744073709551615")),
+        (
+            "metrics",
+            json!({"count":7,"x":42}),
+            json!({"count":"i7","x":"i42"}),
+        ),
         ("memo", json!({"other":null}), json!({"other":null})),
         (
             "memo",
@@ -62,7 +99,7 @@ async fn serde_wire_shapes() {
             json!({"note":"sok","other":null}),
         ),
     ] {
-        let writes = usize::from(method == "save_id");
+        let writes = usize::from(matches!(method, "save_id" | "wrap"));
         let before = WRITES.load(SeqCst);
         let result: Value = rpc.call(method, [value.clone()]).await.unwrap();
         assert_eq!(WRITES.load(SeqCst) - before, writes);
@@ -88,10 +125,17 @@ async fn serde_wire_shapes() {
     #[cfg(feature = "openrpc")]
     {
         let doc = router.openrpc("Serde", "1").unwrap();
-        let id = &doc["methods"][1];
-        for schema in [&id["params"][0]["schema"], &id["result"]["schema"]] {
-            assert_eq!(schema["type"], "integer");
-            assert_eq!(schema["format"], "uint64");
+        for method in ["save_id", "wrap"] {
+            let id = doc["methods"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["name"] == method)
+                .unwrap();
+            for schema in [&id["params"][0]["schema"], &id["result"]["schema"]] {
+                assert_eq!(schema["type"], "integer");
+                assert_eq!(schema["format"], "uint64");
+            }
         }
         let schemas = &doc["components"]["schemas"];
         let input = &schemas["InputMemo"];
@@ -1020,7 +1064,7 @@ async fn strict_typescript_bindings() {
     static BATCH_WRITES: AtomicUsize = AtomicUsize::new(0);
     static ID_WRITES: AtomicUsize = AtomicUsize::new(0);
     #[qubit::handler(mutation)]
-    fn save_id(_ctx: (), id: CustomerId) -> CustomerId {
+    fn save_id(_ctx: (), id: Wrapper<u64>) -> Wrapper<u64> {
         ID_WRITES.fetch_add(1, Ordering::SeqCst);
         id
     }
@@ -1107,6 +1151,7 @@ async fn strict_typescript_bindings() {
         )
         .handler(numbers)
         .handler(save_id)
+        .handler(metrics)
         .handler(memo)
         .handler(flags)
         .handler(ledger)

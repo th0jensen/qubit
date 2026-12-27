@@ -7,6 +7,11 @@ pub use ::schemars;
 pub use ::ts_rs;
 pub use qubit_macros::CheckTypeScriptNames;
 
+// ts-rs inlines the `as` target. A tuple newtype refers to its field by
+// name instead, so generic parameters and named dependencies stay intact.
+#[derive(ts_rs::TS)]
+pub struct Transparent<T>(pub T);
+
 #[cfg(feature = "openrpc")]
 pub struct OmittedOption<T>(std::marker::PhantomData<T>);
 

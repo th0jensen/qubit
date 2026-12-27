@@ -37,13 +37,12 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
                     "Qubit needs one field for serde(transparent); use a single-field wrapper for the wire value",
                 ).into_compile_error();
             }
-            // ts-rs already handles tuple newtypes. For named wrappers, `as`
-            // keeps the Rust type available to the tagged integer encoder.
+            // Give named wrappers the same TS behavior as tuple newtypes.
             if matches!(data.fields, Fields::Named(_))
                 && !has_ts_option(&item.attrs, &["type", "as"])
             {
                 let ty = &data.fields.iter().next().unwrap().ty;
-                let inner = quote!(#ty).to_string();
+                let inner = quote!(::qubit::__private::Transparent<#ty>).to_string();
                 item.attrs.push(parse_quote!(#[ts(as = #inner)]));
             }
         }
@@ -146,6 +145,31 @@ struct BindingCheck(Option<Error>);
 
 impl<'ast> Visit<'ast> for BindingCheck {
     fn visit_field(&mut self, field: &'ast syn::Field) {
+        // Serde buffers flattened entries as strings, bypassing serde_json's
+        // map-key deserializer. A nested map still gets normal key coercion.
+        const NON_STRING_KEYS: &[&str] = &[
+            "bool", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128",
+            "isize",
+        ];
+        if options(&field.attrs, "serde").any(|m| m.path().is_ident("flatten"))
+            && !options(&field.attrs, "serde").any(|m| {
+                ["with", "deserialize_with", "skip", "skip_deserializing"]
+                    .iter()
+                    .any(|name| m.path().is_ident(name))
+            })
+            && let syn::Type::Path(map) = &field.ty
+            && let Some(map) = map.path.segments.last()
+            && (map.ident == "BTreeMap" || map.ident == "HashMap")
+            && let syn::PathArguments::AngleBracketed(args) = &map.arguments
+            && let Some(syn::GenericArgument::Type(syn::Type::Path(key))) = args.args.first()
+            && let Some(key) = key.path.segments.last()
+            && NON_STRING_KEYS.iter().any(|name| key.ident == *name)
+        {
+            self.0 = Some(Error::new_spanned(
+                key,
+                "Serde passes flattened map keys as strings; remove #[serde(flatten)] to nest this map or use String keys",
+            ));
+        }
         if field.ident.is_some()
             && skips_none(&field.attrs)
             && !has_ts_option(&field.attrs, &["optional"])

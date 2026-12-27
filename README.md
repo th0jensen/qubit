@@ -235,6 +235,11 @@ Maps can be empty or contain only some keys. Generated bindings mark boolean, en
 and generic map entries optional. Check for a missing entry before using it, for
 example `flags.false?.toUpperCase()`.
 
+Keep boolean and integer keys in a direct or nested map. With `#[serde(flatten)]`,
+Serde passes keys such as `"true"` and `"7"` to the map as strings instead of
+decoding them as `bool` or `u64`. Qubit's derives reject these primitive keys on
+flattened `BTreeMap` and `HashMap` fields. Remove `flatten` or use `String` keys.
+
 JSON-RPC clients expose wide results as `number | bigint`, including nested fields and
 subscription items. A `u64` can arrive as `7` or `9007199254740993n`. The generator also
 flags results containing `usize` or `isize`, or where inline, overridden or repeated fields
@@ -369,8 +374,9 @@ External types or custom serializers still need an accurate `JsonSchema` impleme
 or a schema override on the containing field. Context types never need a schema.
 
 With `#[qubit::ts]` or `#[qubit::rpc_type]`, a single-field `#[serde(transparent)]`
-struct uses the inner value directly. For example, pass `7n` for a wrapped `u64`,
-not `{ value: 7n }`. On a named `note: Option<String>` field, `#[serde(skip_serializing_if = "Option::is_none")]`
+struct uses the inner value directly. `Wrapper<T> { inner: T }` generates
+`type Wrapper<T> = T`, so pass `7n` for `Wrapper<u64>`, not `{ inner: 7n }`.
+On a named `note: Option<String>` field, `#[serde(skip_serializing_if = "Option::is_none")]`
 generates `note?: string`. Omit the field for `None`. OpenRPC also accepts `null`
 on input, but replies leave the field out. Without the skip attribute, the binding
 stays `note: string | null`.
