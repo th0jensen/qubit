@@ -1,19 +1,19 @@
 //! Anything related to runtime reflection of handlers.
-use std::{any::TypeId, collections::BTreeMap};
-
-use lazy_static::lazy_static;
-use linkme::distributed_slice;
-
+#[cfg(not(target_arch = "wasm32"))]
 use crate::QubitHandler;
+#[cfg(not(target_arch = "wasm32"))]
+use std::{any::TypeId, collections::BTreeMap};
 
 /// The key to runtime handler reflection. In order to 'smuggle' information from the proc-macro
 /// back into the runtime, information needs to be stored in the binary. [`linkme`] is used to
 /// create a slice of function pointers, which can be added at compile time as the
 /// [`crate::handler`] proc-macro is expanded.
-#[distributed_slice]
+#[cfg(not(target_arch = "wasm32"))]
+#[linkme::distributed_slice]
 pub static HANDLER_DEFINITIONS: [fn() -> (TypeId, HandlerMeta)];
 
-lazy_static! {
+#[cfg(not(target_arch = "wasm32"))]
+lazy_static::lazy_static! {
     /// Runtime utility to easily lookup [`HandlerMeta`] for a [`TypeId`].
     static ref HANDLER_DEFINITIONS_MAP: BTreeMap<TypeId, HandlerMeta> = HANDLER_DEFINITIONS
         .into_iter()
@@ -43,6 +43,7 @@ pub struct HandlerMeta {
     pub param_names: &'static [&'static str],
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl HandlerMeta {
     /// Lookup the [`HandlerMeta`] of a handler. If the handler is not found (such as if it wasn't
     /// registered with [`crate::handler`], then this method will panic).

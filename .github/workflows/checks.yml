@@ -9,6 +9,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  worker-http:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/workers
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/setup@v2
+        with:
+          cache: true
+          runtime: node@24
+      - name: Install wasm-bindgen matching Cargo.lock
+        run: |
+          rustup target add wasm32-unknown-unknown
+          version=0.2.127
+          asset="wasm-bindgen-$version-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/$asset.tar.gz" -o "$RUNNER_TEMP/wasm.tar.gz"
+          echo "61d4a7dc85acfa0d2354ccc0b8361928c7e52a746d17f28ebaa795ed3dc1614a  $RUNNER_TEMP/wasm.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/wasm.tar.gz" -C "$RUNNER_TEMP" "$asset/wasm-bindgen"
+          echo "$RUNNER_TEMP/$asset" >> "$GITHUB_PATH"
+      - name: Compare bindings and run HTTP calls in workerd
+        run: |
+          pnpm --filter @qubit-rs/client build
+          sh build.sh
+          cargo run --locked --example bindings > "$RUNNER_TEMP/native.ts"
+          diff -u "$RUNNER_TEMP/native.ts" bindings.ts
+          pnpm test
+
   lint:
     runs-on: ubuntu-latest
     steps:

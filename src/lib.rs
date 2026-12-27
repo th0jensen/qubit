@@ -5,6 +5,8 @@ mod handler;
 mod reflection;
 mod router;
 mod util;
+#[cfg(feature = "workers")]
+mod workers;
 
 pub use qubit_macros::*;
 
@@ -15,8 +17,16 @@ pub use self::{
     router::Router,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use dispatch::native::ShutdownGuard;
-pub use jsonrpsee::{Extensions, server::ServerHandle};
+pub use jsonrpsee::Extensions;
+#[cfg(not(target_arch = "wasm32"))]
+pub use jsonrpsee::server::ServerHandle;
+#[cfg(feature = "workers")]
+pub use workers::UnaryRpc;
+
+#[cfg(all(target_arch = "wasm32", not(feature = "workers")))]
+compile_error!("Enable the `workers` feature for Wasm");
 
 #[doc(hidden)]
 #[path = "./private.rs"]

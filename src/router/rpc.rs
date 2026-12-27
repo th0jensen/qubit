@@ -13,7 +13,9 @@ use crate::{
 pub struct RpcModule<Ctx> {
     module: JsonRpseeModule<Ctx>,
     queries: jsonrpsee::Methods,
+    #[cfg(not(target_arch = "wasm32"))]
     max_connections: usize,
+    #[cfg(not(target_arch = "wasm32"))]
     max_ws_in_flight: usize,
 }
 
@@ -23,7 +25,9 @@ impl<Ctx> RpcModule<Ctx> {
         Self {
             module: JsonRpseeModule::new(ctx),
             queries: jsonrpsee::Methods::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             max_connections: 100,
+            #[cfg(not(target_arch = "wasm32"))]
             max_ws_in_flight: 64,
         }
     }
@@ -34,6 +38,18 @@ impl<Ctx> RpcModule<Ctx> {
         self.module
     }
 
+    /// Cache once per Worker isolate. GET only exposes query callbacks.
+    #[cfg(feature = "workers")]
+    pub fn into_unary(self) -> crate::UnaryRpc {
+        crate::UnaryRpc {
+            get: self.queries,
+            post: self.module.into(),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<Ctx> RpcModule<Ctx> {
     /// Limit concurrent HTTP requests and open WebSockets across all clones of
     /// the service returned by [`Self::into_service`] (default: 100).
     /// Excess requests receive HTTP 429. Zero rejects all requests.

@@ -2,16 +2,19 @@
 //! structure, but delegates any actual work (codegen, RPC integration) to [`RpcModule`]s.
 
 mod codegen;
+#[cfg(not(target_arch = "wasm32"))]
 mod plain_http;
 mod rpc;
 
 use ts_rs::TypeVisitor;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::reflection::handler::HandlerKind;
 use crate::{
     FromRequestExtensions, RegisterableHandler,
     codegen::DependentTypes,
     handler::marker,
-    reflection::handler::{HandlerKind, HandlerMeta},
+    reflection::handler::HandlerMeta,
     router::{codegen::CodegenModule, rpc::RpcModule},
     util::Graph,
 };
@@ -25,6 +28,7 @@ pub struct Router<Ctx> {
 /// Actual information stored for each handler added to the router. Each [`RpcModule`] will have
 /// its own handler representation, used to type-erase the actual handler.
 struct Handler<Ctx> {
+    #[cfg(not(target_arch = "wasm32"))]
     kind: HandlerKind,
     rpc: <RpcModule<Ctx> as RouterModule<Ctx>>::Handler,
     codegen: <CodegenModule as RouterModule<Ctx>>::Handler,
@@ -52,12 +56,14 @@ where
     /// Register the provided handler to this router.
     pub fn handler<F, MSig, MValue: marker::ResponseMarker, MReturn: marker::HandlerReturnMarker>(
         mut self,
-        handler: F,
+        #[cfg(not(target_arch = "wasm32"))] handler: F,
+        #[cfg(target_arch = "wasm32")] (handler, handler_meta): (F, &'static HandlerMeta),
     ) -> Self
     where
         F: RegisterableHandler<Ctx, MSig, MValue, MReturn>,
         F::Ctx: FromRequestExtensions<Ctx>,
     {
+        #[cfg(not(target_arch = "wasm32"))]
         let handler_meta = HandlerMeta::of(&handler);
 
         // Insert a prefix corresponding with the handler's name.
@@ -69,6 +75,7 @@ where
         self.handlers.insert_item(
             prefix,
             Handler {
+                #[cfg(not(target_arch = "wasm32"))]
                 kind: handler_meta.kind,
                 codegen: <CodegenModule as RouterModule<Ctx>>::Handler::from_handler(
                     handler.clone(),
