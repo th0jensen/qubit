@@ -25,7 +25,21 @@ export function encode_request(value: unknown): string {
   // Native stringify calls toJSON once with the property key before the replacer,
   // including on arrays. Validate the result, not the original argument.
   const json = JSON.stringify(value, (_, item) => {
-    const n = item instanceof Number ? +item : item instanceof BigInt ? BigInt.prototype.valueOf.call(item) : item;
+    let n = item;
+    if (item !== null && typeof item === "object" && !Array.isArray(item)) {
+      // The intrinsic valueOf methods check internal slots across realms without
+      // invoking user code. Only coerce a real Number, just as stringify does.
+      try {
+        Number.prototype.valueOf.call(item);
+      } catch {
+        try {
+          n = BigInt.prototype.valueOf.call(item);
+        } catch {
+          return item;
+        }
+      }
+      if (n === item) n = +item;
+    }
     let digits: string;
     if (typeof n === "bigint") digits = String(n);
     else if (typeof n === "number") {

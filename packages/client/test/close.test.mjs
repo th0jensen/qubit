@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import commonjs from '../dist/index.cjs';
 import { build_client, http, multi, plain_http, with_signal, ws } from '../dist/index.js';
 
@@ -83,6 +84,20 @@ for (const factory of [http, plain_http, ws, multi]) {
       const text = '0,"0",\\0';
       await api.save.mutate([0, text, { toJSON: key => BigInt(key) + 9007199254740993n }, -0, 0.01, rounded]);
       assert.ok(sent[5].includes(`[0,${JSON.stringify(text)},9007199254740995,0,0.01,9.007199254740992e+15]`));
+
+      const foreign = runInNewContext(`({
+        rows: [Object(0), 9007199254740993n, Object(9007199254740992), Object(-9007199254740993n)],
+        custom: Object.assign(Object(Infinity), { toJSON(key) { return key; } }),
+        invalid: Object(Infinity),
+      })`);
+      for (const raw of [native, undefined]) {
+        JSON.rawJSON = raw;
+        const before = sent.length;
+        await assert.rejects(api.save.mutate({ toJSON: () => foreign.invalid }), error);
+        assert.equal(sent.length, before);
+        await api.save.mutate({ rows: foreign.rows, custom: foreign.custom });
+        assert.ok(sent[before].includes('{"rows":[0,9007199254740993,9.007199254740992e+15,-9007199254740993],"custom":"custom"}'));
+      }
     } finally {
       JSON.rawJSON = native;
     }
