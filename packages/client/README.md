@@ -32,3 +32,7 @@ Only the tagged option carries cancellation. An ordinary argument such as `{ sig
 An already-aborted signal prevents dispatch. A default abort rejects with `AbortError`. Cancellation ends the client's wait; once a request has been sent, **the server may still execute it**, including mutation side effects. Cancel a subscription with its returned unsubscribe function. To shut down the whole `ws` or `multi` transport and stop retries, call `close()` on the transport you passed to `build_client`.
 
 If you decorate a `ws()` or `multi()` transport, subscription setup calls your `mutate` override and manual unsubscribe calls your `query` override. Forward the original payload or use object spread when changing its fields (for example, `{ ...payload, params }`). This preserves the local subscription routing metadata, which is never serialized to JSON.
+
+If you wrap the low-level `subscribe` method as well, forward its trailing arguments. They associate each handler with its acknowledgement and deliver disconnect errors.
+
+Custom WebSocket peers must send the setup reply containing the subscription ID **before** sending any items or the close notification. The client buffers notifications from acknowledgement until the handler registers. It discards frames for unknown or retired IDs, including out-of-order items before the first acknowledgement. Before acknowledging a reused ID, the peer must stop the old producer and send or discard its remaining frames: frames sent after that acknowledgement belong to the new stream.

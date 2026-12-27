@@ -1,34 +1,42 @@
-import type { RpcSubscriptionMessage } from "../jsonrpc";
+import type { RpcSubscriptionMessage, SubscriptionScope } from "../jsonrpc";
 
 type SubscriptionHandler = (value: unknown) => void;
-type Subscription = { queue: unknown[]; handler?: SubscriptionHandler; on_disconnect?: (error: Error) => void };
+type Subscription = {
+  id: string | number;
+  queue: unknown[];
+  handler?: SubscriptionHandler;
+  on_disconnect?: (error: Error) => void;
+};
 
 /**
  * Collects incoming messages until a handler is registered for them. Once a handler is
  * registered, all previous messages will be replayed.
  */
 export function create_subscription_manager() {
-  // A retired ID has no handler or payload queue. Only a new setup acknowledgement
-  // (or explicit registration) may open that ID again on this connection.
-  const subscriptions = new Map<string | number, Subscription | null>();
+  // Only acknowledgement (or explicit registration) opens an ID. Notifications
+  // never allocate slots, so ignoring retired IDs needs no connection-long history.
+  const subscriptions = new Map<string | number, Subscription>();
+  const owners = new WeakMap<SubscriptionScope, Subscription>();
+  let closed = false;
 
-  function get_subscription(id: string | number): Subscription {
-    let subscription = subscriptions.get(id);
-    if (!subscription) {
-      subscription = { queue: [] };
-      subscriptions.set(id, subscription);
-    }
-
+  function open(id: string | number): Subscription {
+    const subscription = { id, queue: [] };
+    subscriptions.set(id, subscription);
     return subscription;
   }
 
   return {
-    acknowledge: get_subscription,
+    acknowledge: (id: string | number, scope: SubscriptionScope) => owners.set(scope, open(id)),
+    can_unsubscribe: (scope: SubscriptionScope) => {
+      const owner = owners.get(scope);
+      if (!owner) return false;
+      const current = subscriptions.get(owner.id);
+      return !current || current === owner;
+    },
     /** Handle an incoming message */
     handle: (message: RpcSubscriptionMessage<unknown>) => {
-      if (subscriptions.get(message.id) === null) return;
-      // Fetch the subscription (creating it if it doesn't exist)
-      const subscription = get_subscription(message.id);
+      const subscription = subscriptions.get(message.id);
+      if (!subscription) return;
 
       // If the handler doesn't exist, save it for later
       if (!subscription.handler) {
@@ -41,13 +49,20 @@ export function create_subscription_manager() {
     },
 
     /** Register a handler for when new data arrives for a given subscription. */
-    register: (id: string | number, handler: SubscriptionHandler, on_disconnect?: (error: Error) => void) => {
-      const subscription = get_subscription(id);
+    register: (
+      id: string | number,
+      handler: SubscriptionHandler = () => {},
+      on_disconnect?: (error: Error) => void,
+      scope?: SubscriptionScope,
+    ) => {
+      const subscription = scope ? owners.get(scope) : (subscriptions.get(id) ?? open(id));
+      if (!subscription || subscription.id !== id)
+        throw new Error("Subscription ID does not match its acknowledgement");
 
       // Make sure the handler won't be over written
       if (subscription.handler) {
         console.error(`attempted to subscribe to a subscription multiple times (subscription ID: ${id})`);
-        return;
+        return () => {};
       }
 
       // Save the handler
@@ -56,20 +71,21 @@ export function create_subscription_manager() {
 
       // Empty out anything that's currently in the queue
       for (const value of subscription.queue) {
-        if (subscriptions.get(id) !== subscription) break;
+        if (closed) break;
         handler(value);
       }
       subscription.queue = [];
-    },
-
-    /** Remove the given subscription. */
-    remove: (id: string | number) => {
-      subscriptions.set(id, null);
+      return () => {
+        if (subscriptions.get(id) === subscription) subscriptions.delete(id);
+        subscription.handler = undefined;
+        subscription.on_disconnect = undefined;
+      };
     },
     clear: (error?: Error) => {
+      closed = true;
       if (error) {
         for (const subscription of subscriptions.values()) {
-          if (subscription?.on_disconnect) {
+          if (subscription.on_disconnect) {
             const notify = subscription.on_disconnect;
             queueMicrotask(() => notify(error));
           }

@@ -90,14 +90,18 @@ test('a rejected subscription delivers an Error with the JSON-RPC rejection as i
   transport.close();
 });
 
-test('closing inside a subscriber stops buffered and later notifications', (t) => {
+test('closing inside a subscriber stops buffered and later notifications', async (t) => {
   const fixture = sockets(t);
   const transport = ws('ws://example.test', fixture);
-  const notify = result => fixture.instances[0].message({ params: { subscription: 'stream', result } });
+  const [peer] = fixture.instances;
+  peer.dispatchEvent(new Event('open'));
+  const seen = [];
+  build_client(transport).watch.subscribe(value => { seen.push(value); transport.close(); });
+  peer.message({ id: peer.sent[0].id, result: 'stream' });
+  const notify = result => peer.message({ params: { subscription: 'stream', result } });
   notify(1);
   notify(2);
-  const seen = [];
-  transport.subscribe('stream', value => { seen.push(value); transport.close(); });
+  await new Promise(setImmediate);
   notify(3);
   assert.deepEqual(seen, [1]);
 });

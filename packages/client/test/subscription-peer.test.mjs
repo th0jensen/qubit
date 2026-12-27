@@ -50,7 +50,7 @@ for (const factory of [ws, multi]) {
     assert.equal(methods.filter(m => m === 'watch').length, 4);
   });
 
-  test(`${factory.name}: decorated calls, early items and ID reuse on one connection`, { timeout: 5000 }, async t => {
+  test(`${factory.name}: decorated calls discard out-of-order pre-ack items and buffer post-ack items on ID reuse`, { timeout: 5000 }, async t => {
     const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await once(peer, 'listening');
     const transport = factory(`http://127.0.0.1:${peer.address().port}`);
@@ -68,9 +68,10 @@ for (const factory of [ws, multi]) {
         send({ id, result: true });
         retired.resolve();
       } else {
-        if (params[0] === 'first') item('early');
+        if (params[0] === 'first') item('out of order');
         if (params[0] === 'second') item('still retired');
         send({ id, result: 7 });
+        item('early');
         item(params[0]);
       }
     });
@@ -93,10 +94,77 @@ for (const factory of [ws, multi]) {
         on_data(value) { seen.push(value); if (value === label) ready.resolve(); },
       });
       await ready.promise;
-      assert.deepEqual(seen, label === 'first' ? ['early', label] : [label]);
+      assert.deepEqual(seen, ['early', label]);
       if (label === 'first') { stop(); await retired.promise; }
     }
     assert.deepEqual(decorated, ['watch', 'watch_unsub', 'watch']);
     assert.deepEqual(frames, [['watch', 'first', 'decorated'], ['watch_unsub', 7], ['watch', 'second', 'decorated']]);
   });
 }
+
+for (const manual of [false, true]) test(`delayed ${manual ? 'cancellation' : 'registration'} cannot claim a later acknowledgement of the same ID`, { timeout: 5000 }, async t => {
+  const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(peer, 'listening');
+  const transport = ws(`http://127.0.0.1:${peer.address().port}`);
+  t.after(() => { transport.close(); for (const s of peer.clients) s.terminate(); peer.close(); });
+  const [socket] = await once(peer, 'connection');
+  const send = frame => socket.send(JSON.stringify({ jsonrpc: '2.0', ...frame }));
+  const item = result => send({ params: { subscription: 7, result } });
+  const methods = [];
+  socket.on('message', raw => {
+    const { id, method, params: [label] } = JSON.parse(raw);
+    methods.push(method);
+    if (method !== 'watch') return send({ id, result: true });
+    send({ id, result: 7 }); item(label);
+    if (label === 'old') item({ close_stream: 7, count: 1 });
+  });
+  const resume = Promise.withResolvers(), acknowledged = Promise.withResolvers();
+  const api = commonjs.build_client({ ...transport, async mutate(id, payload) {
+    const reply = await transport.mutate(id, payload);
+    if (payload.params[0] === 'old') { acknowledged.resolve(); await resume.promise; }
+    return reply;
+  } });
+  const old = [], fresh = [], ended = Promise.withResolvers(), ready = Promise.withResolvers();
+  const stop = api.watch.subscribe('old', { on_data: x => old.push(x), on_end: ended.resolve, on_error: ended.reject });
+  await acknowledged.promise;
+  const next = Promise.withResolvers();
+  api.watch.subscribe('fresh', x => { fresh.push(x); (x === 'fresh' ? ready : next).resolve(); });
+  await ready.promise;
+  if (manual) stop();
+  resume.resolve(); await ended.promise;
+  item('still live'); await next.promise;
+  await api.barrier.query();
+  assert.deepEqual(methods, ['watch', 'watch', 'barrier']);
+  assert.deepEqual(old, manual ? [] : ['old']);
+  assert.deepEqual(fresh, ['fresh', 'still live']);
+});
+
+test('10,000 completed subscriptions release their IDs on one open connection', { timeout: 30000 }, async t => {
+  const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(peer, 'listening');
+  // Inspect retained keys without adding a diagnostic API to the transport. Limit the
+  // instrumentation to maps allocated synchronously during construction, not the peer or test.
+  const maps = [], MapImpl = globalThis.Map;
+  let transport;
+  try {
+    globalThis.Map = class extends MapImpl { constructor(...args) { super(...args); maps.push(this); } };
+    transport = ws(`http://127.0.0.1:${peer.address().port}`);
+  } finally { globalThis.Map = MapImpl; }
+  t.after(() => { transport.close(); for (const s of peer.clients) s.terminate(); peer.close(); });
+  const [socket] = await once(peer, 'connection');
+  const send = frame => socket.send(JSON.stringify({ jsonrpc: '2.0', ...frame }));
+  socket.on('message', raw => {
+    const { id, params: [key] } = JSON.parse(raw);
+    send({ id, result: key });
+    send({ params: { subscription: key, result: { close_stream: key, count: 0 } } });
+  });
+  const api = commonjs.build_client(transport);
+  for (let start = 0; start < 10000; start += 100) {
+    await Promise.all(Array.from({ length: 100 }, (_, i) => new Promise((on_end, on_error) => {
+      api.watch.subscribe(`churn-${start + i}`, { on_end, on_error });
+    })));
+  }
+  assert.equal(socket.readyState, socket.OPEN);
+  const retained = maps.flatMap(map => [...map.keys()].filter(k => String(k).startsWith('churn-')));
+  assert.equal(retained.length, 0);
+});

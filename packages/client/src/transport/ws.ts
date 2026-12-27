@@ -42,7 +42,7 @@ export function ws(host: string, socket_options?: SocketOptions) {
         ? (response) => {
             if (response.type === "ok" && (typeof response.value === "number" || typeof response.value === "string")) {
               scope.owner = socket.connection();
-              subscriptions.acknowledge(response.value);
+              subscriptions.acknowledge(response.value, scope);
             }
           }
         : undefined,
@@ -58,6 +58,7 @@ export function ws(host: string, socket_options?: SocketOptions) {
       if (scope?.stopping && (!scope.owner || scope.owner !== socket.connection())) {
         throw new Error("WebSocket disconnected");
       }
+      if (scope?.stopping && !subscriptions.can_unsubscribe(scope)) throw new Error("Subscription ID was reused");
       if (!closed && !signal?.aborted) socket.send(wire_id, data);
     } catch (error) {
       requests.reject(wire_id, error);
@@ -69,11 +70,14 @@ export function ws(host: string, socket_options?: SocketOptions) {
     }
   };
 
-  const subscribe = (id: string | number, on_data?: (value: any) => void, on_disconnect?: (error: Error) => void) => {
+  const subscribe = (
+    id: string | number,
+    on_data?: (value: any) => void,
+    on_disconnect?: (error: Error) => void,
+    scope?: SubscriptionScope,
+  ) => {
     if (closed) throw closed;
-    const owner = subscriptions;
-    if (on_data) owner.register(id, on_data, on_disconnect);
-    return () => owner.remove(id);
+    return subscriptions.register(id, on_data, on_disconnect, scope);
   };
 
   return {
@@ -94,7 +98,7 @@ export function ws(host: string, socket_options?: SocketOptions) {
         subscribe: (id, on_data, on_disconnect) => {
           if (!scope.owner || scope.owner !== socket.connection()) throw new Error("WebSocket disconnected");
           if (!this.subscribe) throw new Error("Transport does not support subscriptions");
-          return this.subscribe(id, on_data, on_disconnect);
+          return this.subscribe(id, on_data, on_disconnect, scope);
         },
         query: (id, payload, signal) => {
           scope.stopping = true;

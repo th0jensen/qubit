@@ -1,4 +1,4 @@
-import type { RpcRequest, RpcResponse } from "../jsonrpc";
+import type { RpcRequest, RpcResponse, SubscriptionScope } from "../jsonrpc";
 
 export { ws } from "./ws";
 export { http, type HttpOptions } from "./http";
@@ -32,5 +32,6 @@ export type Transport = {
     id: string | number,
     on_data?: (value: any) => void,
     on_disconnect?: (error: Error) => void,
+    scope?: SubscriptionScope,
   ) => () => void;
 };
