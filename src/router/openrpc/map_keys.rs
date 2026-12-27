@@ -23,11 +23,81 @@ impl<T: ?Sized + JsonSchema> JsonSchema for FlattenedField<T> {
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
         let mut schema = T::_schemars_private_non_optional_json_schema(generator);
         apply(&mut schema, &T::schema_id(), true);
+        // Schemars extends `properties` destructively. Keep each flattened
+        // record separate until the enclosing record has all its direct fields.
+        if let Some(fields) = generator
+            .transforms_mut()
+            .find_map(|t| t.downcast_mut::<WireFields>())
+            && let Some(properties) = schema.remove("properties")
+        {
+            fields.next += 1;
+            schema.insert(format!("{FLATTENED}{}", fields.next), properties);
+        }
         schema
     }
 
     fn _schemars_private_is_option() -> bool {
         T::_schemars_private_is_option()
+    }
+}
+
+const FLATTENED: &str = "x-qubit-flattened-properties-";
+
+#[derive(Clone, Default)]
+pub(super) struct WireFields {
+    next: usize,
+    duplicate: Option<String>,
+    result_refs: BTreeMap<String, String>,
+}
+
+impl Transform for WireFields {
+    fn transform(&mut self, schema: &mut Schema) {
+        if let Some(Value::String(id)) = schema.remove(RESULT_ID)
+            && let Some(reference) = schema.get("$ref").and_then(Value::as_str)
+        {
+            self.result_refs.insert(reference.to_owned(), id);
+        }
+        let Some(obj) = schema.as_object_mut() else {
+            return;
+        };
+        // A manually derived JsonSchema may already have merged its properties.
+        if let Some(Value::Array(required)) = obj.get("required") {
+            let mut seen = BTreeSet::new();
+            if let Some(key) = required
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|key| !seen.insert(*key))
+            {
+                self.duplicate = Some(key.to_owned());
+                return;
+            }
+        }
+        let groups = obj
+            .keys()
+            .filter(|k| {
+                k.strip_prefix(FLATTENED)
+                    .and_then(|id| id.parse::<usize>().ok())
+                    .is_some_and(|id| (1..=self.next).contains(&id))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for group in groups {
+            let Some(Value::Object(fields)) = obj.remove(&group) else {
+                continue;
+            };
+            let properties = obj
+                .entry("properties")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .unwrap();
+            for (key, value) in fields {
+                if properties.insert(key.clone(), value).is_some() {
+                    self.duplicate = Some(key);
+                    return;
+                }
+            }
+        }
+        schemars::transform::transform_subschemas(self, schema);
     }
 }
 
@@ -181,22 +251,8 @@ impl Transform for NewtypeKeys {
     }
 }
 
-#[derive(Default)]
-pub(super) struct ResultRefs(BTreeMap<String, String>);
-
-impl Transform for ResultRefs {
-    fn transform(&mut self, schema: &mut Schema) {
-        if let Some(Value::String(id)) = schema.remove(RESULT_ID)
-            && let Some(reference) = schema.get("$ref").and_then(Value::as_str)
-        {
-            self.0.insert(reference.to_owned(), id);
-        }
-        schemars::transform::transform_subschemas(self, schema);
-    }
-}
-
-impl ResultRefs {
-    pub(super) fn resolve(mut self, generator: &mut SchemaGenerator) -> std::io::Result<()> {
+impl WireFields {
+    pub(super) fn resolve(generator: &mut SchemaGenerator) -> std::io::Result<()> {
         // Keep Schemars' original URI fragments (including escaped names)
         // until all nested Result references have been followed.
         let mut document = schemars::json_schema!({});
@@ -204,9 +260,21 @@ impl ResultRefs {
             "definitions".into(),
             Value::Object(generator.take_definitions(false)),
         );
-        self.transform(&mut document);
+        let fields = generator
+            .transforms_mut()
+            .find_map(|t| t.downcast_mut::<Self>())
+            .expect("OpenRPC wire fields transform");
+        fields.transform(&mut document);
+        if let Some(key) = fields.duplicate.take() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "duplicate field `{key}` in OpenRPC schema; rename the field or remove #[serde(flatten)]"
+                ),
+            ));
+        }
         let mut resolved = BTreeSet::new();
-        while let Some((reference, id)) = self.0.pop_first() {
+        while let Some((reference, id)) = fields.result_refs.pop_first() {
             if !resolved.insert(reference.clone()) {
                 continue;
             }
@@ -217,7 +285,7 @@ impl ResultRefs {
                     std::io::Error::other(format!("missing Result definition: {reference}"))
                 })?;
             apply(target, &id, false);
-            self.transform(target);
+            fields.transform(target);
         }
         if let Some(Value::Object(defs)) = document.remove("definitions") {
             *generator.definitions_mut() = defs;

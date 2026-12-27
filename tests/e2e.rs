@@ -465,6 +465,99 @@ async fn rpc_registration_does_not_render_typescript() {
     assert_eq!(module.call::<_, u32>("read", [0u32; 0]).await.unwrap(), 42);
 }
 
+#[qubit::rpc_type]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+struct InnerRecord {
+    #[serde(rename = "n")]
+    number: u32,
+}
+
+#[qubit::rpc_type]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+struct NestedRecord {
+    label: String,
+    #[serde(flatten)]
+    inner: InnerRecord,
+}
+
+#[test]
+fn flattened_record_names_must_be_unique() {
+    #[qubit::rpc_type]
+    #[derive(Clone, serde::Deserialize, serde::Serialize)]
+    struct Outer {
+        n: String,
+        #[serde(flatten)]
+        child: NestedRecord,
+    }
+    #[qubit::rpc_type]
+    #[derive(Clone, serde::Deserialize, serde::Serialize)]
+    struct Siblings {
+        #[serde(flatten)]
+        first: NestedRecord,
+        #[serde(flatten)]
+        second: InnerRecord,
+    }
+    #[qubit::rpc_type]
+    #[derive(Clone, serde::Deserialize, serde::Serialize)]
+    struct Optional {
+        #[serde(flatten)]
+        inner: InnerRecord,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        n: Option<u32>,
+    }
+    #[qubit::handler(query)]
+    fn optional(_ctx: (), _input: Optional) {}
+    #[qubit::handler(query)]
+    fn receive(_ctx: (), _input: Outer) {}
+    #[qubit::handler(query)]
+    fn send() -> Siblings {
+        unreachable!()
+    }
+    #[qubit::handler(query)]
+    fn echo(_ctx: (), input: NestedRecord) -> NestedRecord {
+        input
+    }
+
+    #[cfg(feature = "openrpc")]
+    {
+        use serde_json::json;
+        let doc = qubit::handlers!(echo).openrpc("Records", "1").unwrap();
+        let method = &doc["methods"][0];
+        for schema in [&method["params"][0]["schema"], &method["result"]["schema"]] {
+            let validator =
+                jsonschema::draft7::new(&json!({"components":doc["components"], "allOf":[schema]}))
+                    .unwrap();
+            assert!(validator.is_valid(&json!({"label":"ok","n":7})));
+            assert!(!validator.is_valid(&json!({"label":"ok","n":"seven"})));
+        }
+    }
+    let path = std::env::temp_dir().join(format!("qubit-record-{}.ts", std::process::id()));
+    qubit::handlers!(echo)
+        .as_codegen()
+        .write_type(&path, TypeScript::new())
+        .unwrap();
+    let previous = std::fs::read(&path).unwrap();
+    for router in [
+        qubit::handlers!(receive),
+        qubit::handlers!(send),
+        qubit::handlers!(optional),
+    ] {
+        #[cfg(feature = "openrpc")]
+        let schema = router.openrpc("Records", "1");
+        let bindings = router.as_codegen().write_type(&path, TypeScript::new());
+        for error in [
+            bindings.unwrap_err(),
+            #[cfg(feature = "openrpc")]
+            schema.unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            assert!(error.to_string().contains("`n`"), "{error}");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), previous);
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
 #[tokio::test]
 async fn optional_flatten_dispatches_without_typescript_bindings() {
     use axum::{
@@ -1763,6 +1856,7 @@ fn strict_map_bindings() {
         .handler(tagged)
         .handler(totals)
         .handler(flags)
+        .with_type::<NestedRecord>()
         .with_type::<ScalarKeys>()
         .with_type::<Keyed>()
         .with_type::<Scoped<String>>()
@@ -1794,6 +1888,10 @@ fn strict_map_bindings() {
             import { build_client, http, plain_http } from "../packages/client/dist/index.js";
             const rpc = build_client<QubitServer>(http("/rpc"));
             const plain = build_client<QubitServer>(plain_http("/plain"));
+            const nestedRecord: NestedRecord = { label: 'ok', n: 7 };
+            nestedRecord.n.toFixed();
+            // @ts-expect-error The flattened number is required.
+            const incomplete: NestedRecord = { label: 'missing' };
             const reply = await rpc.tagged.query({ value: 7 });
             const tag: 'wire-name' = reply.kind;
             const plainReply: ValidName = await plain.tagged.query({ value: 7 });

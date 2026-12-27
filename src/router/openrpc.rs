@@ -1,8 +1,6 @@
 use std::{collections::BTreeMap, io};
 
-use schemars::{
-    JsonSchema, Schema, SchemaGenerator, generate::SchemaSettings, transform::Transform,
-};
+use schemars::{JsonSchema, Schema, SchemaGenerator, generate::SchemaSettings};
 use serde_json::{Value, json};
 
 use super::*;
@@ -10,7 +8,7 @@ use crate::handler::response::ResponseValue;
 
 mod map_keys;
 pub use map_keys::{FlattenedField, NewtypeField, map_keys};
-use map_keys::{NewtypeKeys, ResultRefs};
+use map_keys::{NewtypeKeys, WireFields};
 
 fn wire_schema<T: ?Sized + JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
     let mut schema = generator.subschema_for::<T>();
@@ -92,6 +90,8 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
         // Serde can give the same Rust type different input and output shapes.
         // Keep two namespaces, with references rooted at the OpenRPC document.
         let settings = SchemaSettings::draft07()
+            // Restore flattened properties before Draft 7 rewrites their tuples and refs.
+            .with(|s| s.transforms.insert(0, Box::new(WireFields::default())))
             .with_transform(NewtypeKeys::default())
             .with_transform(schemars::transform::RecursiveTransform(integer_bounds));
         let mut input = settings
@@ -104,8 +104,6 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
             .into_generator();
         let mut methods = Vec::new();
         let mut missing = Vec::new();
-        let mut input_refs = ResultRefs::default();
-        let mut output_refs = ResultRefs::default();
         // Qubit allocates JavaScript-safe integer IDs per socket.
         let id = json!({"type":"integer", "minimum":0, "maximum":9007199254740991_u64});
         for (name, (call, method)) in entries {
@@ -119,7 +117,7 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                     "result":{"name":"removed","schema":{"type":"boolean"}},"x-qubit-transport":"websocket"}));
                 continue;
             }
-            let tuple = schema(&mut input, method.params, &mut input_refs);
+            let tuple = schema(&mut input, method.params);
             let items = tuple
                 .get("items")
                 .and_then(Value::as_array)
@@ -137,7 +135,7 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                 .zip(items)
                 .map(|(name, schema)| json!({"name": name, "required": true, "schema": schema}))
                 .collect();
-            let result = schema(&mut output, method.result, &mut output_refs);
+            let result = schema(&mut output, method.result);
             let mut entry = json!({
                 "name": name, "paramStructure": "by-position", "params": params,
                 "result": {"name": "result", "schema": result}
@@ -173,11 +171,8 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
             methods.push(entry);
         }
         let mut schemas = BTreeMap::new();
-        for (prefix, mut generator, refs) in [
-            ("Input", input, input_refs),
-            ("Output", output, output_refs),
-        ] {
-            refs.resolve(&mut generator)?;
+        for (prefix, mut generator) in [("Input", input), ("Output", output)] {
+            WireFields::resolve(&mut generator)?;
             for (name, mut schema) in generator.take_definitions(true) {
                 let name = format!("{prefix}{name}");
                 // A shared custom title would collapse distinct input/output models on dereference.
@@ -271,13 +266,8 @@ impl schemars::transform::Transform for ComponentRefs {
     }
 }
 
-fn schema(
-    generator: &mut SchemaGenerator,
-    make: fn(&mut SchemaGenerator) -> Schema,
-    refs: &mut ResultRefs,
-) -> Value {
+fn schema(generator: &mut SchemaGenerator, make: fn(&mut SchemaGenerator) -> Schema) -> Value {
     let mut schema = make(generator);
-    refs.transform(&mut schema);
     for transform in generator.transforms_mut() {
         transform.transform(&mut schema);
     }

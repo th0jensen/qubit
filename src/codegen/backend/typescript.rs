@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Write},
 };
 
@@ -201,6 +201,7 @@ impl<W: Write> Backend<W> for TypeScript {
         }
         for (id, (name, body, source)) in &codegen.dependent_types.definitions {
             register(name.identifier(), *source)?;
+            validate_record_names(name.identifier(), body)?;
             // Only built-ins can be reached through globalThis. A local alias
             // hidden by a type parameter needs a different parameter name.
             for param in name.parameters() {
@@ -319,18 +320,7 @@ fn resolve_alias<'a>(mut ty: &'a str, aliases: &BTreeMap<&str, &'a str>) -> &'a 
     ty
 }
 
-// TypeScript applies every index signature covering a key, regardless of
-// which flattened map supplied it on the wire.
-fn validate_flattened_maps(
-    name: &str,
-    body: &str,
-    aliases: &BTreeMap<&str, &str>,
-) -> io::Result<()> {
-    if !body.contains(MAP_PREFIX) || !body.contains(" & ") {
-        return Ok(());
-    }
-
-    // Follow each intersection independently, including ones inside objects.
+fn record_ranges(body: &str) -> BTreeMap<usize, usize> {
     let mut stack = Vec::new();
     let mut records = BTreeMap::new();
     for (i, ch) in code_chars(body) {
@@ -344,6 +334,79 @@ fn validate_flattened_maps(
             _ => {}
         }
     }
+    records
+}
+
+fn record_fields(record: &str) -> impl Iterator<Item = (&str, &str)> {
+    top_level_parts(&record[1..record.len() - 1], ',').filter_map(|member| {
+        let mut parts = top_level_parts(member, ':');
+        let field = parts.next()?.trim_end_matches('?');
+        let (start, _) = code_chars(field)
+            .find(|&(i, ch)| !ch.is_whitespace() && !field[i..].starts_with("/*"))?;
+        Some((&field[start..], parts.next()?))
+    })
+}
+
+fn validate_record_names(name: &str, body: &str) -> io::Result<()> {
+    // ts-rs merges flattened records into a single object literal. An intervening
+    // map leaves an intersection instead; both sides still share the same keys.
+    let mut records = record_ranges(body);
+    while let Some((start, end)) = records.pop_first() {
+        let mut names = BTreeSet::new();
+        let mut record = &body[start..end];
+        let mut cursor = end;
+        loop {
+            if !record.starts_with(MAP_PREFIX) {
+                for (field, _) in record_fields(record) {
+                    let field = field
+                        .strip_prefix('"')
+                        .and_then(|s| s.strip_suffix('"'))
+                        .unwrap_or(field);
+                    if !names.insert(field) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!(
+                                "duplicate field `{field}` in `{name}`; rename the field or remove #[serde(flatten)]"
+                            ),
+                        ));
+                    }
+                }
+            }
+            let Some((next, last)) = next_record(body, cursor, &records) else {
+                break;
+            };
+            records.remove(&next);
+            record = &body[next..last];
+            cursor = last;
+        }
+    }
+    Ok(())
+}
+
+fn next_record(
+    body: &str,
+    cursor: usize,
+    records: &BTreeMap<usize, usize>,
+) -> Option<(usize, usize)> {
+    let rest = body[cursor..]
+        .strip_prefix(')')
+        .unwrap_or(&body[cursor..])
+        .strip_prefix(" & ")?;
+    let next = body.len() - rest.strip_prefix('(').unwrap_or(rest).len();
+    Some((next, *records.get(&next)?))
+}
+
+// TypeScript applies every index signature covering a key, regardless of
+// which flattened map supplied it on the wire.
+fn validate_flattened_maps(
+    name: &str,
+    body: &str,
+    aliases: &BTreeMap<&str, &str>,
+) -> io::Result<()> {
+    if !body.contains(MAP_PREFIX) || !body.contains(" & ") {
+        return Ok(());
+    }
+    let records = record_ranges(body);
     let index = |start: usize, end: usize| {
         let inner = body[start..end]
             .strip_prefix(MAP_PREFIX)?
@@ -387,15 +450,7 @@ fn validate_flattened_maps(
     for (&start, &end) in &records {
         let left = index(start, end);
         let mut cursor = end;
-        while let Some(rest) = body[cursor..]
-            .strip_prefix(')')
-            .unwrap_or(&body[cursor..])
-            .strip_prefix(" & ")
-        {
-            let next = body.len() - rest.strip_prefix('(').unwrap_or(rest).len();
-            let Some(&last) = records.get(&next) else {
-                break;
-            };
+        while let Some((next, last)) = next_record(body, cursor, &records) {
             cursor = last;
             let (record, domain, value) = match (left, index(next, last)) {
                 (Some((a, first)), Some((b, second))) => {
@@ -417,17 +472,8 @@ fn validate_flattened_maps(
                 _ => continue,
             };
 
-            for member in top_level_parts(&record[1..record.len() - 1], ',') {
-                let mut parts = top_level_parts(member, ':');
-                let (Some(field), Some(ty)) = (parts.next(), parts.next()) else {
-                    continue;
-                };
+            for (field, ty) in record_fields(record) {
                 // Compare a JSON key literal, not a TS identifier or an optional marker.
-                let field = field.trim_end_matches('?');
-                let start = code_chars(field)
-                    .find(|&(i, ch)| !ch.is_whitespace() && !field[i..].starts_with("/*"))
-                    .map_or(0, |(i, _)| i);
-                let field = &field[start..];
                 let quoted;
                 let key = if field.starts_with('"') {
                     field
