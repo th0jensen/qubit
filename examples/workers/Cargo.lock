@@ -705,6 +705,7 @@ version = "1.0.0-beta.1"
 dependencies = [
  "proc-macro2",
  "quote",
+ "serde_json",
  "syn 2.0.119",
  "thiserror",
  "ts-rs-macros 11.1.0",
