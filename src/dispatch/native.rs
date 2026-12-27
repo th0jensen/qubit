@@ -59,11 +59,24 @@ impl Dispatch {
         &self,
         data: &[u8],
         streams: &mut Vec<tokio::sync::mpsc::Receiver<Box<RawValue>>>,
+        overloaded: bool,
     ) -> MethodResponse {
         let mut entry = async |data: &[u8], batch: bool| {
             if batch && !data.starts_with(b"{") {
                 MethodResponse::error(Id::Null, ErrorCode::InvalidRequest)
             } else if let Ok(call) = serde_json::from_slice::<super::Call>(data) {
+                // Only the synchronous unsubscribe callback may run on the reader.
+                if overloaded
+                    && !matches!(
+                        self.methods.method(&call.method),
+                        Some(jsonrpsee::MethodCallback::Unsubscription(_))
+                    )
+                {
+                    return match call.id {
+                        Some(id) => MethodResponse::error(id, ErrorCode::ServerIsBusy),
+                        None => MethodResponse::notification(),
+                    };
+                }
                 // Only an absent id denotes a notification. A present null still needs a reply.
                 if call.id.is_some() {
                     if batch
@@ -147,6 +160,7 @@ pub(crate) async fn serve(
     guard: ConnectionGuard,
     conn: ConnectionId,
     stop: StopHandle,
+    max_ws_in_flight: usize,
 ) -> Result<HttpResponse, Infallible> {
     let Some(permit) = guard.try_acquire() else {
         return Ok(response::too_many_requests());
@@ -193,10 +207,10 @@ pub(crate) async fn serve(
             let dispatch = Arc::new(dispatch);
             // Track accepted calls separately from open subscription sinks. On shutdown
             // they may still have replies to send, even after we stop reading new requests.
-            let (pending, mut finished) = tokio::sync::mpsc::channel::<()>(1);
+            let (pending, mut finished) = tokio::sync::mpsc::channel::<()>(max_ws_in_flight);
             // A disconnect can end the writer before an accepted call finishes.
             // Keep stopped() waiting for each call even after `finished` is dropped.
-            let pending = (pending, stop.clone());
+            let call_stop = stop.clone();
             // Keep an in-progress frame read alive when switching to shutdown mode.
             let messages = futures::stream::unfold(receiver, |mut receiver| async move {
                 let mut data = Vec::new();
@@ -221,13 +235,22 @@ pub(crate) async fn serve(
                         }
                         _ => break,
                     };
+                    // Reserve before spawning. Waiting here would prevent the reader
+                    // from seeing unsubscribe and disconnect while all slots are held.
+                    let Ok(slot) = pending.clone().try_reserve_owned() else {
+                        let reply = dispatch.message(&data, &mut Vec::new(), true).await;
+                        if !reply.is_notification() && sink.send(reply.into_json()).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    };
                     let dispatch = dispatch.clone();
                     let sink = sink.clone();
-                    let pending = pending.clone();
+                    let pending = (slot, call_stop.clone());
                     tokio::spawn(async move {
                         let _pending = pending;
                         let mut streams = Vec::new();
-                        let reply = dispatch.message(&data, &mut streams).await;
+                        let reply = dispatch.message(&data, &mut streams, false).await;
                         // Standalone subscriptions send their own handshake.
                         let batch = reply.is_batch();
                         if reply.is_method_call() || batch {
@@ -313,7 +336,7 @@ pub(crate) async fn serve(
     let (parts, body) = req.into_parts();
     Ok(match read_body(&parts.headers, body, LIMIT).await {
         Ok((bytes, _)) => {
-            let reply = dispatch.message(&bytes, &mut Vec::new()).await;
+            let reply = dispatch.message(&bytes, &mut Vec::new(), false).await;
             if reply.is_notification() {
                 let mut ack = HttpResponse::new(HttpBody::empty());
                 *ack.status_mut() = http::StatusCode::NO_CONTENT;

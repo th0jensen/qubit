@@ -14,6 +14,8 @@ pub struct RpcModule<Ctx> {
     module: JsonRpseeModule<Ctx>,
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     max_connections: usize,
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    max_ws_in_flight: usize,
 }
 
 impl<Ctx> RpcModule<Ctx> {
@@ -23,6 +25,8 @@ impl<Ctx> RpcModule<Ctx> {
             module: JsonRpseeModule::new(ctx),
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             max_connections: 100,
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            max_ws_in_flight: 64,
         }
     }
 
@@ -44,6 +48,19 @@ impl<Ctx> RpcModule<Ctx> {
     pub fn with_max_connections(mut self, max: usize) -> Self {
         assert!(max <= tokio::sync::Semaphore::MAX_PERMITS);
         self.max_connections = max;
+        self
+    }
+
+    /// Limit concurrent messages per native WebSocket (default: 64). A batch
+    /// runs sequentially in one slot. Open streams don't hold a slot after setup.
+    /// At capacity, unsubscribe still runs. Other requests receive `-32009`
+    /// and other notifications are dropped without executing.
+    ///
+    /// # Panics
+    /// Panics if `max` is zero or exceeds [`tokio::sync::Semaphore::MAX_PERMITS`].
+    pub fn with_max_ws_in_flight(mut self, max: usize) -> Self {
+        assert!((1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&max));
+        self.max_ws_in_flight = max;
         self
     }
 
@@ -76,6 +93,7 @@ impl<Ctx> RpcModule<Ctx> {
                 connections.clone(),
                 jsonrpsee::ConnectionId(next_id.fetch_add(1, Ordering::Relaxed)),
                 stop.clone(),
+                self.max_ws_in_flight,
             )
         });
         (service, server_handle)

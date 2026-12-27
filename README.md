@@ -116,6 +116,12 @@ asks Qubit to close open WebSockets. Dropping an individual service clone has no
 For tests that need to wait for cleanup, clone `handle` before creating the guard and await
 `handle.stopped()` after the guard and all service clones have dropped.
 
+Each native WebSocket accepts up to 64 messages in flight. Set
+`router.as_rpc(ctx).with_max_ws_in_flight(8).into_service()` to use eight per socket.
+A batch runs sequentially in one slot. An open subscription releases its slot after setup.
+At capacity, unsubscribe still runs. Other requests receive `-32009` with their original
+IDs, including inside batches. Other notifications are dropped without running or replying.
+
 ## Derive TypeScript types (checkout)
 
 Use Qubit’s re-export to derive `TS` without adding `ts-rs` to your `Cargo.toml`:

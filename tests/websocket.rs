@@ -150,6 +150,117 @@ async fn native_subscription_lifetime(#[case] setup: bool, #[case] end: End) {
 }
 
 #[tokio::test]
+async fn websocket_overload_preserves_ids_and_allows_cleanup() {
+    use serde_json::{Value, json};
+    use std::{sync::Arc, time::Duration};
+    use tokio::sync::Notify;
+    use tokio_util::compat::TokioAsyncReadCompatExt;
+
+    #[derive(Default)]
+    struct State {
+        started: Notify,
+        release: Notify,
+        calls: AtomicU32,
+    }
+    #[qubit::handler(query)]
+    async fn hold(state: Arc<State>) -> u32 {
+        state.started.notify_one();
+        state.release.notified().await;
+        17
+    }
+    #[qubit::handler(mutation)]
+    fn bump(state: Arc<State>) -> u32 {
+        state.calls.fetch_add(1, Ordering::SeqCst) + 1
+    }
+    #[qubit::handler(subscription)]
+    fn idle(_state: Arc<State>) -> impl futures::Stream<Item = u32> {
+        futures::stream::pending()
+    }
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let state = Arc::new(State::default());
+        let (service, _handle) = Router::new()
+            .handler(hold)
+            .handler(bump)
+            .handler(idle)
+            .as_rpc(state.clone())
+            .with_max_ws_in_flight(1)
+            .into_service();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new().fallback_service(service);
+        let server = tokio::spawn(axum::serve(listener, app).into_future());
+        let host = addr.to_string();
+        let connect = async || {
+            let socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let mut client = soketto::handshake::Client::new(socket.compat(), &host, "/");
+            client.handshake().await.unwrap();
+            client.into_builder().finish()
+        };
+        let (mut tx, mut rx) = connect().await;
+        let mut send = async |frame: Value| {
+            tx.send_text(&frame.to_string()).await.unwrap();
+            tx.flush().await.unwrap();
+        };
+        let mut receive = async || {
+            let mut buf = vec![];
+            rx.receive_data(&mut buf).await.unwrap();
+            serde_json::from_slice::<Value>(&buf).unwrap()
+        };
+        send(json!({"jsonrpc":"2.0","method":"idle","id":1})).await;
+        let sub = receive().await["result"].as_u64().unwrap();
+        send(json!([
+            {"jsonrpc":"2.0","method":"hold","id":2},
+            {"jsonrpc":"2.0","method":"bump","id":3}
+        ]))
+        .await;
+        state.started.notified().await;
+        send(json!({"jsonrpc":"2.0","method":"bump"})).await;
+        let request = json!({"jsonrpc":"2.0","method":"bump","id":"busy"});
+        send(request.clone()).await;
+        let error = receive().await;
+        assert_eq!(error["id"], "busy");
+        assert_eq!(error["error"]["code"], -32009);
+        send(json!([
+            {"jsonrpc":"2.0","method":"bump","id":null},
+            {"jsonrpc":"2.0","method":"bump"},
+            {"jsonrpc":"2.0","method":"idle_unsub","params":[sub],"id":4},
+            {"jsonrpc":"2.0","method":"idle","id":5}
+        ]))
+        .await;
+        let busy = &error["error"];
+        assert_eq!(
+            receive().await,
+            json!([
+                {"jsonrpc":"2.0","id":null,"error":busy},
+                {"jsonrpc":"2.0","id":4,"result":true},
+                {"jsonrpc":"2.0","id":5,"error":busy}
+            ])
+        );
+        assert_eq!(state.calls.load(Ordering::SeqCst), 0);
+        let (mut other_tx, mut other_rx) = connect().await;
+        other_tx.send_text(&request.to_string()).await.unwrap();
+        other_tx.flush().await.unwrap();
+        let mut buf = vec![];
+        other_rx.receive_data(&mut buf).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&buf).unwrap()["result"], 1);
+        state.release.notify_one();
+        assert_eq!(
+            receive().await,
+            json!([
+                {"jsonrpc":"2.0","id":2,"result":17},
+                {"jsonrpc":"2.0","id":3,"result":2}
+            ])
+        );
+        send(request).await;
+        assert_eq!(receive().await["result"], 3);
+        server.abort();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn websocket_holds_a_shared_connection_slot_until_disconnect() {
     use axum::{
         body::Body,
@@ -241,6 +352,7 @@ async fn stopped_waits_for_the_final_websocket_to_drain(
         let (service, handle) = Router::new()
             .handler(held)
             .as_rpc(gate.clone())
+            .with_max_ws_in_flight(1)
             .into_service();
         let handle: qubit::ServerHandle = handle;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
