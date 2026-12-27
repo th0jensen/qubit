@@ -26,9 +26,7 @@ export function http(host: string, http_options?: HttpOptions) {
         signal,
       });
 
-      const body = await res.json();
-
-      return parse_response(body);
+      return parse_response(await res.text());
     },
     mutate: async (_id, payload, signal?: AbortSignal) => {
       signal?.throwIfAborted();
@@ -40,9 +38,7 @@ export function http(host: string, http_options?: HttpOptions) {
         body: JSON.stringify(payload),
       });
 
-      const body = await res.json();
-
-      return parse_response(body);
+      return parse_response(await res.text());
     },
   } satisfies Transport;
 }

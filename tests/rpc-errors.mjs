@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { build_client, http, plain_http, ws } from "../packages/client/dist/index.js";
+import { build_client, http, multi, plain_http, ws } from "../packages/client/dist/index.js";
 
 for (const [path, transport] of [["rpc", http], ["plain", plain_http]]) {
   test(`${path}: opt-in errors reject and ordinary Result remains data`, async () => {
@@ -176,15 +176,29 @@ for (const mode of ["lowercase", "reserialize", "charset", "strip accept", "stri
   });
 }
 
-test("JSON-RPC HTTP and WebSocket results remain ordinary JSON", async t => {
-  const base = `${process.env.QUBIT_TEST_ORIGIN}/rpc`;
-  const socket = ws(base.replace(/^http:/, "ws:"));
-  t.after(() => socket.close());
-  for (const transport of [http(base), socket]) {
+for (const factory of [http, ws, multi]) {
+  test(`${factory.name}: JSON-RPC preserves integer digits and safe-number consumers`, async t => {
+    const transport = factory(`${process.env.QUBIT_TEST_ORIGIN}/rpc`);
+    t.after(() => transport.close?.());
     const api = build_client(transport);
     assert.equal(await api.echo_u64.query(7), 7);
     assert.deepEqual(await api.aliases.query(7), [7, 7, [7, "abc"]]);
     assert.equal(await api.ambiguous.query(true), 7);
-    assert.equal(JSON.stringify((await api.widths.query()).item[0]), "[7,7,7]");
-  }
-});
+    const { item } = await api.widths.query();
+    assert.equal(JSON.stringify(item[0]), "[7,7,7]");
+    assert.deepEqual(item[1], [0, 18446744073709551615n, 18446744073709551617n]);
+    const n = 9007199254740993n;
+    assert.deepEqual(await api.boxed.query(), [[7, n], [-7, -n], n, n]);
+    for (const float of [1.25, 1e30, 1e-20]) {
+      assert.deepEqual(await api.echo_mixed.mutate([2 ** 53, -(2 ** 53), 7, float]),
+        [9007199254740992n, -9007199254740992n, 7, float]);
+    }
+    if (transport.subscribe) {
+      const items = [];
+      await new Promise((resolve, reject) => api.integers.subscribe({
+        on_data: value => items.push(value), on_end: resolve, on_error: reject,
+      }));
+      assert.deepEqual(items, [7, Number.MAX_SAFE_INTEGER, 9007199254740992n, n]);
+    }
+  });
+}

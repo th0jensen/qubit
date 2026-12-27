@@ -149,6 +149,21 @@ Rename the conflicting export before regenerating.
 creates missing directories. It compares the final bytes after formatting and leaves the file
 and its modification time unchanged when the output matches.
 
+## JSON-RPC numbers (checkout)
+
+`http()`, `ws()` and `multi()` read ordinary JSON, including nested results and subscription
+items. Integer tokens from `-9007199254740991` through `9007199254740991` remain JavaScript
+`number` values. Outside that range the client reads the original digits as `bigint`, so
+`9007199254740993` becomes `9007199254740993n`. Tokens with a decimal point or exponent
+use floating-point `number` semantics, even for `7.0` or `1e30`. Intermediaries must preserve
+the integer tokens. The client cannot recover digits rounded upstream.
+
+Generated `bigint` declarations describe the Rust type, not the JSON-RPC runtime value.
+For example, a `u64` can arrive as `7` or `9007199254740993n`. Use `BigInt(value)` before
+integer arithmetic and convert bigints to strings before using `JSON.stringify` on results.
+Standard JSON-RPC requests still use `JSON.stringify`, which rejects bigint arguments.
+Use `plain_http()` for unary calls that need bigint arguments or consistently typed wide integers.
+
 ## Plain HTTP for queries and mutations (checkout)
 
 Mount `axum::Router::new().nest("/plain", router.as_plain_http(ctx))` and use
@@ -175,7 +190,7 @@ JSON reserialization preserves these tags, so the client returns `7n` even when 
 `usize` or `u32` returns `7`. Keep `Accept`, `Content-Type` and `Vary: Accept` intact. The
 client rejects successful responses without the negotiated media type, including responses
 from older servers. A rejected mutation may already have run. Requests without this media
-type still receive ordinary JSON. JSON-RPC and WebSocket behavior is unchanged.
+type still receive ordinary JSON. JSON-RPC clients do not negotiate these tags.
 
 Typed plain HTTP excludes untagged unions of `number` and `bigint` arguments. Both `7` and
 `7n` encode as `[7]`, so use a discriminator such as `{ kind: "Local", id: number }` versus

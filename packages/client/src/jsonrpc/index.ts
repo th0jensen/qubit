@@ -1,3 +1,5 @@
+import { isInteger, parse } from "lossless-json";
+
 // Local routing metadata survives object spread in decorators but never enters JSON.
 export const subscription_rpc = Symbol.for("@qubit-rs/client/subscription-rpc");
 export type SubscriptionScope = { owner?: WebSocket; stopping?: boolean };
@@ -46,7 +48,15 @@ export function parse_response<T>(response: any): RpcResponse<T> | null {
   try {
     if (typeof response === "string") {
       // biome-ignore lint/style/noParameterAssign: rust-pilled
-      response = JSON.parse(response);
+      response = parse(response, null, {
+        parseNumber(token) {
+          const value = Number(token);
+          // Decimal and exponent notation denote floats, even when the value is integral.
+          return !Number.isSafeInteger(value) && isInteger(token) ? BigInt(token) : value;
+        },
+        // Match JSON.parse when a peer repeats an object key.
+        onDuplicateKey: ({ newValue }) => newValue,
+      });
     }
 
     if (response?.jsonrpc !== "2.0") {

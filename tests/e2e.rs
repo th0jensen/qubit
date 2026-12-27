@@ -358,6 +358,10 @@ async fn typescript_client_errors() {
     fn echo_u64(_ctx: (), value: u64) -> u64 {
         value
     }
+    #[qubit::handler(subscription)]
+    fn integers() -> impl futures::Stream<Item = u64> {
+        futures::stream::iter([7, 9007199254740991, 9007199254740992, 9007199254740993])
+    }
     #[qubit::handler(query)]
     fn sizes(_ctx: (), size: usize, offset: isize) -> (Vec<usize>, Vec<isize>) {
         (vec![size], vec![offset])
@@ -591,6 +595,7 @@ async fn typescript_client_errors() {
         .handler(override_row)
         .handler(named_rows)
         .handler(echo_u64)
+        .handler(integers)
         .handler(echo_mixed);
     let bindings = router
         .as_codegen()
