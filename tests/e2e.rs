@@ -234,6 +234,64 @@ fn lookup(_ctx: (), page: Option<Page<String>>) -> (Option<Page<String>>, bool) 
     (page, found)
 }
 
+#[test]
+#[ignore = "requires TypeScript and a built workspace client"]
+fn strict_map_key_scope() {
+    use std::collections::BTreeMap;
+
+    #[derive(Clone, serde::Serialize, ts_rs::TS)]
+    struct Index<K>(BTreeMap<K, String>);
+    #[derive(serde::Serialize, ts_rs::TS)]
+    struct K(u64);
+    #[derive(serde::Serialize, ts_rs::TS)]
+    struct Named(BTreeMap<K, String>);
+
+    #[qubit::handler(query)]
+    fn labels() -> Index<String> {
+        Index(BTreeMap::new())
+    }
+
+    let router = Router::<()>::new().handler(labels);
+    let path = format!("target/map-scope-{}.mts", std::process::id());
+    std::fs::create_dir_all("target").unwrap();
+    for export in [false, true] {
+        let mut codegen = router.as_codegen();
+        if export {
+            codegen = codegen.with_type::<K>().with_type::<Named>();
+        }
+        let mut bindings = codegen
+            .generate_type(
+                TypeScript::new()
+                    .without_ts_nocheck()
+                    .with_client_import("../packages/client/dist/index.js"),
+            )
+            .unwrap();
+        assert!(!bindings.contains("@ts-nocheck"));
+        bindings.push_str("\ndeclare const api: QubitServer; export const label: string = (await api.labels.query()).title;\n");
+        if export {
+            bindings.push_str("declare const named: Named; export const id: string = named['18446744073709551615'];\n");
+        }
+        std::fs::write(&path, &bindings).unwrap();
+        let status = std::process::Command::new("node")
+            .args([
+                "packages/client/node_modules/typescript/bin/tsc",
+                "--strict",
+                "--noEmit",
+                "--module",
+                "esnext",
+                "--moduleResolution",
+                "bundler",
+                "--target",
+                "es2022",
+                &path,
+            ])
+            .status()
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(status.success(), "{bindings}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires TypeScript and a built workspace client"]
 async fn strict_typescript_bindings() {

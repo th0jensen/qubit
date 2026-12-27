@@ -208,7 +208,17 @@ impl<W: Write> Backend<W> for TypeScript {
 fn map_keys(source: &str, aliases: &BTreeMap<&str, &str>) -> io::Result<Option<String>> {
     let mut output = String::new();
     let mut copied = 0;
+    let mut parameters = "";
     for (i, ch) in code_chars(source) {
+        // Each emitted declaration starts a fresh scope, including the router.
+        if ch == 'e'
+            && let Some(header) = source[i..].strip_prefix("export type ")
+        {
+            parameters = header
+                .split_once(" = ")
+                .and_then(|(name, _)| name.split_once('<'))
+                .map_or("", |(_, params)| params.trim_end_matches('>'));
+        }
         if ch != '{' || !source[i..].starts_with(MAP_PREFIX) {
             continue;
         }
@@ -226,9 +236,12 @@ fn map_keys(source: &str, aliases: &BTreeMap<&str, &str>) -> io::Result<Option<S
             continue;
         }
         let mut ty = key;
-        for _ in 0..aliases.len() {
-            let Some(&body) = aliases.get(ty) else { break };
-            ty = body;
+        // Only the original reference is local. An alias body resolves globally.
+        if !parameters.split(',').any(|param| param.trim() == key) {
+            for _ in 0..aliases.len() {
+                let Some(&body) = aliases.get(ty) else { break };
+                ty = body;
+            }
         }
         match ty {
             "string" => continue,
