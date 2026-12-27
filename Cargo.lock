@@ -1111,6 +1111,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "inventory"
+version = "0.3.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "788ca6fc4011e5807409aa60950a718845b4e834e6d6aa65163a23a576bc6a41"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "is-macro"
 version = "0.3.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1611,6 +1620,7 @@ dependencies = [
  "http",
  "hyper",
  "hyper-util",
+ "inventory",
  "jsonrpsee",
  "jsonschema",
  "lazy_static",

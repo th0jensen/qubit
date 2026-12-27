@@ -149,8 +149,14 @@ become `bigint`. Decimal and exponent tokens stay `number`. Strings and keys sta
 
 Pass plain JSON data plus primitive `bigint`. The client rejects boxed numbers,
 `toJSON` methods, nonfinite numbers and unsafe integral numbers (including large floats).
-Regenerate bindings. `RpcOutput<T>` widens `bigint` leaves to `number | bigint`;
-`RpcOutput<T, true>` also widens numbers where Rust sizes or nested widths are unknown.
+Regenerate bindings. `RpcOutput<T>` widens `bigint` leaves to `number | bigint`.
+For concrete `#[qubit::ts]` and `#[qubit::rpc_type]` structs and enums, `i32` and
+`u32` stay `number`, including in recursive records. Generated `usize` and `isize`
+field declarations change from `number` to `bigint`. RPC boundaries still accept
+`number | bigint` for those fields. The JSON format is unchanged.
+When Qubit cannot verify every field (for example, direct ts-rs derives, generic
+types, size aliases or custom field overrides), `RpcOutput<T, true>` conservatively
+widens all numeric fields in that argument or result.
 Validate sensitive floats in your domain. Neither Serde conversions nor intermediaries
 that parse and rewrite JSON can guarantee the original digits survive.
 

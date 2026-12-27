@@ -82,10 +82,13 @@ try {
     }
     assert.deepEqual(await client.save.mutate(max, 7n, 0.25), [max, 7, 0.25]);
     await assert.rejects(client.save.mutate(max + 1n, 7, 0.25), { code: -32602 });
+    for (const measurement of [{ Named: { value: -2, offset: -9007199254740993n } }, { Pair: [1, 9007199254740993n] }]) {
+      assert.deepEqual(await client.measure.query(measurement), measurement);
+    }
   }
   const wide = 2n ** 64n - 1n;
   await subscribe('samples', wide);
-  assert.deepEqual(values.at(-1), [{ id: wide, pair: [7, String(wide)] }]);
+  assert.deepEqual(values.at(-1), [{ id: wide, pair: [7, String(wide)], count: 1, offsets: [-7], next: null, limit: 5, delta: -1 }]);
 } finally {
   clearTimeout(timeout);
   transport.close();
