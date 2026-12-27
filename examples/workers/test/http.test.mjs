@@ -32,4 +32,8 @@ test("Worker HTTP executes notifications once and replies only to calls and inva
     assert.equal(reply.error.code, code);
   }
   assert.equal(await api.increment.mutate(), 7);
+  const streams = await post(JSON.stringify([{ ...note, method: "watch", id: 8 }, { ...note, method: "active", id: 9 }]));
+  const [rejected, active] = await streams.json();
+  assert.equal(rejected.error.code, -32601);
+  assert.equal(active.result, 0);
 });

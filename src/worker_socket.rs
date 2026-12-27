@@ -31,6 +31,7 @@ impl SocketRpc {
         let mut methods = self.0.clone();
         let mut extensions = methods.extensions().clone();
         extensions.insert(conn);
+        extensions.insert(crate::dispatch::SubscriptionIds::default());
         extensions.insert(sink.clone());
         let (write, writer) = abortable(async move {
             while let Some(frame) = rx.recv().await {

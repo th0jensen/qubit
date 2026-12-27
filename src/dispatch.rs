@@ -97,25 +97,20 @@ impl Dispatch {
                     )
                     .with_extensions(ext);
                 };
-                let reserved;
-                let provider: &dyn jsonrpsee::core::traits::IdProvider =
-                    if let Some(ids) = ext.get::<SubscriptionIds>() {
-                        let Some(next) = ids.reserve() else {
-                            return MethodResponse::error(id, ErrorCode::InternalError)
-                                .with_extensions(ext);
-                        };
-                        reserved = next;
-                        &reserved
-                    } else {
-                        &jsonrpsee::core::id_providers::RandomIntegerIdProvider
-                    };
+                let Some(reserved) = ext
+                    .get::<SubscriptionIds>()
+                    .and_then(SubscriptionIds::reserve)
+                else {
+                    return MethodResponse::error(id, ErrorCode::InternalError)
+                        .with_extensions(ext);
+                };
                 cb(
                     id,
                     params,
                     sink.clone(),
                     jsonrpsee::SubscriptionState {
                         conn_id: self.conn,
-                        id_provider: provider,
+                        id_provider: &reserved,
                         subscription_permit: permit,
                     },
                     ext,

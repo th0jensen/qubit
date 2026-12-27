@@ -1,8 +1,72 @@
 import assert from "node:assert/strict";
+import { on, once } from "node:events";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { build_client, ws } from "@qubit-rs/client";
 import { startWorker } from "./runtime.mjs";
+
+test("Worker acknowledges before sending and never recycles a socket's subscription IDs", async (t) => {
+  const mf = startWorker();
+  const url = new URL("/rpc", await mf.ready);
+  url.protocol = "ws:";
+  const socket = new WebSocket(url);
+  const peer = ws(url.href);
+  const other = build_client(peer);
+  const messages = on(socket, "message", { signal: t.signal });
+  t.after(() => {
+    socket.close();
+    peer.close();
+    return mf.dispose();
+  });
+  await once(socket, "open");
+  const next = async () => JSON.parse((await messages.next()).value[0].data);
+  // Reuse the request ID deliberately. It must not determine the stream ID.
+  const call = (method, ...params) => ({ jsonrpc: "2.0", id: 42, method, params });
+  const send = (message) => socket.send(JSON.stringify(message));
+  send([call("watch"), { ...call("countdown", 0), id: 43 }]);
+  const batch = await next();
+  assert.equal(batch.id, null);
+  assert.equal(batch.error.code, -32600);
+  send(call("active"));
+  assert.equal((await next()).result, 0);
+
+  send(call("watch"));
+  const first = await next();
+  assert.equal(first.id, 42);
+  assert.ok(Number.isSafeInteger(first.result));
+  assert.deepEqual((await next()).params, { subscription: first.result, result: 1 });
+  // Both connections may use the same number. Retiring one must leave the other live.
+  const peerId = await other.watch.mutate();
+  assert.equal(peerId, first.result);
+  send(call("watch_unsub", first.result));
+  assert.equal((await next()).result, true);
+
+  // More than the writer's queue capacity, then an immediate single-item stream.
+  let previous = first.result;
+  for (const start of [80, 0]) {
+    send(call("countdown", start));
+    const { id, result: subscription } = await next();
+    assert.equal(id, 42);
+    assert.ok(Number.isSafeInteger(subscription) && subscription > previous);
+    for (let result = start; result >= 0; result--) {
+      assert.deepEqual((await next()).params, { subscription, result });
+    }
+    assert.deepEqual((await next()).params, {
+      subscription, result: { close_stream: subscription, count: start + 1 },
+    });
+    previous = subscription;
+  }
+  send(call("watch"));
+  const replacement = await next();
+  assert.ok(Number.isSafeInteger(replacement.result) && replacement.result > previous);
+  assert.deepEqual((await next()).params, { subscription: replacement.result, result: 2 });
+  send(call("watch_unsub", first.result));
+  assert.equal((await next()).result, false);
+  assert.equal(await other.active.query(), 2);
+  send(call("watch_unsub", replacement.result));
+  assert.equal((await next()).result, true);
+  assert.equal(await other.watch_unsub.query(peerId), true);
+});
 
 test("Worker subscriptions with the built client", { timeout: 10000 }, async (t) => {
   const mf = await startWorker();

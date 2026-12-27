@@ -29,6 +29,8 @@ To opt in, cache `router().as_rpc(()).into_socket()` once per Wasm isolate. On e
 
 Use `ws()` for the entire subscription, including the initial call and unsubscribe. The socket also accepts unary calls. Each frame carries one JSON-RPC request with an `id`. Use HTTP for batches and notifications. Sessions live only on the current connection and do not resume on reconnect.
 
+The acknowledgement precedes every item and the close marker. Subscription IDs are JavaScript-safe numbers, never reused on the same socket, even across methods. Another socket may use the same number independently. A WebSocket batch is rejected as a whole (`-32600`); an HTTP batch rejects each subscription entry (`-32601`) and still runs its unary calls.
+
 ```js
 import { build_client, ws } from "@qubit-rs/client";
 
