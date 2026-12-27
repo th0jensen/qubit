@@ -6,6 +6,8 @@ mod events;
 
 enum End {
     Unsubscribe,
+    UnsubscribeNotification,
+    UnsubscribeBatch,
     Disconnect,
     Shutdown,
     Complete,
@@ -13,6 +15,8 @@ enum End {
 
 #[rstest::rstest]
 #[case::unsubscribe(false, End::Unsubscribe)]
+#[case::unsubscribe_notification(true, End::UnsubscribeNotification)]
+#[case::unsubscribe_batch(false, End::UnsubscribeBatch)]
 #[case::disconnect(false, End::Disconnect)]
 #[case::shutdown(false, End::Shutdown)]
 #[case::unsubscribe_during_setup(true, End::Unsubscribe)]
@@ -91,6 +95,37 @@ async fn native_subscription_lifetime(#[case] setup: bool, #[case] end: End) {
             .unwrap();
             tx.flush().await.unwrap();
             assert_eq!(receive().await["result"], true);
+        }
+        End::UnsubscribeNotification | End::UnsubscribeBatch => {
+            let notice = json!({"jsonrpc":"2.0","method":"idle_unsub","params":[id]});
+            let mut call = notice.clone();
+            call["id"] = json!(null);
+            let reply = json!({"jsonrpc":"2.0","id":null,"result":false});
+            if matches!(end, End::UnsubscribeNotification) {
+                tx.send_text(&notice.to_string()).await.unwrap();
+                tx.flush().await.unwrap();
+                // Separate frames can race. The notification alone must release the producer.
+                drop(
+                    tokio::time::timeout(Duration::from_secs(1), state.permits.acquire())
+                        .await
+                        .expect("notification left setup running")
+                        .unwrap(),
+                );
+                tx.send_text(&call.to_string()).await.unwrap();
+                tx.flush().await.unwrap();
+                assert_eq!(receive().await, reply);
+            } else {
+                let mut second = call.clone();
+                second["id"] = json!(3);
+                tx.send_text(&json!([notice, call, second]).to_string())
+                    .await
+                    .unwrap();
+                tx.flush().await.unwrap();
+                assert_eq!(
+                    receive().await,
+                    json!([reply, {"jsonrpc":"2.0","id":3,"result":false}])
+                );
+            }
         }
         End::Shutdown => {
             server.abort();

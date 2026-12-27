@@ -92,6 +92,7 @@ impl Dispatch {
                         Some(
                             jsonrpsee::MethodCallback::Sync(_)
                                 | jsonrpsee::MethodCallback::Async(_)
+                                | jsonrpsee::MethodCallback::Unsubscription(_)
                         )
                     ) {
                         self.call(call).await;
