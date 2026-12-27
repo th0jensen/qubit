@@ -47,7 +47,33 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
                 item.attrs.push(parse_quote!(#[ts(as = #inner)]));
             }
         }
-        Data::Struct(data) => prepare_fields(&mut data.fields, schema, false),
+        Data::Struct(data) => {
+            if schema
+                && let Fields::Unnamed(fields) = &mut data.fields
+                && fields.unnamed.len() == 1
+            {
+                let field = &mut fields.unnamed[0];
+                // Leave explicit wire representations and conditional overrides to schemars.
+                if !field
+                    .attrs
+                    .iter()
+                    .any(|a| a.path().is_ident("schemars") || a.path().is_ident("cfg_attr"))
+                    && !options(&field.attrs, "serde").any(|m| {
+                        ["with", "deserialize_with", "serialize_with", "skip"]
+                            .iter()
+                            .any(|name| m.path().is_ident(name))
+                    })
+                {
+                    let ty = &field.ty;
+                    let field_schema =
+                        quote!(::qubit::__private::NewtypeField<Self, #ty>).to_string();
+                    field
+                        .attrs
+                        .push(parse_quote!(#[schemars(with = #field_schema)]));
+                }
+            }
+            prepare_fields(&mut data.fields, schema, false);
+        }
         Data::Enum(data) => {
             // Adjacent tags also buffer when the content precedes the tag.
             // A single untagged variant makes Serde buffer the whole enum.

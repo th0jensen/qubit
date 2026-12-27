@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 /// produce identical schemas). Its schema ID retains the key and value IDs,
 /// including through type aliases. Only interpret its built-in container IDs;
 /// named components are handled on their fields by `rpc_type`.
-pub fn map_keys<T: JsonSchema>(schema: &mut Schema) {
+pub fn map_keys<T: ?Sized + JsonSchema>(schema: &mut Schema) {
     apply(schema, &T::schema_id());
 }
 
@@ -59,6 +59,8 @@ fn apply(schema: &mut Schema, id: &str) {
         let value = if let Some(value) = args.next() {
             if let Some(names) = property_names(first) {
                 schema.insert("propertyNames".into(), names);
+            } else {
+                schema.insert(NEWTYPE_KEY.into(), first.into());
             }
             value
         } else {
@@ -107,6 +109,53 @@ fn apply(schema: &mut Schema, id: &str) {
 }
 
 const RESULT_ID: &str = "x-qubit-result-key-schema-id";
+
+const NEWTYPE_KEY: &str = "x-qubit-newtype-key-id";
+
+// A map asks schemars for its key's schema, then discards the integer width.
+// Record the field type while the input/output generator still knows both IDs.
+pub struct NewtypeField<N: ?Sized, T: ?Sized>(std::marker::PhantomData<(*const N, *const T)>);
+
+impl<N: ?Sized + JsonSchema, T: ?Sized + JsonSchema> JsonSchema for NewtypeField<N, T> {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        format!("QubitNewtypeField<{}>", N::schema_id()).into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let schema = super::wire_schema::<T>(generator);
+        if let Some(keys) = generator
+            .transforms_mut()
+            .find_map(|t| t.downcast_mut::<NewtypeKeys>())
+        {
+            let id = T::schema_id();
+            let leaf = keys
+                .0
+                .get(id.as_ref())
+                .cloned()
+                .unwrap_or_else(|| id.into_owned());
+            keys.0.insert(N::schema_id().into_owned(), leaf);
+        }
+        schema
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct NewtypeKeys(BTreeMap<String, String>);
+
+impl Transform for NewtypeKeys {
+    fn transform(&mut self, schema: &mut Schema) {
+        if let Some(Value::String(key)) = schema.remove(NEWTYPE_KEY)
+            && let Some(names) = self.0.get(&key).and_then(|leaf| property_names(leaf))
+        {
+            schema.insert("propertyNames".into(), names);
+        }
+        schemars::transform::transform_subschemas(self, schema);
+    }
+}
 
 #[derive(Default)]
 pub(super) struct ResultRefs(BTreeMap<String, String>);

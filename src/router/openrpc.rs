@@ -9,10 +9,10 @@ use super::*;
 use crate::handler::response::ResponseValue;
 
 mod map_keys;
-use map_keys::ResultRefs;
-pub use map_keys::map_keys;
+pub use map_keys::{NewtypeField, map_keys};
+use map_keys::{NewtypeKeys, ResultRefs};
 
-fn wire_schema<T: JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
+fn wire_schema<T: ?Sized + JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
     let mut schema = generator.subschema_for::<T>();
     map_keys::<T>(&mut schema);
     schema
@@ -86,7 +86,7 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
 
         // Serde can give the same Rust type different input and output shapes.
         // Keep two namespaces, with references rooted at the OpenRPC document.
-        let settings = SchemaSettings::draft07();
+        let settings = SchemaSettings::draft07().with_transform(NewtypeKeys::default());
         let mut input = settings
             .clone()
             .with_transform(ComponentRefs("Input"))

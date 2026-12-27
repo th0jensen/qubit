@@ -125,6 +125,72 @@ mod export {
     use serde_json::{Value, json};
 
     #[tokio::test]
+    async fn integer_newtype_map_keys_match_dispatch() {
+        use std::collections::BTreeMap;
+        #[rpc_type]
+        #[derive(Clone, Ord, PartialOrd, Eq, PartialEq, serde::Deserialize, Serialize)]
+        struct UserId(u64);
+        #[rpc_type]
+        #[derive(Clone, Ord, PartialOrd, Eq, PartialEq, serde::Deserialize, Serialize)]
+        struct Key<T>(T);
+        type Names<K> = BTreeMap<K, String>;
+        type Maps = (Names<UserId>, Names<Key<Key<i8>>>, Names<Key<String>>);
+        #[handler(query)]
+        fn echo(
+            _ctx: (),
+            users: Names<UserId>,
+            signed: Names<Key<Key<i8>>>,
+            text: Names<Key<String>>,
+        ) -> Maps {
+            (users, signed, text)
+        }
+        let router = handlers!(echo);
+        let doc = router.openrpc("Keys", "1").unwrap();
+        let method = &doc["methods"][0];
+        let items: Vec<_> = method["params"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| &p["schema"])
+            .collect();
+        let input = jsonschema::draft7::new(&json!({
+            "type":"array", "components":doc["components"], "items":items
+        }))
+        .unwrap();
+        let output = jsonschema::draft7::new(
+            &json!({"components":doc["components"], "allOf":[method["result"]["schema"]]}),
+        )
+        .unwrap();
+        let rpc = router.as_rpc(()).into_module();
+        for (index, key, valid) in [
+            (0, "1", true),
+            (0, "01", false),
+            (0, "-1", false),
+            (0, "18446744073709551615", true),
+            (0, "18446744073709551616", false),
+            (1, "-128", true),
+            (1, "-129", false),
+            (1, "128", false),
+            (1, "-01", false),
+            (2, "01", true),
+            (2, "anything", true),
+        ] {
+            let mut params = json!([{}, {}, {}]);
+            params[index][key] = json!("name");
+            let request = json!({"jsonrpc":"2.0","id":1,"method":"echo","params":params});
+            let (reply, _) = rpc.raw_json_request(&request.to_string(), 1).await.unwrap();
+            let reply: Value = serde_json::from_str(reply.get()).unwrap();
+            if valid {
+                assert_eq!(reply["result"], params);
+            } else {
+                assert_eq!(reply["error"]["code"], -32602);
+            }
+            assert_eq!(input.is_valid(&params), valid, "input: {params}");
+            assert_eq!(output.is_valid(&params), valid, "output: {params}");
+        }
+    }
+
+    #[tokio::test]
     async fn result_map_keys_match_dispatch_through_component_refs() {
         use std::collections::BTreeMap;
         type Flags = Result<BTreeMap<bool, String>, String>;
