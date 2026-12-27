@@ -31,11 +31,19 @@ export default {
     }
     let input;
     if (request.method === "GET") {
-      const encoded = url.searchParams.get("input");
-      if (encoded === null) return new Response(null, { status: 400 });
+      const inputs = url.searchParams.getAll("input");
+      if (inputs.length === 0) return new Response(null, { status: 400 });
+      if (inputs.length > 1) {
+        return Response.json(
+          { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } },
+          { status: 400, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      input = inputs[0];
       try {
-        // Qubit's HTTP client applies encodeURIComponent before URLSearchParams.
-        input = decodeURIComponent(encoded);
+        // Only Qubit's extra document encoding needs another pass. Percent
+        // escapes inside JSON already decoded by URLSearchParams are data.
+        if (input.trimStart().startsWith("%")) input = decodeURIComponent(input);
       } catch {
         return new Response(null, { status: 400 });
       }

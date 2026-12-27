@@ -113,7 +113,9 @@ Native HTTP and the Worker example check each GET entry against the router’s r
 queries. A mutation returns `-32601` (method not found) with its request ID. Mutation
 notifications do nothing and send no reply. Queries in the same batch still run.
 
-Native GET accepts repeated unrelated parameters such as `?tag=a&tag=b&input=…`.
+Native GET and the Worker example accept repeated unrelated parameters such as
+`?tag=a&tag=b&input=…`. Both accept JSON passed directly to `URLSearchParams` or
+encoded first with `encodeURIComponent`, preserving literal values like `100%` and `a%2Fb`.
 Send `input` only once. Duplicate `input` parameters return HTTP 400 (`-32700`)
 without running either request. For multiple calls, send a JSON-RPC batch in one `input`.
 

@@ -13,19 +13,36 @@ test("Worker HTTP executes notifications once and replies only to calls and inva
 
   const post = (body) => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body });
   const note = { jsonrpc: "2.0", method: "increment" };
-  const get = payload => fetch(`${url}?${new URLSearchParams({ input: encodeURIComponent(JSON.stringify(payload)) })}`);
+  const get = (payload, encode = true) => {
+    const json = JSON.stringify(payload);
+    const params = new URLSearchParams({ input: encode ? encodeURIComponent(json) : json });
+    return fetch(`${url}?tag=a&tag=b&${params}`);
+  };
   const write = { ...note, id: "write" };
   const read = { jsonrpc: "2.0", method: "math.subtract", params: [51, 9], id: 2 };
   const rejected = await (await get(write)).json();
   assert.equal(rejected.id, "write");
   assert.equal(rejected.error?.code, -32601);
+  for (const encode of [false, true]) {
+    for (const id of ["100%", "a%2Fb", "a+b & input=שלום"]) {
+      const res = await get({ ...read, id }, encode);
+      assert.equal(res.status, 200);
+      assert.deepEqual(await res.json(), { jsonrpc: "2.0", id, result: 42 });
+    }
+    // Literal percent signs must reach parameter validation, not fail URL decoding.
+    const invalid = await get({ ...read, params: ["100%", 9] }, encode);
+    assert.equal((await invalid.json()).error.code, -32602);
+    const batch = await (await get([note, write, read, { ...write, id: null }], encode)).json();
+    assert.deepEqual(batch, [rejected, { jsonrpc: "2.0", id: 2, result: 42 }, { ...rejected, id: null }]);
+  }
+  const duplicate = await fetch(`${url}?input=${encodeURIComponent(JSON.stringify(read))}&%69nput=${encodeURIComponent(JSON.stringify(write))}`);
+  assert.equal(duplicate.status, 400);
+  assert.equal((await duplicate.json()).error.code, -32700);
   for (const input of [note, [note, note]]) {
     const response = await get(input);
     assert.equal(response.status, 204);
     assert.equal(await response.text(), "");
   }
-  const batch = await (await get([note, write, read, { ...write, id: null }])).json();
-  assert.deepEqual(batch, [rejected, { jsonrpc: "2.0", id: 2, result: 42 }, { ...rejected, id: null }]);
   // The exact POST counts below also catch any GET write that ran silently.
   for (const msg of [note, [note, note, { ...note, params: null }, { ...note, method: "unknown" }]]) {
     const res = await post(JSON.stringify(msg));
