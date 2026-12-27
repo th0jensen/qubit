@@ -467,12 +467,28 @@ async fn buffered_numbers_require_a_variant_before_writing() {
             }
         }
     }
-    // Even the explicitly wrapped handler uses its original Serde derive on RPC.
+    // Plain<T> does not opt JSON-RPC into its custom decoder. Never let the
+    // private arbitrary-precision number map select the Labels variant.
     let rpc = router.as_rpc(()).into_module();
-    let direct: String = rpc.call("ordinary", [1.25]).await.unwrap();
-    let wrapped: String = rpc.call("checked", [1.25]).await.unwrap();
-    assert_eq!(wrapped, direct);
-    assert_eq!(wrapped.starts_with("labels="), precise);
+    for (method, params) in [
+        ("ordinary", "[1.25]"),
+        ("checked", "[1.25]"),
+        ("nested", r#"[{"items":[1.25]}]"#),
+    ] {
+        let before = WRITES.load(Ordering::SeqCst);
+        let input = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"{method}","params":{params}}}"#);
+        let (raw, _) = rpc.raw_json_request(&input, 1).await.unwrap();
+        let reply: Value = serde_json::from_str(raw.get()).unwrap();
+        if precise {
+            assert_eq!(reply["error"]["code"], -32602);
+        } else {
+            assert_eq!(reply["result"], "rate=1.25");
+        }
+        assert_eq!(
+            WRITES.load(Ordering::SeqCst) - before,
+            usize::from(!precise)
+        );
+    }
 }
 
 #[tokio::test]

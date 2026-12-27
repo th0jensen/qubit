@@ -1,6 +1,5 @@
 pub mod ctx;
 pub mod marker;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub(crate) mod plain_input;
 pub(crate) mod plain_json;
 pub mod response;
@@ -129,14 +128,11 @@ macro_rules! impl_handlers {
         $params.parse::<[(); 0]>().map(|_| ())
     };
     (parse_impl $params:ident $typed:ident -> [$($param_tys:ident,)*]) => {{
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         if $typed {
-            $params.parse::<plain_input::Arguments<Self::Params>>().map(|args| args.0)
+            $params.parse::<plain_input::Arguments<Self::Params, true>>().map(|args| args.0)
         } else {
-            $params.parse::<Self::Params>()
+            $params.parse::<plain_input::Arguments<Self::Params, false>>().map(|args| args.0)
         }
-        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-        $params.parse::<Self::Params>()
     }};
 
     (count []) => { 0 };

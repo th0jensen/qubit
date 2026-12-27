@@ -1,18 +1,22 @@
 //! Keep Serde's typed numeric calls intact. With arbitrary precision, a number
 //! passed to deserialize_any can instead look like a one-entry string map.
-use std::{fmt, marker::PhantomData};
+use std::fmt;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+use std::marker::PhantomData;
 
 use serde::{
     Deserialize, Deserializer,
     de::{self, DeserializeSeed, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor},
 };
 use serde_json::{Number, Value, value::RawValue};
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use ts_rs::{Config, TS, TypeVisitor};
 
 /// Decode a [`Plain`] argument from its JSON token, before Serde buffers variants.
 /// Select the variant by token shape or discriminator, then deserialize its
 /// concrete fields. Return an error for ambiguous or invalid input (HTTP 400).
 /// The typed client may have restored a float exponent on large JS numbers.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub trait FromPlainHttp: Sized {
     fn from_plain_http(raw: &RawValue) -> serde_json::Result<Self>;
 }
@@ -20,6 +24,7 @@ pub trait FromPlainHttp: Sized {
 /// Use [`FromPlainHttp`] for this handler argument on plain HTTP only.
 /// JSON-RPC uses `T`'s normal Deserialize implementation. The TypeScript
 /// argument and the JSON wire shape are the same as for `T`.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[cfg_attr(
     feature = "openrpc",
     derive(schemars::JsonSchema),
@@ -27,6 +32,7 @@ pub trait FromPlainHttp: Sized {
 )]
 pub struct Plain<T>(pub T);
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 impl<T: TS + 'static> TS for Plain<T> {
     type WithoutGenerics = Self;
     type OptionInnerType = Self;
@@ -47,6 +53,7 @@ impl<T: TS + 'static> TS for Plain<T> {
 
 const PLAIN: &str = "$qubit::Plain";
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 impl<'de, T: FromPlainHttp + Deserialize<'de>> Deserialize<'de> for Plain<T> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct Input<T>(PhantomData<T>);
@@ -72,18 +79,33 @@ impl<'de, T: FromPlainHttp + Deserialize<'de>> Deserialize<'de> for Plain<T> {
     }
 }
 
-pub(super) struct Arguments<T>(pub T);
+pub(super) struct Arguments<T, const PLAIN_HTTP: bool>(pub T);
 
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for Arguments<T> {
+impl<'de, T: Deserialize<'de>, const PLAIN_HTTP: bool> Deserialize<'de>
+    for Arguments<T, PLAIN_HTTP>
+{
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        T::deserialize(Guard(d, 0)).map(Self)
+        T::deserialize(Guard(
+            d,
+            Mode {
+                plain: PLAIN_HTTP,
+                depth: 0,
+            },
+        ))
+        .map(Self)
     }
 }
 
 // Follow Serde's actual destination, including generic fields, rather than
 // inferring it from TS (Number and f64 both export as `number`). The counter
 // bounds nested deserialize_any calls that start a fresh JSON parser.
-struct Guard<T>(T, u8);
+#[derive(Clone, Copy)]
+struct Mode {
+    plain: bool,
+    depth: u8,
+}
+
+struct Guard<T>(T, Mode);
 
 macro_rules! forward {
     ($($method:ident $(($($arg:ident: $ty:ty),*))?),* $(,)?) => {$(
@@ -106,27 +128,34 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<D> {
     fn deserialize_any<V: Visitor<'de>>(self, v: V) -> Result<V::Value, D::Error> {
         // A downstream dependency can enable arbitrary_precision independently.
         let id = typeid::of::<V::Value>();
-        if Number::from_u128(u128::MAX).is_none()
-            || id == typeid::of::<Number>()
-            || id == typeid::of::<Value>()
+        let precise = Number::from_u128(u128::MAX).is_some();
+        if (precise && (id == typeid::of::<Number>() || id == typeid::of::<Value>()))
+            || (!precise && self.1.plain)
         {
             return self.0.deserialize_any(v);
         }
         let raw = <&RawValue>::deserialize(self.0)?.get();
         let d = &mut serde_json::Deserializer::from_str(raw);
         match raw.as_bytes()[0] {
-            b'{' | b'[' if self.1 >= 127 => {
+            b'{' | b'[' if self.1.depth >= 127 => {
                 return Err(de::Error::custom("recursion limit exceeded"));
             }
-            b'{' | b'[' => d.deserialize_any(Guard(v, self.1 + 1)),
-            // Only native i64/u64 tokens are delivered as integers by
-            // deserialize_any. Negative zero also uses the private map.
-            b'-' | b'0'..=b'9'
-                if raw == "-0" || (raw.parse::<u64>().is_err() && raw.parse::<i64>().is_err()) =>
-            {
-                return Err(de::Error::custom(
-                    "ambiguous buffered number; use Plain with FromPlainHttp",
-                ));
+            b'{' | b'[' => d.deserialize_any(Guard(v, Mode { depth: self.1.depth + 1, ..self.1 })),
+            b'-' | b'0'..=b'9' => {
+                // Typed i128/u128 fields never use deserialize_any. Other wide
+                // integers become floats by default or private maps with precision.
+                let wide = raw.parse::<u64>().is_err() && raw.parse::<i64>().is_err();
+                if precise && (raw == "-0" || wide) {
+                    return Err(de::Error::custom(
+                        "ambiguous buffered number; use a concrete numeric field",
+                    ));
+                }
+                if wide && !raw.contains(['.', 'e', 'E']) {
+                    return Err(de::Error::custom(
+                        "integer outside i64/u64 range; use a typed 128-bit field or arbitrary_precision",
+                    ));
+                }
+                d.deserialize_any(v)
             }
             _ => d.deserialize_any(v),
         }
@@ -138,7 +167,7 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<D> {
         name: &'static str,
         v: V,
     ) -> Result<V::Value, D::Error> {
-        if name == PLAIN {
+        if self.1.plain && name == PLAIN {
             return v.visit_borrowed_str(<&RawValue>::deserialize(self.0)?.get());
         }
         self.0.deserialize_newtype_struct(name, Guard(v, self.1))

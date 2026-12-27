@@ -101,9 +101,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: cargo test --workspace --locked --features 'openrpc workers ts-format'
-      - name: Check typed HTTP with downstream arbitrary-precision JSON
-        run: cargo test --locked --test plain_http --features 'ts-serde-json serde_json/arbitrary_precision'
+      - run: cargo test --workspace --locked --features 'openrpc workers ts-format ts-serde-json'
+      - name: Check JSON-RPC and plain HTTP with downstream arbitrary-precision JSON
+        run: cargo test --locked --test e2e --test plain_http --features 'workers ts-serde-json serde_json/arbitrary_precision'
       - name: Compile the generated Rust client and call Qubit over HTTP
         run: bash scripts/check-openrpc-client.sh
       - name: Build the Worker example for Wasm

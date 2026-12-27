@@ -6,6 +6,88 @@ struct Page<T> {
     item: T,
 }
 
+#[cfg(feature = "ts-serde-json")]
+#[tokio::test]
+async fn integer_arguments_are_exact_or_rejected_before_writing() {
+    use axum::{body::Body, http::Request};
+    use serde_json::{Number, Value};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tower::ServiceExt;
+
+    static WRITES: AtomicUsize = AtomicUsize::new(0);
+    #[qubit::handler(mutation)]
+    fn save(_ctx: (), value: Value) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        value.to_string()
+    }
+    #[qubit::handler(mutation)]
+    fn nested(_ctx: (), page: Page<Vec<Option<Number>>>) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        page.item[0].as_ref().unwrap().to_string()
+    }
+    #[qubit::handler(mutation)]
+    fn typed(_ctx: (), signed: i128, unsigned: u128) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        format!("{signed},{unsigned}")
+    }
+    let router = Router::new().handler(save).handler(nested).handler(typed);
+    let (service, _handle) = router.as_rpc(()).into_service();
+    let app = axum::Router::new().fallback_service(service);
+    #[cfg(feature = "workers")]
+    let worker = router.as_rpc(()).into_unary();
+    let precise = Number::from_u128(u128::MAX).is_some();
+    let limits = format!("{},{}", i128::MIN, u128::MAX);
+    let mut cases = vec![("typed", limits.clone(), Some(limits))];
+    for (token, fits) in [
+        ("-9223372036854775809", false),
+        ("-9223372036854775808", true),
+        ("18446744073709551615", true),
+        ("18446744073709551616", false),
+        ("18446744073709551617", false),
+        ("18446744073709551618", false),
+        ("1.25", true),
+    ] {
+        let exact = fits || precise;
+        let object = format!(r#"{{"rows":[null,{{"n":{token}}}]}}"#);
+        cases.push(("save", token.to_owned(), exact.then(|| token.to_owned())));
+        cases.push(("save", object.clone(), exact.then_some(object)));
+        cases.push((
+            "nested",
+            format!(r#"{{"item":[{token}]}}"#),
+            exact.then(|| token.to_owned()),
+        ));
+    }
+    for (method, params, expected) in cases {
+        let input =
+            format!(r#"{{"jsonrpc":"2.0","id":1,"method":"{method}","params":[{params}]}}"#);
+        let check = |before, reply: &str| {
+            assert_eq!(
+                WRITES.load(Ordering::SeqCst),
+                before + usize::from(expected.is_some()),
+                "{input}: {reply}"
+            );
+            let reply: Value = serde_json::from_str(reply).unwrap();
+            if let Some(value) = &expected {
+                assert_eq!(reply["result"], value.as_str(), "{input}");
+            } else {
+                assert_eq!(reply["error"]["code"], -32602, "{input}");
+            }
+        };
+        let before = WRITES.load(Ordering::SeqCst);
+        let req = Request::post("/")
+            .header("content-type", "application/json")
+            .body(Body::from(input.clone()))
+            .unwrap();
+        let response = app.clone().oneshot(req).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 2048)
+            .await
+            .unwrap();
+        check(before, std::str::from_utf8(&bytes).unwrap());
+        #[cfg(feature = "workers")]
+        check(WRITES.load(Ordering::SeqCst), &worker.call(&input).await);
+    }
+}
+
 #[tokio::test]
 async fn nonfinite_results_are_errors_not_null() {
     use axum::{

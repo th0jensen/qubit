@@ -195,6 +195,14 @@ accepts safe numbers or bigint for wide integer arguments and sends ordinary JSO
 Use `9007199254740993n` for an exact argument. Unsafe JavaScript numbers go over the wire
 in exponent notation so integer parameters reject them instead of accepting rounded digits.
 
+For native and Worker JSON-RPC, `serde_json::Value` and `Number` arguments accept integer
+tokens from `-9223372036854775808` through `18446744073709551615` by default. Outside
+that range, even inside arrays or objects, Qubit returns `-32602` before the handler runs.
+Use `i128` or `u128` fields for wider integers, or enable `serde_json/arbitrary_precision`
+to preserve their digits in `Value` and `Number`. With that feature, Serde can mistake
+buffered numbers for maps in untagged enums and flattened fields. Qubit rejects ambiguous
+decimals, exponents, `-0` and out-of-range integers there. Use concrete numeric fields.
+
 For maps keyed by `u64`, `i64`, `u128` or `i128`, use the exact integer string as the
 object key, for example `{ "18446744073709551615": "book" }`. For `usize` and `isize`,
 numeric lookups still work in the safe range. Outside it, use strings like
@@ -268,7 +276,7 @@ in a list. It includes large JavaScript numbers restored to exponent form by the
 Directly typed fields such as `f64`, `u128`, `serde_json::Number` and `serde_json::Value`
 still use their normal decoders. Without `arbitrary_precision`, ordinary arguments retain
 serde_json's usual floating-point precision. Neither mode can recover digits a client already
-rounded. JSON-RPC and WebSockets keep the original `Deserialize` implementation.
+rounded. JSON-RPC uses the [numeric argument rules above](#json-rpc-numbers-checkout).
 
 To accept these inputs on native plain HTTP, wrap the **handler argument** in `Plain<T>`
 and implement `FromPlainHttp` for `T`. Keep the original derives and client types. This
