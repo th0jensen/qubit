@@ -128,10 +128,11 @@ macro_rules! impl_handlers {
         $params.parse::<[(); 0]>().map(|_| ())
     };
     (parse_impl $params:ident $typed:ident -> [$($param_tys:ident,)*]) => {{
+        #[allow(non_snake_case)]
         if $typed {
-            $params.parse::<plain_input::Arguments<Self::Params, true>>().map(|args| args.0)
+            $params.parse::<($(plain_input::Argument<$param_tys, true>,)*)>().map(|($($param_tys,)*)| ($($param_tys.0,)*))
         } else {
-            $params.parse::<plain_input::Arguments<Self::Params, false>>().map(|args| args.0)
+            $params.parse::<($(plain_input::Argument<$param_tys, false>,)*)>().map(|($($param_tys,)*)| ($($param_tys.0,)*))
         }
     }};
 

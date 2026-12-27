@@ -317,7 +317,21 @@ impl Bindings {
         // including unrelated u128 digits.
         let text = raw.get();
         let mut floats = Vec::new();
-        self.numeric_tokens(vec![&self.types[&id]], text, &mut floats, 0)?;
+        self.numeric_tokens(
+            vec![&self.types[&id]],
+            text,
+            &mut |token, variants| {
+                let wide = variants.contains(&WIDE) || variants.contains(&"bigint");
+                if wide && variants.contains(&"number") {
+                    return None;
+                }
+                if !wide && super::plain_input::unsafe_integer(token) {
+                    floats.push(token);
+                }
+                Some(())
+            },
+            0,
+        )?;
         if !floats.is_empty() {
             // Each borrowed RawValue is a disjoint slice of this argument.
             // Map iteration need not follow source order.
@@ -336,14 +350,41 @@ impl Bindings {
         Some(())
     }
 
+    // A buffered number may be a float even when it arrived as an integer.
+    // Exempt only tokens whose selected binding rules out that conversion.
+    pub(super) fn buffered_numbers<T: TS + 'static>(raw: &str) -> HashSet<*const u8> {
+        let mut types = Self::default();
+        types.visit::<T>();
+        let mut exact = HashSet::new();
+        let may_narrow = crate::codegen::may_contain_f32::<T>();
+        types.numeric_tokens(
+            vec![&types.types[&TypeId::of::<T>()]],
+            raw,
+            &mut |token, variants| {
+                if variants == [WIDE]
+                    || (variants == ["number"]
+                        && !may_narrow
+                        && (!super::plain_input::unsafe_integer(token)
+                            || token
+                                .parse::<f64>()
+                                .is_ok_and(|n| format!("{n:.0}") == token)))
+                {
+                    exact.insert(token.as_ptr());
+                }
+                Some(())
+            },
+            0,
+        );
+        exact
+    }
+
     // Walk the JSON, not the declaration. An unknown container must not let
     // unsafe digits through just because its spelling wasn't recognized.
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     fn numeric_tokens<'a, 'v>(
         &'a self,
         types: Vec<&'a str>,
         text: &'v str,
-        floats: &mut Vec<&'v str>,
+        visit: &mut impl FnMut(&'v str, &[&str]) -> Option<()>,
         depth: usize,
     ) -> Option<()> {
         if depth > 128 {
@@ -383,7 +424,7 @@ impl Bindings {
                     let child = fields
                         .remove(key.as_str())
                         .unwrap_or_else(|| dynamic.clone());
-                    self.numeric_tokens(child, value.get(), floats, depth + 1)?;
+                    self.numeric_tokens(child, value.get(), visit, depth + 1)?;
                 }
             }
             b'[' => {
@@ -400,18 +441,10 @@ impl Bindings {
                             members(ty.strip_prefix('[')?.strip_suffix(']')?, ',').nth(index)
                         })
                         .collect();
-                    self.numeric_tokens(child, item.get(), floats, depth + 1)?;
+                    self.numeric_tokens(child, item.get(), visit, depth + 1)?;
                 }
             }
-            b'-' | b'0'..=b'9' => {
-                let wide = variants.contains(&WIDE) || variants.contains(&"bigint");
-                if wide && variants.contains(&"number") {
-                    return None;
-                }
-                if !wide && super::plain_input::unsafe_integer(text) {
-                    floats.push(text);
-                }
-            }
+            b'-' | b'0'..=b'9' => visit(text, &variants)?,
             _ => {}
         }
         Some(())

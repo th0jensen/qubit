@@ -145,7 +145,55 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
         WRITES.fetch_add(1, Ordering::SeqCst);
         format!("{signed},{unsigned}")
     }
-    let router = Router::new().handler(save).handler(nested).handler(typed);
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    #[serde(tag = "kind")]
+    enum Payment {
+        Json { data: Value },
+        Transfer { amount: f32 },
+        Refund { amount: f64 },
+        Account { id: u64 },
+    }
+    #[qubit::handler(mutation)]
+    fn pay(_ctx: (), payment: Payment) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        match payment {
+            Payment::Json { data } => data.to_string(),
+            Payment::Transfer { amount } => format!("transfer:{amount:.2}"),
+            Payment::Refund { amount } => format!("refund:{amount:.2}"),
+            Payment::Account { id } => format!("account:{id}"),
+        }
+    }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    #[serde(untagged)]
+    enum Reading {
+        Label(String),
+        Rate(f32),
+    }
+    #[qubit::handler(mutation)]
+    fn readings(_ctx: (), rows: Vec<Option<Reading>>) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        match rows.into_iter().flatten().next().unwrap() {
+            Reading::Label(text) => text,
+            Reading::Rate(rate) => format!("{rate:.2}"),
+        }
+    }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    struct Rates {
+        #[serde(flatten)]
+        values: std::collections::BTreeMap<String, f32>,
+    }
+    #[qubit::handler(mutation)]
+    fn rates(_ctx: (), row: Rates) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        format!("{:.2}", row.values["rate"])
+    }
+    let router = Router::new()
+        .handler(save)
+        .handler(nested)
+        .handler(typed)
+        .handler(pay)
+        .handler(readings)
+        .handler(rates);
     let (service, _handle) = router.as_rpc(()).into_service();
     let app = axum::Router::new().fallback_service(service);
     let plain = router.as_plain_http(());
@@ -154,6 +202,57 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
     let precise = Number::from_u128(u128::MAX).is_some();
     let limits = format!("{},{}", i128::MIN, u128::MAX);
     let mut cases = vec![("typed", limits.clone(), Some(limits))];
+    let exact_refund = r#"{"kind":"Refund","amount":9007199254740992}"#;
+    for (params, expected) in [
+        (exact_refund, Some("refund:9007199254740992.00")),
+        (r#"{"kind":"Transfer","amount":16777217}"#, None),
+        (r#"{"amount":1e50,"kind":"Transfer"}"#, None),
+        (r#"{"kind":"Refund","amount":9007199254740993}"#, None),
+        (
+            r#"{"kind":"Json","data":{"rows":[{"id":18446744073709551617}]}}"#,
+            None,
+        ),
+        (
+            r#"{"kind":"Transfer","amount":16777218}"#,
+            Some("transfer:16777218.00"),
+        ),
+        (
+            r#"{"kind":"Refund","amount":4503599627370496}"#,
+            Some("refund:4503599627370496.00"),
+        ),
+        (
+            r#"{"id":18446744073709551615,"kind":"Account"}"#,
+            Some("account:18446744073709551615"),
+        ),
+        (r#"{"kind":"Json","data":{"id":42}}"#, Some(r#"{"id":42}"#)),
+        (
+            r#"{"kind":"Transfer","amount":1.25}"#,
+            (!precise).then_some("transfer:1.25"),
+        ),
+    ] {
+        cases.push(("pay", params.to_owned(), expected.map(str::to_owned)));
+    }
+    for (token, expected) in [
+        ("-16777217", None),
+        ("-1e50", None),
+        ("16777216", Some("16777216.00")),
+    ] {
+        cases.push((
+            "readings",
+            format!("[null,{token}]"),
+            expected.map(str::to_owned),
+        ));
+        cases.push((
+            "rates",
+            format!(r#"{{"rate":{token}}}"#),
+            expected.map(str::to_owned),
+        ));
+    }
+    cases.push((
+        "pay",
+        r#"{"kind":"Json","data":{"id":9007199254740993}}"#.to_owned(),
+        None,
+    ));
     for (token, fits) in [
         ("9007199254740993", true),
         ("9007199254740992", true),
@@ -222,12 +321,17 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
                 .await
                 .unwrap();
             let reply: Value = serde_json::from_slice(&bytes).unwrap();
+            // Tagged HTTP restores e0 above MAX_SAFE_INTEGER. With arbitrary
+            // precision Serde would buffer that exponent as a private map.
+            let expected = expected
+                .as_ref()
+                .filter(|_| !(precise && !prefix.is_empty() && params == exact_refund));
             assert_eq!(
                 WRITES.load(Ordering::SeqCst) - before,
                 usize::from(expected.is_some()),
                 "{accept} {input}: {reply}"
             );
-            if let Some(value) = &expected {
+            if let Some(value) = expected {
                 assert_eq!(status, 200);
                 assert_eq!(reply, format!("{prefix}{value}"), "{accept} {input}");
             } else {

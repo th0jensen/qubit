@@ -188,6 +188,12 @@ impl TypeVisitor for SizeVisitor {
     }
 }
 
+pub(crate) fn may_contain_f32<T: TS + 'static>() -> bool {
+    let mut types = SizeVisitor::default();
+    types.visit::<T>();
+    types.ambiguous || types.seen.contains(&TypeId::of::<f32>())
+}
+
 fn has_sizes<T: TS + ?Sized + 'static>() -> bool {
     let mut types = SizeVisitor::default();
     types.visit::<T>();

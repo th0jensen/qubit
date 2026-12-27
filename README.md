@@ -204,8 +204,12 @@ Qubit sends large `f32` results with enough digits for JavaScript to replay the 
 integer. For example, `10000001024` returns as `10000001024`, not `10000001000`.
 Decimal and exponent inputs still use floating-point arithmetic: `1e50` fits `f64`
 but overflows `f32`. Plain HTTP reserves the `e0` suffix on large integer digits
-for its normalized integer check. Use concrete float fields: custom deserializers
-and Serde variants that buffer values before choosing a type control their own casts.
+for its normalized integer check. Custom decoders must validate their own casts.
+
+Serde can buffer a number before choosing a variant or a flattened field. Qubit
+checks it before Serde loses the original digits. If the binding cannot rule out
+`f32`, Qubit can reject an integer like `16777217` even when the eventual field
+is `f64` or JSON. Use directly typed fields to avoid this ambiguity.
 
 For native and Worker JSON-RPC and both plain HTTP formats, `serde_json::Value` and
 `Number` arguments accept integer
@@ -288,8 +292,10 @@ in a list. It includes large JavaScript numbers restored to exponent form by the
 
 Directly typed fields such as `f64`, `u128`, `serde_json::Number` and `serde_json::Value`
 follow the [numeric argument rules above](#json-rpc-numbers-checkout). Both plain HTTP
-formats preserve integer digits in nested JSON, even when the tagged router adds `e0`
-to guard pointer-sized fields. Neither mode can recover digits a client already rounded.
+formats preserve integer digits in directly typed nested JSON, even when the tagged
+router adds `e0` to guard pointer-sized fields. In a buffered variant, Qubit rejects
+the request if replaying that marker would round the integer. Neither mode can
+recover digits a client already rounded.
 
 To accept these inputs on native plain HTTP, wrap the **handler argument** in `Plain<T>`
 and implement `FromPlainHttp` for `T`. Keep the original derives and client types. This

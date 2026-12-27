@@ -1,16 +1,17 @@
 //! Keep Serde's typed numeric calls intact. With arbitrary precision, a number
 //! passed to deserialize_any can instead look like a one-entry string map.
-use std::fmt;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use std::marker::PhantomData;
+use std::{cell::OnceCell, fmt};
 
 use serde::{
     Deserialize, Deserializer,
     de::{self, DeserializeSeed, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor},
 };
 use serde_json::{Number, Value, value::RawValue};
+use ts_rs::TS;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-use ts_rs::{Config, TS, TypeVisitor};
+use ts_rs::{Config, TypeVisitor};
 
 /// Decode a [`Plain`] argument from its JSON token, before Serde buffers variants.
 /// Select the variant by token shape or discriminator, then deserialize its
@@ -79,20 +80,26 @@ impl<'de, T: FromPlainHttp + Deserialize<'de>> Deserialize<'de> for Plain<T> {
     }
 }
 
-pub(super) struct Arguments<T, const PLAIN_HTTP: bool>(pub T);
+pub(super) struct Argument<T, const PLAIN_HTTP: bool>(pub T);
 
-impl<'de, T: Deserialize<'de>, const PLAIN_HTTP: bool> Deserialize<'de>
-    for Arguments<T, PLAIN_HTTP>
+impl<'de, T: Deserialize<'de> + TS + 'static, const PLAIN_HTTP: bool> Deserialize<'de>
+    for Argument<T, PLAIN_HTTP>
 {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        T::deserialize(Guard(
-            d,
-            Mode {
-                plain: PLAIN_HTTP,
-                depth: 0,
+        let raw = <&RawValue>::deserialize(d)?.get();
+        let exact = OnceCell::new();
+        let mode = Mode {
+            plain: PLAIN_HTTP,
+            depth: 0,
+            exact: &|token| {
+                exact
+                    .get_or_init(|| super::plain_json::Bindings::buffered_numbers::<T>(raw))
+                    .contains(&token.as_ptr())
             },
-        ))
-        .map(Self)
+        };
+        T::deserialize(Guard(&mut serde_json::Deserializer::from_str(raw), mode))
+            .map(Self)
+            .map_err(de::Error::custom)
     }
 }
 
@@ -100,9 +107,10 @@ impl<'de, T: Deserialize<'de>, const PLAIN_HTTP: bool> Deserialize<'de>
 // inferring it from TS (Number and f64 both export as `number`). The counter
 // bounds nested deserialize_any calls that start a fresh JSON parser.
 #[derive(Clone, Copy)]
-struct Mode {
+struct Mode<'a> {
     plain: bool,
     depth: u8,
+    exact: &'a dyn Fn(&str) -> bool,
 }
 
 pub(super) fn unsafe_integer(token: &str) -> bool {
@@ -112,7 +120,7 @@ pub(super) fn unsafe_integer(token: &str) -> bool {
             .is_ok_and(|n| n.unsigned_abs() < 1 << 53)
 }
 
-impl Mode {
+impl Mode<'_> {
     // Bindings::prepare appends e0 so unsafe integers cannot enter usize.
     // Once Serde identifies a float or JSON destination, use the original digits.
     fn original_number(self, raw: &str) -> &str {
@@ -126,7 +134,7 @@ impl Mode {
     }
 }
 
-struct Guard<T>(T, Mode);
+struct Guard<'a, T>(T, Mode<'a>);
 
 macro_rules! forward {
     ($($method:ident $(($($arg:ident: $ty:ty),*))?),* $(,)?) => {$(
@@ -160,7 +168,7 @@ macro_rules! checked_float {
     };
 }
 
-impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<D> {
+impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<'_, D> {
     type Error = D::Error;
     checked_float!(deserialize_f32, f32, visit_f32);
     checked_float!(deserialize_f64, f64, visit_f64);
@@ -178,9 +186,8 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<D> {
         let precise = Number::from_u128(u128::MAX).is_some();
         let json = id == typeid::of::<Number>() || id == typeid::of::<Value>();
         // Plain JSON needs a recursive walk even with arbitrary precision:
-        // a nested integer may carry the router's e0 marker. Leave default
-        // plain Serde buffering alone when the destination isn't JSON.
-        if (precise && json && !self.1.plain) || (!precise && !json && self.1.plain) {
+        // a nested integer may carry the router's e0 marker.
+        if precise && json && !self.1.plain {
             return self.0.deserialize_any(v);
         }
         let raw = <&RawValue>::deserialize(self.0)?.get();
@@ -203,6 +210,40 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<D> {
                     return Err(de::Error::custom(
                         "ambiguous buffered number; use a concrete numeric field",
                     ));
+                }
+                if !json {
+                    // Serde replays buffered numbers without calling this
+                    // deserializer again. Check the narrowest possible float
+                    // before losing the original token or the destination.
+                    let digits = self.1.original_number(raw);
+                    let integer = !digits.contains(['.', 'e', 'E']);
+                    let value = if integer {
+                        digits.parse::<f64>().map_err(de::Error::custom)?
+                    } else {
+                        // Keep serde_json's decimal rounding for buffered data.
+                        serde_json::from_str::<f64>(raw).map_err(de::Error::custom)?
+                    };
+                    let n = value as f32;
+                    let rounds = integer && n.abs() >= (1u32 << f32::MANTISSA_DIGITS) as f32
+                        && format!("{n:.0}") != digits;
+                    if !value.is_finite() || ((!n.is_finite() || rounds) && !(self.1.exact)(digits)) {
+                        return Err(de::Error::custom(
+                            "lossy buffered number; use a concrete numeric field",
+                        ));
+                    }
+                    if !integer {
+                        // Replay the same float we checked, without a second
+                        // conversion at the f32 overflow boundary.
+                        return v.visit_f64(value);
+                    }
+                    if wide && self.1.plain {
+                        // Keep the marker on the float path so usize still
+                        // rejects it, but never replay a rounded integer.
+                        if format!("{value:.0}") != digits {
+                            return Err(de::Error::custom("lossy buffered integer"));
+                        }
+                        return v.visit_f64(value);
+                    }
                 }
                 if wide && !raw.contains(['.', 'e', 'E']) {
                     return Err(de::Error::custom(
@@ -264,7 +305,7 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<D> {
     }
 }
 
-impl<'de, V: Visitor<'de>> Visitor<'de> for Guard<V> {
+impl<'de, V: Visitor<'de>> Visitor<'de> for Guard<'_, V> {
     type Value = V::Value;
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         self.0.expecting(f)
@@ -289,13 +330,13 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for Guard<V> {
     }
 }
 
-impl<'de, S: DeserializeSeed<'de>> DeserializeSeed<'de> for Guard<S> {
+impl<'de, S: DeserializeSeed<'de>> DeserializeSeed<'de> for Guard<'_, S> {
     type Value = S::Value;
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
         self.0.deserialize(Guard(d, self.1))
     }
 }
-impl<'de, A: SeqAccess<'de>> SeqAccess<'de> for Guard<A> {
+impl<'de, A: SeqAccess<'de>> SeqAccess<'de> for Guard<'_, A> {
     type Error = A::Error;
     fn next_element_seed<S: DeserializeSeed<'de>>(
         &mut self,
@@ -304,7 +345,7 @@ impl<'de, A: SeqAccess<'de>> SeqAccess<'de> for Guard<A> {
         self.0.next_element_seed(Guard(s, self.1))
     }
 }
-impl<'de, A: MapAccess<'de>> MapAccess<'de> for Guard<A> {
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for Guard<'_, A> {
     type Error = A::Error;
     fn next_key_seed<S: DeserializeSeed<'de>>(
         &mut self,
@@ -316,9 +357,9 @@ impl<'de, A: MapAccess<'de>> MapAccess<'de> for Guard<A> {
         self.0.next_value_seed(Guard(s, self.1))
     }
 }
-impl<'de, A: EnumAccess<'de>> EnumAccess<'de> for Guard<A> {
+impl<'a, 'de, A: EnumAccess<'de>> EnumAccess<'de> for Guard<'a, A> {
     type Error = A::Error;
-    type Variant = Guard<A::Variant>;
+    type Variant = Guard<'a, A::Variant>;
     fn variant_seed<S: DeserializeSeed<'de>>(
         self,
         s: S,
@@ -327,7 +368,7 @@ impl<'de, A: EnumAccess<'de>> EnumAccess<'de> for Guard<A> {
         Ok((key, Guard(value, self.1)))
     }
 }
-impl<'de, A: VariantAccess<'de>> VariantAccess<'de> for Guard<A> {
+impl<'de, A: VariantAccess<'de>> VariantAccess<'de> for Guard<'_, A> {
     type Error = A::Error;
     fn unit_variant(self) -> Result<(), Self::Error> {
         self.0.unit_variant()
