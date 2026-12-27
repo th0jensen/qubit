@@ -1,7 +1,17 @@
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{ToTokens, quote};
+use syn::{Attribute, Data, DeriveInput, GenericArgument, PathArguments, Type, parse_quote};
 
 pub fn ts(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let mut item = match syn::parse2::<DeriveInput>(item) {
+        Ok(item) => item,
+        Err(err) => return err.into_compile_error(),
+    };
+    let fields = if attr.is_empty() {
+        numeric_fields(&mut item)
+    } else {
+        None
+    };
     let ts_rs_path = quote!(::qubit::__private::ts_rs);
     let ts_rs_path_str = ts_rs_path.to_string();
 
@@ -20,5 +30,80 @@ pub fn ts(attr: TokenStream, item: TokenStream) -> TokenStream {
         #[derive(#ts_rs_path::TS)]
         #[ts(#attr)]
         #item
+        #fields
     }
+}
+
+// ts-rs calls both u32 and usize `number`. Use its wide integer binding for
+// size leaves before they lose their position, without changing the Rust type.
+fn widen(ty: &mut Type) {
+    match ty {
+        Type::Path(t) if t.path.is_ident("usize") => *ty = parse_quote!(::core::primitive::u64),
+        Type::Path(t) if t.path.is_ident("isize") => *ty = parse_quote!(::core::primitive::i64),
+        Type::Tuple(t) => t.elems.iter_mut().for_each(widen),
+        Type::Path(t) => {
+            let segment = t.path.segments.last_mut().unwrap();
+            if (segment.ident == "Option" || segment.ident == "Vec")
+                && let PathArguments::AngleBracketed(args) = &mut segment.arguments
+                && let Some(GenericArgument::Type(inner)) = args.args.first_mut()
+            {
+                widen(inner);
+            }
+        }
+        _ => {}
+    }
+}
+
+// Don't require TS on fields the derive may omit, substitute or compile out.
+fn opaque(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|a| {
+        let path = a.path();
+        path.is_ident("cfg")
+            || path.is_ident("cfg_attr")
+            || (path.is_ident("ts") && !a.parse_args::<syn::Ident>().is_ok_and(|i| i == "inline"))
+            || (path.is_ident("serde")
+                && !a
+                    .parse_args::<syn::Meta>()
+                    .is_ok_and(|m| m.path().is_ident("rename")))
+    })
+}
+
+fn numeric_fields(item: &mut DeriveInput) -> Option<TokenStream> {
+    if !item.generics.params.is_empty() || item.attrs.iter().any(|a| a.path().is_ident("ts")) {
+        return None;
+    }
+    let name = &item.ident;
+    let fields: Vec<_> = match &mut item.data {
+        Data::Struct(s) => s.fields.iter_mut().collect(),
+        Data::Enum(e) if !e.variants.iter().any(|v| opaque(&v.attrs)) => {
+            e.variants.iter_mut().flat_map(|v| &mut v.fields).collect()
+        }
+        _ => return None,
+    };
+    if fields.iter().any(|f| opaque(&f.attrs)) {
+        return None;
+    }
+    let mut types = Vec::new();
+    for field in fields {
+        let mut ty = field.ty.clone();
+        widen(&mut ty);
+        if ty != field.ty {
+            let binding = ty.to_token_stream().to_string();
+            field.attrs.push(parse_quote!(#[ts(as = #binding)]));
+        }
+        types.push(ty);
+    }
+    Some(quote! {
+        impl ::qubit::__private::VisitFields for #name {
+            fn visit_fields(numbers: &mut ::qubit::__private::Numbers) {
+                #(numbers.field::<#types>();)*
+            }
+        }
+        ::qubit::__private::inventory::submit! {
+            ::qubit::__private::NumericFields {
+                id: ::core::any::TypeId::of::<#name>,
+                visit: <#name as ::qubit::__private::VisitFields>::visit_fields,
+            }
+        }
+    })
 }
