@@ -3,15 +3,20 @@ pub mod marker;
 pub mod response;
 pub mod ts;
 
+#[cfg(not(target_arch = "wasm32"))]
 use futures::{Stream, StreamExt};
 use jsonrpsee::{
-    RpcModule, SubscriptionCloseResponse, SubscriptionMessage,
+    RpcModule,
     types::{ErrorCode, Params, ResponsePayload},
 };
+#[cfg(not(target_arch = "wasm32"))]
+use jsonrpsee::{SubscriptionCloseResponse, SubscriptionMessage};
 use serde::Deserialize;
+#[cfg(not(target_arch = "wasm32"))]
 use serde_json::json;
 use ts_rs::TS;
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::pin::pin;
 
 use self::response::UnaryResponse;
@@ -233,6 +238,7 @@ where
 }
 
 /// Register a subscription that returns a [`Stream`] directly.
+#[cfg(not(target_arch = "wasm32"))]
 impl<Ctx, T, MValue, MSig> RegisterableHandler<Ctx, MSig, MValue, marker::MStream<MValue>> for T
 where
     Ctx: 'static + Clone + Send + Sync,
@@ -253,6 +259,7 @@ where
 }
 
 /// Register a subscription whose [`Future`] resolves to a [`Stream`].
+#[cfg(not(target_arch = "wasm32"))]
 impl<Ctx, T, MValue, MSig>
     RegisterableHandler<Ctx, MSig, MValue, marker::MFuture<marker::MStream<MValue>>> for T
 where
@@ -270,6 +277,7 @@ where
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
     module: &mut RpcModule<Ctx>,
     method_name: String,

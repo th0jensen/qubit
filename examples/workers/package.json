@@ -1,0 +1,12 @@
+{
+  "name": "qubit-worker-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test --test-timeout=30000 test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@qubit-rs/client": "workspace:*",
+    "miniflare": "4.20251011.0"
+  }
+}

@@ -1,6 +1,9 @@
 //! Anything required by the macro.
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use ::linkme;
 pub use ::ts_rs;
 
-pub use crate::reflection::handler::{HANDLER_DEFINITIONS, HandlerKind, HandlerMeta};
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::reflection::handler::HANDLER_DEFINITIONS;
+pub use crate::reflection::handler::{HandlerKind, HandlerMeta};

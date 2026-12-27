@@ -1,5 +1,5 @@
 [workspace]
-members = ["./crates/qubit-macros"]
+members = ["./crates/qubit-macros", "./examples/workers"]
 exclude = [
   "./examples/authentication",
   "./examples/chaos",
@@ -19,32 +19,40 @@ description = "Seamless RPC for Rust & TypeScript"
 exclude = ["./client", "./example"]
 
 [dependencies]
-axum = "0.8"
-base64 = "0.22"
 futures = "0.3.31"
 http = "1.3"
-hyper = { version = "1.6", features = ["server"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-jsonrpsee = { version = "0.25", features = ["server"] }
+jsonrpsee = { version = "0.25", features = ["server-core", "jsonrpsee-types"] }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = { version = "1.0.140", features = ["raw_value"] }
-soketto = { version = "0.8", features = ["http"] }
-tokio = { version = "1.44", features = ["macros", "rt", "rt-multi-thread", "sync"] }
-tokio-util = { version = "0.7", features = ["compat"] }
-tower = { version = "0.5", features = ["util"] }
+tokio = { version = "1.44", features = ["sync"] }
 ts-rs = { version = "12.0.1", features = [
   "serde-compat",
 ], default-features = false }
 qubit-macros = { version = "1.0.0-beta.1", path = "./crates/qubit-macros" }
 trait-variant = "0.1.2"
-urlencoding = "2.1.3"
 derive_more = { version = "2.0.1", features = ["deref"] }
-linkme = "0.3.33"
-lazy_static = "1.5.0"
 thiserror = "2.0.12"
 tracing = "0.1"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+axum = "0.8"
+base64 = "0.22"
+hyper = { version = "1.6", features = ["server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+jsonrpsee = { version = "0.25", features = ["server"] }
+lazy_static = "1.5.0"
+linkme = "0.3.33"
+soketto = { version = "0.8", features = ["http"] }
+tokio = { version = "1.44", features = ["macros", "rt", "rt-multi-thread"] }
+tokio-util = { version = "0.7", features = ["compat"] }
+tower = { version = "0.5", features = ["util"] }
+urlencoding = "2.1.3"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.3", features = ["wasm_js"] }
+
 [features]
+workers = []
 ts-format = ["ts-rs/format"]
 ts-serde-json = ["ts-rs/serde-json-impl"]
 ts-chrono = ["ts-rs/chrono-impl"]

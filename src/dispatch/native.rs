@@ -9,21 +9,17 @@ use futures::{
 use http::{Method, Request, StatusCode, header};
 use hyper_util::rt::TokioIo;
 use jsonrpsee::{
-    BoundedSubscriptions, ConnectionId, MethodResponse, MethodSink, Methods,
+    BoundedSubscriptions, ConnectionId, MethodSink, Methods,
     core::{TEN_MB_SIZE_BYTES as LIMIT, http_helpers::read_header_value},
     server::{
         ConnectionGuard, HttpBody, HttpResponse, StopHandle,
         http::{content_type_is_json, response},
     },
-    types::{
-        ErrorCode, Id,
-        error::{reject_too_big_batch_response, reject_too_big_request},
-    },
+    types::{ErrorCode, Id, error::reject_too_big_request},
 };
-use serde_json::value::RawValue;
 use tokio_util::compat::TokioAsyncReadCompatExt;
 
-use super::{Dispatch, Reply};
+use super::Dispatch;
 
 // Only subscription tasks should delay socket teardown, not arbitrary copies of
 // request extensions retained by a handler.
@@ -52,73 +48,6 @@ impl Drop for ShutdownGuard {
     fn drop(&mut self) {
         // The listener and all WebSockets may already have exited.
         let _ = self.0.stop();
-    }
-}
-
-impl Dispatch {
-    async fn message(&self, data: &[u8], overloaded: bool) -> Option<Reply> {
-        let error = |code| Some(Reply::new(MethodResponse::error(Id::Null, code), None));
-        let entry = async |data: &[u8], batch: bool| {
-            if batch && !data.starts_with(b"{") {
-                error(ErrorCode::InvalidRequest)
-            } else if let Ok(call) = serde_json::from_slice::<super::Call>(data) {
-                self.request(call, batch, overloaded).await
-            } else if batch || serde_json::from_slice::<&RawValue>(data).is_ok() {
-                // Only a valid request envelope establishes a response ID.
-                error(ErrorCode::InvalidRequest)
-            } else {
-                error(ErrorCode::ParseError)
-            }
-        };
-        match data.trim_ascii_start().first() {
-            Some(b'[') => {
-                let Ok(entries) = serde_json::from_slice::<Vec<&RawValue>>(data) else {
-                    return error(ErrorCode::ParseError);
-                };
-                if entries.is_empty() {
-                    return error(ErrorCode::InvalidRequest);
-                }
-                let mut batch = String::from("[");
-                let mut extensions = http::Extensions::new();
-                let mut streams = Vec::new();
-                let mut entries = entries.into_iter();
-                for raw in entries.by_ref() {
-                    let Some(reply) = entry(raw.get().as_bytes(), true).await else {
-                        continue;
-                    };
-                    // Account for the comma or closing bracket after the restored ID.
-                    if batch.len() + reply.json.get().len() + 1 > self.response_limit {
-                        // Overflow limits the reply, not execution. Release buffered
-                        // replies and unacknowledged streams before dispatching the rest.
-                        drop((batch, extensions, streams, reply));
-                        for remaining in entries {
-                            drop(entry(remaining.get().as_bytes(), true).await);
-                        }
-                        let error = reject_too_big_batch_response(self.response_limit);
-                        return Some(Reply::new(MethodResponse::error(Id::Null, error), None));
-                    }
-                    extensions.extend(reply.extensions);
-                    streams.extend(reply.streams);
-                    batch.push_str(reply.json.get());
-                    batch.push(',');
-                }
-                if batch.len() == 1 {
-                    return None;
-                }
-                batch.pop();
-                batch.push(']');
-                Some(Reply {
-                    json: RawValue::from_string(batch).expect("valid batch"),
-                    extensions,
-                    streams,
-                    code: None,
-                    notify: None,
-                })
-            }
-            // Scalars fail Call deserialization, then entry distinguishes valid
-            // JSON from malformed input just as it does for invalid objects.
-            _ => entry(data, false).await,
-        }
     }
 }
 

@@ -1,4 +1,5 @@
 //! Decode at Qubit's wire boundary: serde's `Option` otherwise erases explicit JSON null.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod native;
 
 use std::borrow::Cow;
@@ -6,7 +7,7 @@ use std::borrow::Cow;
 use jsonrpsee::{
     ConnectionId, Extensions, MethodCallback, MethodResponse, MethodSink, Methods,
     core::id_providers::RandomStringIdProvider,
-    types::{ErrorCode, Id, Params, TwoPointZero},
+    types::{ErrorCode, Id, Params, TwoPointZero, error::reject_too_big_batch_response},
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -93,6 +94,7 @@ impl Reply {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn send(self, sink: &MethodSink) {
         if sink.send(self.json).await.is_err() {
             return;
@@ -115,7 +117,7 @@ impl Reply {
     }
 }
 
-struct Dispatch {
+pub(crate) struct Dispatch {
     methods: Methods,
     conn: ConnectionId,
     extensions: Extensions,
@@ -124,6 +126,24 @@ struct Dispatch {
 }
 
 impl Dispatch {
+    #[cfg(feature = "workers")]
+    pub(crate) async fn unary(methods: Methods, input: &str) -> String {
+        let dispatch = Self {
+            methods,
+            conn: ConnectionId(0),
+            extensions: Extensions::new(),
+            response_limit: jsonrpsee::core::TEN_MB_SIZE_BYTES as usize,
+            subscriptions: None,
+        };
+        let Some(reply) = dispatch.message(input.as_bytes(), false).await else {
+            return String::new();
+        };
+        if let Some(notify) = reply.notify {
+            notify.notify(reply.code.is_none());
+        }
+        String::from(Box::<str>::from(reply.json))
+    }
+
     async fn request(&self, call: Call<'_>, batch: bool, overloaded: bool) -> Option<Reply> {
         let expects_reply = call.id.is_some();
         let RequestId { rpc: id, negative } = call.id.unwrap_or(RequestId {
@@ -212,5 +232,72 @@ impl Dispatch {
             reply.streams.extend(stream);
         }
         Some(reply)
+    }
+}
+
+impl Dispatch {
+    async fn message(&self, data: &[u8], overloaded: bool) -> Option<Reply> {
+        let error = |code| Some(Reply::new(MethodResponse::error(Id::Null, code), None));
+        let entry = async |data: &[u8], batch: bool| {
+            if batch && !data.starts_with(b"{") {
+                error(ErrorCode::InvalidRequest)
+            } else if let Ok(call) = serde_json::from_slice::<Call>(data) {
+                self.request(call, batch, overloaded).await
+            } else if batch || serde_json::from_slice::<&RawValue>(data).is_ok() {
+                // Only a valid request envelope establishes a response ID.
+                error(ErrorCode::InvalidRequest)
+            } else {
+                error(ErrorCode::ParseError)
+            }
+        };
+        match data.trim_ascii_start().first() {
+            Some(b'[') => {
+                let Ok(entries) = serde_json::from_slice::<Vec<&RawValue>>(data) else {
+                    return error(ErrorCode::ParseError);
+                };
+                if entries.is_empty() {
+                    return error(ErrorCode::InvalidRequest);
+                }
+                let mut batch = String::from("[");
+                let mut extensions = http::Extensions::new();
+                let mut streams = Vec::new();
+                let mut entries = entries.into_iter();
+                for raw in entries.by_ref() {
+                    let Some(reply) = entry(raw.get().as_bytes(), true).await else {
+                        continue;
+                    };
+                    // Account for the comma or closing bracket after the restored ID.
+                    if batch.len() + reply.json.get().len() + 1 > self.response_limit {
+                        // Overflow limits the reply, not execution. Release buffered
+                        // replies and unacknowledged streams before dispatching the rest.
+                        drop((batch, extensions, streams, reply));
+                        for remaining in entries {
+                            drop(entry(remaining.get().as_bytes(), true).await);
+                        }
+                        let error = reject_too_big_batch_response(self.response_limit);
+                        return Some(Reply::new(MethodResponse::error(Id::Null, error), None));
+                    }
+                    extensions.extend(reply.extensions);
+                    streams.extend(reply.streams);
+                    batch.push_str(reply.json.get());
+                    batch.push(',');
+                }
+                if batch.len() == 1 {
+                    return None;
+                }
+                batch.pop();
+                batch.push(']');
+                Some(Reply {
+                    json: RawValue::from_string(batch).expect("valid batch"),
+                    extensions,
+                    streams,
+                    code: None,
+                    notify: None,
+                })
+            }
+            // Scalars fail Call deserialization, then entry distinguishes valid
+            // JSON from malformed input just as it does for invalid objects.
+            _ => entry(data, false).await,
+        }
     }
 }
