@@ -14,7 +14,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: cargo test --locked --features openrpc --test openrpc --example openrpc
-      - run: bash scripts/check-openrpc-client.sh
 
   worker-http:
     runs-on: ubuntu-latest

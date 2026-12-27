@@ -6,17 +6,6 @@ use serde_json::{Value, json};
 use super::*;
 use crate::handler::response::ResponseValue;
 
-mod map_keys;
-pub use map_keys::{FlattenedField, NewtypeField, map_keys};
-use map_keys::{NewtypeKeys, ResultRefs};
-use schemars::transform::Transform;
-
-fn wire_schema<T: ?Sized + JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
-    let mut schema = generator.subschema_for::<T>();
-    map_keys::<T>(&mut schema);
-    schema
-}
-
 pub(super) struct Method {
     meta: &'static HandlerMeta,
     params: fn(&mut SchemaGenerator) -> Schema,
@@ -38,13 +27,17 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
         self.register(handler, |entry, meta| {
             entry.openrpc = Some(Method {
                 meta,
-                params: wire_schema::<F::Params>,
-                result: wire_schema::<<F::Response as ResponseValue<MValue>>::Value>,
+                params: SchemaGenerator::subschema_for::<F::Params>,
+                result: SchemaGenerator::subschema_for::<
+                    <F::Response as ResponseValue<MValue>>::Value,
+                >,
             });
         })
     }
 
     /// Generate a complete OpenRPC 1.3.2 document, or list the missing methods.
+    /// JSON map keys are strings. Qubit does not infer Rust key ranges or
+    /// serialization-only struct tags. Use explicit response types when needed.
     pub fn openrpc(&self, title: &str, version: &str) -> io::Result<Value> {
         let doc = self.openrpc_partial(title, version)?;
         if let Some(missing) = doc.get("x-qubit-missing-methods") {
@@ -98,7 +91,6 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
         // Serde can give the same Rust type different input and output shapes.
         // Keep two namespaces, with references rooted at the OpenRPC document.
         let settings = SchemaSettings::draft07()
-            .with_transform(NewtypeKeys::default())
             .with_transform(schemars::transform::RecursiveTransform(integer_bounds));
         let mut input = settings
             .clone()
@@ -110,8 +102,6 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
             .into_generator();
         let mut methods = Vec::new();
         let mut missing = Vec::new();
-        let mut input_refs = ResultRefs::default();
-        let mut output_refs = ResultRefs::default();
         let id = json!({"type":"string"});
         for (name, (call, method)) in entries {
             let Some(method) = method else {
@@ -124,7 +114,7 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                     "result":{"name":"removed","schema":{"type":"boolean"}},"x-qubit-transport":"websocket"}));
                 continue;
             }
-            let tuple = schema(&mut input, method.params, &mut input_refs);
+            let tuple = schema(&mut input, method.params);
             let items = tuple
                 .get("items")
                 .and_then(Value::as_array)
@@ -142,7 +132,7 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                 .zip(items)
                 .map(|(name, schema)| json!({"name": name, "required": true, "schema": schema}))
                 .collect();
-            let result = schema(&mut output, method.result, &mut output_refs);
+            let result = schema(&mut output, method.result);
             let mut entry = json!({
                 "name": name, "paramStructure": "by-position", "params": params,
                 "result": {"name": "result", "schema": result}
@@ -176,18 +166,9 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
             methods.push(entry);
         }
         let mut schemas = BTreeMap::new();
-        for (prefix, mut generator, refs) in [
-            ("Input", input, input_refs),
-            ("Output", output, output_refs),
-        ] {
-            refs.resolve(&mut generator)?;
-            for (name, mut schema) in generator.take_definitions(true) {
-                let name = format!("{prefix}{name}");
-                // A shared custom title would collapse distinct input/output models on dereference.
-                if let Some(obj) = schema.as_object_mut() {
-                    obj.insert("title".into(), json!(name));
-                }
-                schemas.insert(name, schema);
+        for (prefix, mut generator) in [("Input", input), ("Output", output)] {
+            for (name, schema) in generator.take_definitions(true) {
+                schemas.insert(format!("{prefix}{name}"), schema);
             }
         }
         let mut doc = json!({
@@ -264,26 +245,6 @@ struct ComponentRefs(&'static str);
 
 impl schemars::transform::Transform for ComponentRefs {
     fn transform(&mut self, schema: &mut Schema) {
-        // A Serde struct tag is emitted on serialization only. Unlike enum
-        // tags it is just an unknown field to the deserializer.
-        if let Some(Value::Object(tags)) = schema.remove("x-qubit-output-tag")
-            && self.0 == "Output"
-        {
-            for (key, value) in tags {
-                schema
-                    .ensure_object()
-                    .entry("properties")
-                    .or_insert_with(|| json!({}))[&key] = json!({"type":"string","const":value});
-                if let Some(required) = schema
-                    .ensure_object()
-                    .entry("required")
-                    .or_insert_with(|| json!([]))
-                    .as_array_mut()
-                {
-                    required.push(json!(key));
-                }
-            }
-        }
         if let Some(Value::String(reference)) =
             schema.as_object_mut().and_then(|obj| obj.get_mut("$ref"))
             && let Some(name) = reference.strip_prefix("#/definitions/")
@@ -294,13 +255,8 @@ impl schemars::transform::Transform for ComponentRefs {
     }
 }
 
-fn schema(
-    generator: &mut SchemaGenerator,
-    make: fn(&mut SchemaGenerator) -> Schema,
-    refs: &mut ResultRefs,
-) -> Value {
+fn schema(generator: &mut SchemaGenerator, make: fn(&mut SchemaGenerator) -> Schema) -> Value {
     let mut schema = make(generator);
-    refs.transform(&mut schema);
     for transform in generator.transforms_mut() {
         transform.transform(&mut schema);
     }

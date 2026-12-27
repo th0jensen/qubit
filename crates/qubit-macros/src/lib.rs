@@ -23,5 +23,14 @@ pub fn ts(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Derive TypeScript and directional JSON Schema using Qubit's re-exports.
 #[proc_macro_attribute]
 pub fn rpc_type(attr: TokenStream, item: TokenStream) -> TokenStream {
-    macros::rpc_type(attr.into(), syn::parse_macro_input!(item)).into()
+    let item = proc_macro2::TokenStream::from(item);
+    macros::ts(
+        attr.into(),
+        quote::quote! {
+            #[derive(::qubit::__private::schemars::JsonSchema)]
+            #[schemars(crate = "::qubit::__private::schemars")]
+            #item
+        },
+    )
+    .into()
 }
