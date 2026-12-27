@@ -15,8 +15,11 @@ pnpm test
 The build writes `bindings.ts` from the compiled Worker. Miniflare runs `worker.js`
 in local workerd. For an interactive server, run `npx wrangler@4 dev --local`.
 
-Enable `workers` and register each annotated function with `worker_handler!` so
-Wasm can use its metadata without a native linker registry. Cache `into_unary()`
+Enable `workers` and pass `worker_handler!(crate::routes::get)` to `handler`,
+`openrpc_handler` or `handlers!` on both targets. Shared registration helpers
+can accept `qubit::HandlerInput<F>`. Native builds look up the function by type;
+Wasm needs the function and its generated metadata module, so use an importable
+handler path rather than a local variable holding a function. Cache `into_unary()`
 once per isolate: registration allocates permanent method names. The example
 counter is isolate-local, not durable storage.
 
