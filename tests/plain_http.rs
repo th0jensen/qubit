@@ -2,7 +2,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
-use qubit::{Extensions, FromRequestExtensions, Router, RpcError};
+use qubit::{Extensions, FromPlainHttp, FromRequestExtensions, Plain, Router, RpcError};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -359,6 +359,123 @@ async fn normalized_numbers_use_the_rust_destination_type() {
 }
 
 #[tokio::test]
+async fn buffered_numbers_require_a_variant_before_writing() {
+    use std::{
+        collections::BTreeMap,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+    static WRITES: AtomicUsize = AtomicUsize::new(0);
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    #[serde(untagged)]
+    enum Metric {
+        Labels(BTreeMap<String, String>),
+        Rate(f64),
+    }
+    impl FromPlainHttp for Metric {
+        fn from_plain_http(raw: &serde_json::value::RawValue) -> serde_json::Result<Self> {
+            if raw.get().starts_with('{') {
+                serde_json::from_str(raw.get()).map(Self::Labels)
+            } else {
+                serde_json::from_str(raw.get()).map(Self::Rate)
+            }
+        }
+    }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    struct Batch {
+        items: Vec<Option<Metric>>,
+    }
+    #[qubit::handler(mutation)]
+    fn ordinary(_ctx: (), m: Metric) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        match m {
+            Metric::Labels(labels) => format!("labels={labels:?}"),
+            Metric::Rate(n) => format!("rate={n}"),
+        }
+    }
+    #[qubit::handler(mutation)]
+    async fn checked(_ctx: (), m: Plain<Metric>) -> String {
+        ordinary((), m.0)
+    }
+    #[qubit::handler(mutation)]
+    fn nested(_ctx: (), batch: Batch) -> String {
+        ordinary((), batch.items.into_iter().flatten().next().unwrap())
+    }
+    let router = Router::new()
+        .handler(ordinary)
+        .handler(checked)
+        .handler(nested);
+    let types = router
+        .as_codegen()
+        .generate_type(qubit::TypeScript::new().without_preamble())
+        .unwrap();
+    assert!(!types.contains("Plain"), "{types}");
+    assert_eq!(types.matches("m: Metric").count(), 2, "{types}");
+    let app = router.as_plain_http(());
+    let precise = serde_json::Number::from_u128(u128::MAX).is_some();
+    for typed in [false, true] {
+        for (path, body, expected) in [
+            ("/ordinary", "[1.25]", (!precise).then_some("rate=1.25")),
+            ("/ordinary", "[-0]", (!precise).then_some("rate=-0")),
+            (
+                "/ordinary",
+                "[18446744073709551616]",
+                (!precise).then_some("rate=18446744073709552000"),
+            ),
+            (
+                "/nested",
+                r#"[{"items":[null,1.25e0]}]"#,
+                (!precise).then_some("rate=1.25"),
+            ),
+            ("/ordinary", "[7]", Some("rate=7")),
+            (
+                "/ordinary",
+                r#"[{"source":"sensor"}]"#,
+                Some(r#"labels={"source": "sensor"}"#),
+            ),
+            ("/checked", "[1.25]", Some("rate=1.25")),
+            (
+                "/checked",
+                r#"[{"source":"sensor"}]"#,
+                Some(r#"labels={"source": "sensor"}"#),
+            ),
+            ("/checked", r#"[{"source":1.25}]"#, None),
+        ] {
+            let before = WRITES.load(Ordering::SeqCst);
+            let mut req = Request::post(path).header(header::CONTENT_TYPE, "application/json");
+            if typed {
+                req = req.header(header::ACCEPT, "application/vnd.qubit.tagged+json");
+            }
+            let res = app
+                .clone()
+                .oneshot(req.body(Body::from(body)).unwrap())
+                .await
+                .unwrap();
+            let status = res.status();
+            let value: Value =
+                serde_json::from_slice(&to_bytes(res.into_body(), 1024).await.unwrap()).unwrap();
+            assert_eq!(
+                WRITES.load(Ordering::SeqCst) - before,
+                usize::from(expected.is_some()),
+                "{path} {body}: {value}"
+            );
+            if let Some(s) = expected {
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(value, format!("{}{s}", if typed { "s" } else { "" }));
+            } else {
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+                assert_eq!(value["code"], -32602);
+            }
+        }
+    }
+    // Even the explicitly wrapped handler uses its original Serde derive on RPC.
+    let rpc = router.as_rpc(()).into_module();
+    let direct: String = rpc.call("ordinary", [1.25]).await.unwrap();
+    let wrapped: String = rpc.call("checked", [1.25]).await.unwrap();
+    assert_eq!(wrapped, direct);
+    assert_eq!(wrapped.starts_with("labels="), precise);
+}
+
+#[tokio::test]
 #[cfg(feature = "ts-serde-json")]
 async fn typed_mixed_arguments_preserve_fields_and_decimal_precision() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -370,9 +487,103 @@ async fn typed_mixed_arguments_preserve_fields_and_decimal_precision() {
         size: usize,
     }
     #[derive(serde::Deserialize, ts_rs::TS)]
+    #[serde(untagged)]
+    enum Amount {
+        Labels(std::collections::BTreeMap<String, String>),
+        Exact(serde_json::Number),
+    }
+    impl FromPlainHttp for Amount {
+        fn from_plain_http(raw: &serde_json::value::RawValue) -> serde_json::Result<Self> {
+            if raw.get().starts_with('{') {
+                serde_json::from_str(raw.get()).map(Self::Labels)
+            } else {
+                serde_json::from_str(raw.get()).map(Self::Exact)
+            }
+        }
+    }
+    #[qubit::handler(mutation)]
+    fn amount(_ctx: (), input: Amount) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        match input {
+            Amount::Labels(labels) => format!("labels={labels:?}"),
+            Amount::Exact(n) => n.to_string(),
+        }
+    }
+    #[qubit::handler(mutation)]
+    fn checked_amount(_ctx: (), input: Plain<Amount>) -> String {
+        amount((), input.0)
+    }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    #[serde(tag = "kind")]
+    enum Reading<T> {
+        Scale { amount: T, rate: f64 },
+        Swapped { amount: f64, rate: T },
+    }
+    impl FromPlainHttp for Reading<serde_json::Number> {
+        fn from_plain_http(raw: &serde_json::value::RawValue) -> serde_json::Result<Self> {
+            use serde_json::value::RawValue;
+            #[derive(serde::Deserialize)]
+            enum Kind {
+                Scale,
+                Swapped,
+            }
+            #[derive(serde::Deserialize)]
+            struct Fields<'a> {
+                kind: Kind,
+                #[serde(borrow)]
+                amount: &'a RawValue,
+                #[serde(borrow)]
+                rate: &'a RawValue,
+            }
+            let fields: Fields = serde_json::from_str(raw.get())?;
+            let amount = fields.amount.get();
+            let rate = fields.rate.get();
+            Ok(match fields.kind {
+                Kind::Scale => Self::Scale {
+                    amount: serde_json::from_str(amount)?,
+                    rate: serde_json::from_str(rate)?,
+                },
+                Kind::Swapped => Self::Swapped {
+                    amount: serde_json::from_str(amount)?,
+                    rate: serde_json::from_str(rate)?,
+                },
+            })
+        }
+    }
+    #[qubit::handler(mutation)]
+    fn ordinary(_ctx: (), item: Reading<serde_json::Number>) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        match item {
+            Reading::Scale { amount, rate } => format!("{amount}:{rate}"),
+            Reading::Swapped { amount, rate } => format!("{rate}:{amount}"),
+        }
+    }
+    #[qubit::handler(mutation)]
+    fn checked(_ctx: (), item: Plain<Reading<serde_json::Number>>) -> String {
+        ordinary((), item.0)
+    }
+    #[derive(serde::Deserialize, ts_rs::TS)]
     #[serde(tag = "kind")]
     enum Event {
         Rate { rate: f64 },
+    }
+    impl FromPlainHttp for Event {
+        fn from_plain_http(raw: &serde_json::value::RawValue) -> serde_json::Result<Self> {
+            #[derive(serde::Deserialize)]
+            enum Kind {
+                Rate,
+            }
+            #[derive(serde::Deserialize)]
+            struct Rate {
+                kind: Kind,
+                rate: f64,
+            }
+            let Rate {
+                kind: Kind::Rate,
+                rate,
+            } = serde_json::from_str(raw.get())?;
+            Ok(Self::Rate { rate })
+        }
     }
     #[qubit::handler(mutation)]
     fn store(_ctx: (), row: Row, rate: f64) -> String {
@@ -384,8 +595,14 @@ async fn typed_mixed_arguments_preserve_fields_and_decimal_precision() {
         store((), row, rate)
     }
     #[qubit::handler(mutation)]
-    fn mixed(_ctx: (), n: serde_json::Number, data: Value, event: Event, wide: u128) -> String {
-        let Event::Rate { rate } = event;
+    fn mixed(
+        _ctx: (),
+        n: serde_json::Number,
+        data: Value,
+        event: Plain<Event>,
+        wide: u128,
+    ) -> String {
+        let Event::Rate { rate } = event.0;
         WRITES.fetch_add(1, Ordering::SeqCst);
         format!("{n}:{}:{rate}:{wide}", data["amount"])
     }
@@ -393,6 +610,10 @@ async fn typed_mixed_arguments_preserve_fields_and_decimal_precision() {
         .handler(store)
         .handler(later)
         .handler(mixed)
+        .handler(amount)
+        .handler(checked_amount)
+        .handler(ordinary)
+        .handler(checked)
         .as_plain_http(());
     let post = async |path: &str, body: String, expected: Option<String>| {
         let before = WRITES.load(Ordering::SeqCst);
@@ -434,8 +655,41 @@ async fn typed_mixed_arguments_preserve_fields_and_decimal_precision() {
             .await;
         }
     }
+    let precise = serde_json::Number::from_u128(u128::MAX).is_some();
     for decimal in ["9007199254740993.0", "1.234567890123456789", "1.2300"] {
         let expected: serde_json::Number = serde_json::from_str(decimal).unwrap();
+        post(
+            "/amount",
+            format!("[{decimal}]"),
+            (!precise).then(|| expected.to_string()),
+        )
+        .await;
+        post(
+            "/checked_amount",
+            format!("[{decimal}]"),
+            Some(expected.to_string()),
+        )
+        .await;
+        for body in [
+            format!(r#"[{{"kind":"Scale","amount":{decimal},"rate":1.25}}]"#),
+            format!(r#"[{{"rate":{decimal},"amount":1.25,"kind":"Swapped"}}]"#),
+        ] {
+            post(
+                "/ordinary",
+                body.clone(),
+                (!precise).then(|| format!("{expected}:1.25")),
+            )
+            .await;
+            post("/checked", body, Some(format!("{expected}:1.25"))).await;
+        }
+        for path in ["/ordinary", "/checked"] {
+            post(
+                path,
+                format!(r#"[{{"kind":"Scale","amount":{decimal},"a\u006dount":2,"rate":1.25}}]"#),
+                None,
+            )
+            .await;
+        }
         let args = |event: &str| {
             format!(
                 r#"[{decimal},{{"amount":{decimal}}},{event},{}]"#,
@@ -550,13 +804,15 @@ async fn typed_intersections_preserve_the_selected_numeric_binding() {
             assert_eq!(value["code"], -32602);
         }
     };
+    let precise = serde_json::Number::from_u128(u128::MAX).is_some();
     for (kind, id, valid) in [
         ("Wide", 7, true),
         ("Wide", 9007199254740993, true),
         ("Wide", u64::MAX, true),
         ("Local", 9007199254740991, true),
         ("Local", 9007199254740992, false),
-        ("Float", 9007199254740992, true),
+        ("Float", 7, true),
+        ("Float", 9007199254740992, !precise),
     ] {
         check(
             "/event",
@@ -565,14 +821,20 @@ async fn typed_intersections_preserve_the_selected_numeric_binding() {
         )
         .await;
     }
-    for (id, local) in [(9007199254740993, 8u64), (u64::MAX, 8), (7, 1 << 53)] {
+    for (id, local, float) in [
+        (9007199254740993, 8u64, 9u64),
+        (u64::MAX, 8, 9),
+        (7, 1 << 53, 9),
+        (7, 8, 1 << 53),
+    ] {
         let body = format!(
-            r#"[{{"id":7,"a":{id}}},{{"id":{id},"a":{local}}},{{"id":1,"a":9007199254740992}},{{"id":{id}}}]"#
+            r#"[{{"id":7,"a":{id}}},{{"id":{id},"a":{local}}},{{"id":1,"a":{float}}},{{"id":{id}}}]"#
         );
         check(
             "/counters",
             body,
-            (local == 8).then(|| format!("7:{id}:{id}:8:1:9007199254740992:{id}")),
+            (local == 8 && (!precise || float == 9))
+                .then(|| format!("7:{id}:{id}:8:1:{float}:{id}")),
         )
         .await;
     }

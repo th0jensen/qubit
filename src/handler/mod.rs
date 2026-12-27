@@ -1,6 +1,8 @@
 pub mod ctx;
 pub mod marker;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub(crate) mod plain_input;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub(crate) mod plain_json;
 pub mod response;
 pub mod ts;
@@ -53,7 +55,7 @@ pub trait QubitHandler<Ctx, MSig>: 'static + Send + Sync + Clone {
         &self,
         ctx: Self::Ctx,
         params: Params<'_>,
-        _typed_plain: bool,
+        _plain: bool,
     ) -> Result<impl FnOnce() -> Self::Return + Send, ErrorObjectOwned> {
         self.prepare_call(ctx, params)
     }
@@ -96,10 +98,10 @@ macro_rules! impl_handlers {
                 &self,
                 #[allow(unused)] ctx: Self::Ctx,
                 params: Params<'_>,
-                #[allow(unused)] typed_plain: bool,
+                #[allow(unused)] plain: bool,
             ) -> Result<impl FnOnce() -> Self::Return + Send, ErrorObjectOwned> {
                 #[allow(non_snake_case)]
-                let ($($($params,)*)?) = impl_handlers!(parse_impl params typed_plain -> [$($($params,)*)?])?;
+                let ($($($params,)*)?) = impl_handlers!(parse_impl params plain -> [$($($params,)*)?])?;
 
                 Ok(move || self($(ctx, $($params,)*)?))
             }
@@ -128,14 +130,9 @@ macro_rules! impl_handlers {
         $params.parse::<[(); 0]>().map(|_| ())
     };
     (parse_impl $params:ident $typed:ident -> [$($param_tys:ident,)*]) => {{
-        // Downstream crates can enable serde_json/arbitrary_precision without
-        // setting a Qubit feature. Only then can Number represent u128::MAX.
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        if $typed && serde_json::Number::from_u128(u128::MAX).is_some() {
-            #[allow(non_snake_case)]
-            let ($(plain_json::Argument($param_tys),)*) =
-                $params.parse::<($(plain_json::Argument<$param_tys>,)*)>()?;
-            Ok::<_, ErrorObjectOwned>(($($param_tys,)*))
+        if $typed {
+            $params.parse::<plain_input::Arguments<Self::Params>>().map(|args| args.0)
         } else {
             $params.parse::<Self::Params>()
         }
@@ -207,7 +204,7 @@ where
 
                     async move {
                         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-                        let wide = extensions.get::<plain_json::WideIntegers>().is_some();
+                        let plain = extensions.get::<plain_json::PlainHttp>().copied();
                         let ctx =
                             match Self::Ctx::from_request_extensions((*ctx).clone(), extensions)
                                 .await
@@ -218,12 +215,13 @@ where
                                 }
                             };
                         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-                        let wide = false;
-                        match handler.prepare_unary(ctx, params, wide) {
+                        let plain = None::<()>;
+                        match handler.prepare_unary(ctx, params, plain.is_some()) {
                             Ok(call) => {
                                 let payload = call().into_payload();
                                 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-                                let payload = plain_json::encode(payload, wide);
+                                let payload =
+                                    plain_json::encode(payload, plain.is_some_and(|p| p.wide));
                                 payload
                             }
                             Err(err) => ResponsePayload::error(err),
@@ -260,7 +258,7 @@ where
 
                     async move {
                         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-                        let wide = extensions.get::<plain_json::WideIntegers>().is_some();
+                        let plain = extensions.get::<plain_json::PlainHttp>().copied();
                         let ctx =
                             match Self::Ctx::from_request_extensions((*ctx).clone(), extensions)
                                 .await
@@ -271,12 +269,13 @@ where
                                 }
                             };
                         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-                        let wide = false;
-                        match f.prepare_unary(ctx, params, wide) {
+                        let plain = None::<()>;
+                        match f.prepare_unary(ctx, params, plain.is_some()) {
                             Ok(call) => {
                                 let payload = call().await.into_payload();
                                 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-                                let payload = plain_json::encode(payload, wide);
+                                let payload =
+                                    plain_json::encode(payload, plain.is_some_and(|p| p.wide));
                                 payload
                             }
                             Err(err) => ResponsePayload::error(err),

@@ -195,6 +195,65 @@ outside JavaScript's safe integer range. For an untagged 64-bit integer, the ser
 requires a flat union of `bigint` and nonnumeric primitives. Use tagged variants with explicit
 fields when the union also contains objects, aliases or `number`.
 
+### Decimal arguments and enum variants
+
+With `serde_json/arbitrary_precision` enabled anywhere in the dependency graph, Serde can
+present a number as a map while deciding which variant to use. A mutation could then store
+labels instead of a measurement. Both plain HTTP formats return **400 (`-32602`) before
+calling the handler** if a number reaches this untyped buffering step. This applies to
+fractions (`1.25` or `7.0`), exponents (`7e0`), `-0`, and integers outside `i64`/`u64`.
+It can affect untagged enums, internally tagged payloads and flattened fields, even nested
+in a list. It includes large JavaScript numbers restored to exponent form by the typed router.
+
+Directly typed fields such as `f64`, `u128`, `serde_json::Number` and `serde_json::Value`
+still use their normal decoders. Without `arbitrary_precision`, ordinary arguments retain
+serde_json's usual floating-point precision. Neither mode can recover digits a client already
+rounded. JSON-RPC and WebSockets keep the original `Deserialize` implementation.
+
+To accept these inputs on native plain HTTP, wrap the **handler argument** in `Plain<T>`
+and implement `FromPlainHttp` for `T`. Keep the original derives and client types. This
+example accepts `[1.25]` as a rate and `[{"source":"sensor"}]` as labels in either mode:
+
+```rust
+use qubit::{FromPlainHttp, Plain, Router};
+use serde_json::value::RawValue;
+use std::collections::BTreeMap;
+
+#[derive(serde::Deserialize, qubit::ts_rs::TS)]
+#[ts(crate = "qubit::ts_rs")]
+#[serde(untagged)]
+enum Metric {
+    Labels(BTreeMap<String, String>),
+    Rate(f64),
+}
+
+impl FromPlainHttp for Metric {
+    fn from_plain_http(raw: &RawValue) -> serde_json::Result<Self> {
+        if raw.get().starts_with('{') {
+            serde_json::from_str(raw.get()).map(Self::Labels)
+        } else {
+            serde_json::from_str(raw.get()).map(Self::Rate)
+        }
+    }
+}
+
+#[qubit::handler(mutation)]
+fn record(_ctx: (), input: Plain<Metric>) -> String {
+    match input.0 {
+        Metric::Labels(labels) => format!("labels={labels:?}"),
+        Metric::Rate(n) => format!("rate={n}"),
+    }
+}
+
+let app = Router::new().handler(record).as_plain_http(());
+```
+
+Enable `serde_json`'s `raw_value` feature to use `RawValue`. The opt-in decoder owns
+validation. For variants sharing a shape, read the discriminator and borrow the other
+fields as `&RawValue` in a derived struct, then parse each field into its selected Rust
+type. Return an error if the choice is ambiguous. Retrying the original untagged enum or
+converting the entire object through `Value` can reintroduce wrong variants or hide duplicates.
+
 ## Examples
 
 Checkout all the examples in the [`examples`](./examples) directory.

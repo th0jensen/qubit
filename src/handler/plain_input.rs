@@ -1,0 +1,265 @@
+//! Keep Serde's typed numeric calls intact. With arbitrary precision, a number
+//! passed to deserialize_any can instead look like a one-entry string map.
+use std::{fmt, marker::PhantomData};
+
+use serde::{
+    Deserialize, Deserializer,
+    de::{self, DeserializeSeed, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor},
+};
+use serde_json::{Number, Value, value::RawValue};
+use ts_rs::{Config, TS, TypeVisitor};
+
+/// Decode a [`Plain`] argument from its JSON token, before Serde buffers variants.
+/// Select the variant by token shape or discriminator, then deserialize its
+/// concrete fields. Return an error for ambiguous or invalid input (HTTP 400).
+/// The typed client may have restored a float exponent on large JS numbers.
+pub trait FromPlainHttp: Sized {
+    fn from_plain_http(raw: &RawValue) -> serde_json::Result<Self>;
+}
+
+/// Use [`FromPlainHttp`] for this handler argument on plain HTTP only.
+/// JSON-RPC uses `T`'s normal Deserialize implementation. The TypeScript
+/// argument and the JSON wire shape are the same as for `T`.
+#[cfg_attr(
+    feature = "openrpc",
+    derive(schemars::JsonSchema),
+    schemars(transparent)
+)]
+pub struct Plain<T>(pub T);
+
+impl<T: TS + 'static> TS for Plain<T> {
+    type WithoutGenerics = Self;
+    type OptionInnerType = Self;
+    fn name(cfg: &Config) -> String {
+        T::name(cfg)
+    }
+    fn inline(cfg: &Config) -> String {
+        T::inline(cfg)
+    }
+    fn visit_dependencies(v: &mut impl TypeVisitor) {
+        T::visit_dependencies(v)
+    }
+    fn visit_generics(v: &mut impl TypeVisitor) {
+        T::visit_generics(v);
+        v.visit::<T>();
+    }
+}
+
+const PLAIN: &str = "$qubit::Plain";
+
+impl<'de, T: FromPlainHttp + Deserialize<'de>> Deserialize<'de> for Plain<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Input<T>(PhantomData<T>);
+        impl<'de, T: FromPlainHttp + Deserialize<'de>> Visitor<'de> for Input<T> {
+            type Value = Plain<T>;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a plain HTTP argument")
+            }
+            fn visit_newtype_struct<D: Deserializer<'de>>(
+                self,
+                d: D,
+            ) -> Result<Self::Value, D::Error> {
+                T::deserialize(d).map(Plain)
+            }
+            fn visit_borrowed_str<E: de::Error>(self, s: &'de str) -> Result<Self::Value, E> {
+                serde_json::from_str(s)
+                    .and_then(T::from_plain_http)
+                    .map(Plain)
+                    .map_err(E::custom)
+            }
+        }
+        d.deserialize_newtype_struct(PLAIN, Input(PhantomData))
+    }
+}
+
+pub(super) struct Arguments<T>(pub T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Arguments<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        T::deserialize(Guard(d, 0)).map(Self)
+    }
+}
+
+// Follow Serde's actual destination, including generic fields, rather than
+// inferring it from TS (Number and f64 both export as `number`). The counter
+// bounds nested deserialize_any calls that start a fresh JSON parser.
+struct Guard<T>(T, u8);
+
+macro_rules! forward {
+    ($($method:ident $(($($arg:ident: $ty:ty),*))?),* $(,)?) => {$(
+        fn $method<V: Visitor<'de>>(self, $($($arg: $ty,)*)? v: V) -> Result<V::Value, Self::Error> {
+            self.0.$method($($($arg,)*)? v)
+        }
+    )*};
+}
+
+impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<D> {
+    type Error = D::Error;
+    forward! {
+        deserialize_bool, deserialize_i8, deserialize_i16, deserialize_i32, deserialize_i64,
+        deserialize_i128, deserialize_u8, deserialize_u16, deserialize_u32, deserialize_u64,
+        deserialize_u128, deserialize_f32, deserialize_f64, deserialize_char, deserialize_str,
+        deserialize_string, deserialize_bytes, deserialize_byte_buf, deserialize_unit,
+        deserialize_unit_struct(name: &'static str), deserialize_identifier, deserialize_ignored_any,
+    }
+
+    fn deserialize_any<V: Visitor<'de>>(self, v: V) -> Result<V::Value, D::Error> {
+        // A downstream dependency can enable arbitrary_precision independently.
+        let id = typeid::of::<V::Value>();
+        if Number::from_u128(u128::MAX).is_none()
+            || id == typeid::of::<Number>()
+            || id == typeid::of::<Value>()
+        {
+            return self.0.deserialize_any(v);
+        }
+        let raw = <&RawValue>::deserialize(self.0)?.get();
+        let d = &mut serde_json::Deserializer::from_str(raw);
+        match raw.as_bytes()[0] {
+            b'{' | b'[' if self.1 >= 127 => {
+                return Err(de::Error::custom("recursion limit exceeded"));
+            }
+            b'{' | b'[' => d.deserialize_any(Guard(v, self.1 + 1)),
+            // Only native i64/u64 tokens are delivered as integers by
+            // deserialize_any. Negative zero also uses the private map.
+            b'-' | b'0'..=b'9'
+                if raw == "-0" || (raw.parse::<u64>().is_err() && raw.parse::<i64>().is_err()) =>
+            {
+                return Err(de::Error::custom(
+                    "ambiguous buffered number; use Plain with FromPlainHttp",
+                ));
+            }
+            _ => d.deserialize_any(v),
+        }
+        .map_err(de::Error::custom)
+    }
+
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        v: V,
+    ) -> Result<V::Value, D::Error> {
+        if name == PLAIN {
+            return v.visit_borrowed_str(<&RawValue>::deserialize(self.0)?.get());
+        }
+        self.0.deserialize_newtype_struct(name, Guard(v, self.1))
+    }
+    fn deserialize_option<V: Visitor<'de>>(self, v: V) -> Result<V::Value, D::Error> {
+        self.0.deserialize_option(Guard(v, self.1))
+    }
+    fn deserialize_seq<V: Visitor<'de>>(self, v: V) -> Result<V::Value, D::Error> {
+        self.0.deserialize_seq(Guard(v, self.1))
+    }
+    fn deserialize_tuple<V: Visitor<'de>>(self, len: usize, v: V) -> Result<V::Value, D::Error> {
+        self.0.deserialize_tuple(len, Guard(v, self.1))
+    }
+    fn deserialize_tuple_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        len: usize,
+        v: V,
+    ) -> Result<V::Value, D::Error> {
+        self.0.deserialize_tuple_struct(name, len, Guard(v, self.1))
+    }
+    fn deserialize_map<V: Visitor<'de>>(self, v: V) -> Result<V::Value, D::Error> {
+        self.0.deserialize_map(Guard(v, self.1))
+    }
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        fields: &'static [&'static str],
+        v: V,
+    ) -> Result<V::Value, D::Error> {
+        self.0.deserialize_struct(name, fields, Guard(v, self.1))
+    }
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        variants: &'static [&'static str],
+        v: V,
+    ) -> Result<V::Value, D::Error> {
+        self.0.deserialize_enum(name, variants, Guard(v, self.1))
+    }
+}
+
+impl<'de, V: Visitor<'de>> Visitor<'de> for Guard<V> {
+    type Value = V::Value;
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.0.expecting(f)
+    }
+    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.0.visit_none()
+    }
+    fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        self.0.visit_some(Guard(d, self.1))
+    }
+    fn visit_newtype_struct<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        self.0.visit_newtype_struct(Guard(d, self.1))
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, a: A) -> Result<Self::Value, A::Error> {
+        self.0.visit_seq(Guard(a, self.1))
+    }
+    fn visit_map<A: MapAccess<'de>>(self, a: A) -> Result<Self::Value, A::Error> {
+        self.0.visit_map(Guard(a, self.1))
+    }
+    fn visit_enum<A: EnumAccess<'de>>(self, a: A) -> Result<Self::Value, A::Error> {
+        self.0.visit_enum(Guard(a, self.1))
+    }
+}
+
+impl<'de, S: DeserializeSeed<'de>> DeserializeSeed<'de> for Guard<S> {
+    type Value = S::Value;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        self.0.deserialize(Guard(d, self.1))
+    }
+}
+impl<'de, A: SeqAccess<'de>> SeqAccess<'de> for Guard<A> {
+    type Error = A::Error;
+    fn next_element_seed<S: DeserializeSeed<'de>>(
+        &mut self,
+        s: S,
+    ) -> Result<Option<S::Value>, Self::Error> {
+        self.0.next_element_seed(Guard(s, self.1))
+    }
+}
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for Guard<A> {
+    type Error = A::Error;
+    fn next_key_seed<S: DeserializeSeed<'de>>(
+        &mut self,
+        s: S,
+    ) -> Result<Option<S::Value>, Self::Error> {
+        self.0.next_key_seed(s)
+    }
+    fn next_value_seed<S: DeserializeSeed<'de>>(&mut self, s: S) -> Result<S::Value, Self::Error> {
+        self.0.next_value_seed(Guard(s, self.1))
+    }
+}
+impl<'de, A: EnumAccess<'de>> EnumAccess<'de> for Guard<A> {
+    type Error = A::Error;
+    type Variant = Guard<A::Variant>;
+    fn variant_seed<S: DeserializeSeed<'de>>(
+        self,
+        s: S,
+    ) -> Result<(S::Value, Self::Variant), Self::Error> {
+        let (key, value) = self.0.variant_seed(s)?;
+        Ok((key, Guard(value, self.1)))
+    }
+}
+impl<'de, A: VariantAccess<'de>> VariantAccess<'de> for Guard<A> {
+    type Error = A::Error;
+    fn unit_variant(self) -> Result<(), Self::Error> {
+        self.0.unit_variant()
+    }
+    fn newtype_variant_seed<S: DeserializeSeed<'de>>(self, s: S) -> Result<S::Value, Self::Error> {
+        self.0.newtype_variant_seed(Guard(s, self.1))
+    }
+    fn tuple_variant<V: Visitor<'de>>(self, len: usize, v: V) -> Result<V::Value, Self::Error> {
+        self.0.tuple_variant(len, Guard(v, self.1))
+    }
+    fn struct_variant<V: Visitor<'de>>(
+        self,
+        fields: &'static [&'static str],
+        v: V,
+    ) -> Result<V::Value, Self::Error> {
+        self.0.struct_variant(fields, Guard(v, self.1))
+    }
+}

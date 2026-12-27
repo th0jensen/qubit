@@ -17,7 +17,7 @@ use ts_rs::{TS, TypeVisitor};
 
 use super::Router;
 use crate::handler::{
-    plain_json::{Bindings, WideIntegers},
+    plain_json::{Bindings, PlainHttp},
     ts::TsTypeTuple,
 };
 use crate::{ErrorCode, reflection::handler::HandlerKind};
@@ -118,9 +118,7 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                     }
                     methods.extensions_mut().extend(req.extensions().clone());
                     let wide = req.headers().get(ACCEPT).is_some_and(|v| v == MEDIA_TYPE);
-                    if wide {
-                        methods.extensions_mut().insert(WideIntegers);
-                    }
+                    methods.extensions_mut().insert(PlainHttp { wide });
                     let mut args: Vec<Box<RawValue>> = if verb == Method::GET {
                         match Query::<QueryArgs>::try_from_uri(req.uri())
                             .ok()

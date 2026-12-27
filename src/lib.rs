@@ -69,6 +69,8 @@ pub use self::{
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use dispatch::native::ShutdownGuard;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub use handler::plain_input::{FromPlainHttp, Plain};
 pub use jsonrpsee::Extensions;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use jsonrpsee::server::ServerHandle;
