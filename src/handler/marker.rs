@@ -21,7 +21,9 @@ pub struct MIter<MItem: ResponseMarker>(PhantomData<MItem>);
 impl<MItem> ResponseMarker for MIter<MItem> where MItem: ResponseMarker {}
 
 /// Marker trait for any markers that can be used as a return value from [`QubitHandler`].
-pub trait HandlerReturnMarker {}
+pub trait HandlerReturnMarker {
+    const SUBSCRIPTION: bool = false;
+}
 
 /// Marker for any [`ResponseMarker`] which is directly returned.
 pub struct MResponse<MValue: ResponseMarker>(PhantomData<MValue>);
@@ -30,8 +32,12 @@ impl<MValue> HandlerReturnMarker for MResponse<MValue> where MValue: ResponseMar
 /// Marker for any returned [`Futures`][Future]. The result of the future [`MReturn`] may be any
 /// other [`HandlerReturnMarker`].
 pub struct MFuture<MReturn: HandlerReturnMarker>(PhantomData<MReturn>);
-impl<MReturn> HandlerReturnMarker for MFuture<MReturn> where MReturn: HandlerReturnMarker {}
+impl<MReturn: HandlerReturnMarker> HandlerReturnMarker for MFuture<MReturn> {
+    const SUBSCRIPTION: bool = MReturn::SUBSCRIPTION;
+}
 
 /// Marker for a [`Stream`](futures::stream::Stream), consisting of [`ResponseMarker`].
 pub struct MStream<MValue: ResponseMarker>(PhantomData<MValue>);
-impl<MValue> HandlerReturnMarker for MStream<MValue> where MValue: ResponseMarker {}
+impl<MValue: ResponseMarker> HandlerReturnMarker for MStream<MValue> {
+    const SUBSCRIPTION: bool = true;
+}

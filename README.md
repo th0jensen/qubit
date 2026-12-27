@@ -145,6 +145,10 @@ The client uses JavaScript's JSON number precision. Avoid integers outside the s
 
 Checkout all the examples in the [`examples`](./examples) directory.
 
+Run `cargo run --features openrpc --example openrpc` to print the [inventory API](./examples/openrpc.rs).
+`openrpc()` requires complete coverage. `openrpc_partial()` lists undocumented methods.
+JSON map keys are plain strings. Use explicit response types for output-only struct tags.
+
 The [Cloudflare Workers example](./examples/workers) serves JSON-RPC over HTTP and
 WebSockets, including subscriptions, and generates TypeScript bindings from Wasm.
 

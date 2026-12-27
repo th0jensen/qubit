@@ -33,6 +33,7 @@ trait-variant = "0.1.2"
 derive_more = { version = "2.0.1", features = ["deref"] }
 thiserror = "2.0.12"
 tracing = "0.1"
+schemars = { version = "1.2", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 axum = "0.8"
@@ -53,6 +54,7 @@ getrandom = { version = "0.3", features = ["wasm_js"] }
 wasm-bindgen-futures = "0.4"
 
 [features]
+openrpc = ["dep:schemars"]
 workers = []
 ts-format = ["ts-rs/format"]
 ts-serde-json = ["ts-rs/serde-json-impl"]
@@ -70,5 +72,11 @@ ts-smol-str = ["ts-rs/smol_str-impl"]
 ts-tokio = ["ts-rs/tokio-impl"]
 
 [dev-dependencies]
+jsonschema = { version = "0.33", default-features = false }
 rstest = "0.25.0"
 static_assertions = "1.1.0"
+
+[[example]]
+name = "openrpc"
+required-features = ["openrpc"]
+test = true

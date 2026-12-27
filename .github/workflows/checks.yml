@@ -9,6 +9,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  openrpc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --locked --features openrpc --test openrpc --example openrpc
+
   worker-http:
     runs-on: ubuntu-latest
     defaults:
