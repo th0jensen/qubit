@@ -953,8 +953,12 @@ async fn plain_routes_enforce_the_wire_contract() {
         .handler(sequence)
         .handler(subtract)
         .handler(ticks)
-        .nest("catalog", Router::new().handler(lookup));
-    let app = axum::Router::new().nest("/rpc", router.as_plain_http(()));
+        .nest("catalog", Router::new().handler(lookup).handler(subtract));
+    let plain = router.as_plain_http(());
+    let app = axum::Router::new()
+        .nest("/rpc", plain.clone())
+        .nest("/org/{org}/plain", plain.clone())
+        .nest("/org/{org}/projects/{path}/plain", plain);
     let send = |method, path, body| {
         app.clone().oneshot(
             Request::builder()
@@ -969,6 +973,19 @@ async fn plain_routes_enforce_the_wire_contract() {
 
     for (verb, path, body, expected) in [
         ("GET", "/rpc/ready", "", json!(true)),
+        ("GET", "/org/123/plain/ready", "", json!(true)),
+        (
+            "GET",
+            "/org/123/plain/catalog/lookup?args=%5B%22tea%22%5D",
+            "",
+            json!("book:tea"),
+        ),
+        (
+            "POST",
+            "/org/123/projects/ready/plain/catalog/subtract",
+            "[11,3]",
+            json!({"Ok": 8}),
+        ),
         (
             "GET",
             "/rpc/catalog/lookup?args=%5B%22A%2BB%22%5D",

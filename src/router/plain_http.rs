@@ -2,7 +2,7 @@ use std::{any::TypeId, collections::HashMap, sync::Arc};
 
 use axum::{
     Json,
-    extract::{FromRequest, Path, Query, Request},
+    extract::{FromRequest, Query, RawPathParams, Request},
     response::{IntoResponse, Response},
     routing::any,
 };
@@ -105,11 +105,15 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
         let routes = Arc::new(routes);
         axum::Router::new().route(
             "/{*path}",
-            any(move |Path(path): Path<String>, req: Request| {
+            any(move |params: RawPathParams, req: Request| {
                 let routes = routes.clone();
                 let mut methods = methods.clone();
                 async move {
-                    let Some((name, verb, arguments)) = routes.get(&path) else {
+                    // Axum lists parent captures first, even if one is also named `path`.
+                    let Some(("path", path)) = params.iter().last() else {
+                        return error(StatusCode::NOT_FOUND, ErrorCode::MethodNotFound);
+                    };
+                    let Some((name, verb, arguments)) = routes.get(path) else {
                         return error(StatusCode::NOT_FOUND, ErrorCode::MethodNotFound);
                     };
                     if req.method() != verb {
