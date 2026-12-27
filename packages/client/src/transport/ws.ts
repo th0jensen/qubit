@@ -14,9 +14,8 @@ export function ws(host: string, socket_options?: SocketOptions) {
   const requests = create_promise_manager();
   // Exact correlation for live calls takes priority over any cancellation history.
   let awaiting_reply = new Set<string | number>();
-  const cancelled = new Set<number>();
-  let oldest_evicted = Number.POSITIVE_INFINITY;
-  let newest_evicted = Number.NEGATIVE_INFINITY;
+  // Each occupied word records exactly which of 32 wire IDs may still receive one late reply.
+  const cancelled = new Map<number, number>();
   let next_wire_id = 0;
   let closed: Error | undefined;
 
@@ -28,15 +27,18 @@ export function ws(host: string, socket_options?: SocketOptions) {
         subscriptions.handle(message);
       } else if (message.id !== null && !queued.has(message.id) && awaiting_reply.delete(message.id)) {
         requests.resolve(message);
-      } else if (
-        typeof message.id === "number" &&
-        !queued.has(message.id) &&
-        (cancelled.delete(message.id) ||
-          (Number.isSafeInteger(message.id) && message.id >= oldest_evicted && message.id <= newest_evicted))
-      ) {
-        // An old reply inside the compacted range is ambiguous. Never deliver it to a live caller.
-        return undefined;
       } else {
+        const id = message.id;
+        if (typeof id === "number" && Number.isSafeInteger(id) && id >= 0) {
+          const word = Math.floor(id / 32);
+          const bit = 1 << (id % 32);
+          const bits = cancelled.get(word) ?? 0;
+          if (bits & bit) {
+            if (bits === bit) cancelled.delete(word);
+            else cancelled.set(word, bits & ~bit);
+            return undefined;
+          }
+        }
         // No outstanding request on this socket matches. Never guess or replay a mutation.
         return new Error("WebSocket disconnected: cannot correlate RPC reply", {
           cause: message.type === "error" ? message.value : undefined,
@@ -47,8 +49,6 @@ export function ws(host: string, socket_options?: SocketOptions) {
     (queued, error) => {
       awaiting_reply = new Set(queued.keys());
       cancelled.clear();
-      oldest_evicted = Number.POSITIVE_INFINITY;
-      newest_evicted = Number.NEGATIVE_INFINITY;
       subscriptions.clear(error ?? new Error("WebSocket disconnected"));
       subscriptions = create_subscription_manager();
       requests.reject_all(error ?? new Error("WebSocket disconnected before a reply was received"), queued);
@@ -81,15 +81,14 @@ export function ws(host: string, socket_options?: SocketOptions) {
     );
     const abort = () => {
       const unsent = socket.discard(wire_id);
-      if (awaiting_reply.delete(wire_id) && !unsent) {
-        cancelled.add(wire_id);
-        if (cancelled.size === 128) {
-          oldest_evicted = Math.min(oldest_evicted, ...cancelled);
-          newest_evicted = Math.max(newest_evicted, ...cancelled);
-          cancelled.clear();
-        }
-      }
       requests.reject(wire_id, signal?.reason);
+      if (awaiting_reply.delete(wire_id) && !unsent) {
+        const word = Math.floor(wire_id / 32);
+        const bits = cancelled.get(word);
+        if (bits === undefined && cancelled.size === 128) {
+          socket.reset(new Error("WebSocket disconnected: cancellation history is full"));
+        } else cancelled.set(word, (bits ?? 0) | (1 << (wire_id % 32)));
+      }
     };
     signal?.addEventListener("abort", abort, { once: true });
     const stop_setup = () => {

@@ -267,13 +267,8 @@ for (const queued of [true, false]) {
   });
 }
 
-test('a silent peer cannot grow cancellation history or misdirect late replies', async t => {
-  const fixture = sockets(t), sets = [], OriginalSet = globalThis.Set;
-  let transport;
-  try {
-    globalThis.Set = class extends OriginalSet { constructor(...args) { super(...args); sets.push(this); } };
-    transport = ws('ws://example.test', fixture);
-  } finally { globalThis.Set = OriginalSet; }
+test('cancellation churn cannot misdirect late replies', async t => {
+  const fixture = sockets(t), transport = ws('ws://example.test', fixture);
   t.after(() => transport.close());
   const api = build_client(transport), [peer] = fixture.instances;
   peer.dispatchEvent(new Event('open'));
@@ -286,11 +281,9 @@ test('a silent peer cannot grow cancellation history or misdirect late replies',
     controller.abort(); await rejected;
     if (i === 2) { live = api.save.mutate(); liveId = peer.sent.at(-1).id; }
   }
-  const retained = sets.reduce((n, s) => n + s.size, 0);
   for (const id of dropped.reverse()) peer.message({ id, error: { code: -32000, message: 'late' } });
   peer.message({ id: liveId, result: 'saved' });
   assert.equal(await live, 'saved');
-  assert.ok(retained <= 129, `retained ${retained} IDs including one live mutation`);
   assert.equal(peer.closes, 0);
   const invalid = assert.rejects(api.read.query(), /cannot correlate/);
   peer.message({ id: peer.sent.at(-1).id + 1, result: true });
@@ -301,6 +294,81 @@ test('a silent peer cannot grow cancellation history or misdirect late replies',
   const stale = assert.rejects(api.read.query(), /cannot correlate/);
   replacement.message({ id: dropped.at(-1), result: 'previous socket' });
   await stale;
+});
+
+for (const count of [127, 128, 513]) {
+  test(`sparse cancellations (${count}) never hide a duplicate for completed ID 1`, async t => {
+    const fixture = sockets(t), transport = ws('/rpc', fixture), api = build_client(transport);
+    t.after(() => transport.close());
+    const [peer] = fixture.instances, dropped = [];
+    peer.dispatchEvent(new Event('open'));
+    for (let i = 0; i < count; i++) {
+      const controller = new AbortController();
+      const cancelled = assert.rejects(api.read.query(with_signal(controller.signal)), { name: 'AbortError' });
+      dropped.push(peer.sent.at(-1).id);
+      controller.abort(); await cancelled;
+      const call = api.save.mutate();
+      peer.message({ id: peer.sent.at(-1).id, result: i });
+      assert.equal(await call, i);
+    }
+    const live = api.read.query();
+    for (const id of dropped.reverse()) peer.message({ id, result: 'late' });
+    peer.message({ id: peer.sent.at(-1).id, result: 'live' });
+    assert.equal(await live, 'live');
+    const pending = api.save.mutate(), id = peer.sent.at(-1).id;
+    peer.message({ id: 1, result: 'duplicate' });
+    peer.message({ id, result: 'must not resolve' });
+    await assert.rejects(pending, /cannot correlate/);
+    assert.equal(peer.closes, 1);
+  });
+}
+
+test('a cancelled call permits only one late reply even after cancellation churn', async t => {
+  const fixture = sockets(t), transport = ws('/rpc', fixture), api = build_client(transport);
+  t.after(() => transport.close());
+  const [peer] = fixture.instances;
+  peer.dispatchEvent(new Event('open'));
+  for (let i = 0; i < 160; i++) {
+    const controller = new AbortController();
+    const cancelled = assert.rejects(api.read.query(with_signal(controller.signal)), { name: 'AbortError' });
+    controller.abort(); await cancelled;
+  }
+  const pending = api.save.mutate(), id = peer.sent.at(-1).id;
+  peer.message({ id: 31, result: 'late' });
+  assert.equal(peer.closes, 0);
+  peer.message({ id: 31, result: 'duplicate' });
+  peer.message({ id, result: 'must not resolve' });
+  await assert.rejects(pending, /cannot correlate/);
+});
+
+test('sparse history reuses freed capacity and reconnects without replay on overflow', async t => {
+  const fixture = sockets(t), transport = ws('/rpc', fixture), api = build_client(transport);
+  t.after(() => transport.close());
+  const [peer] = fixture.instances;
+  peer.dispatchEvent(new Event('open'));
+  const pending = assert.rejects(api.save.mutate(), /cancellation history is full/);
+  for (let id = 1; id <= 129 * 32; id++) {
+    if (id % 32 === 0 || id === 1) {
+      // The late reply frees the first of 128 occupied words just before a new word is needed.
+      if (id === 128 * 32) peer.message({ id: 1, result: 'late' });
+      const controller = new AbortController();
+      const cancelled = assert.rejects(api.read.query(with_signal(controller.signal)), { name: 'AbortError' });
+      controller.abort(); await cancelled;
+    } else {
+      const read = api.read.query();
+      peer.message({ id, result: true }); await read;
+    }
+    assert.equal(peer.closes, Number(id === 129 * 32));
+  }
+  await pending;
+  const fresh = api.fresh.query();
+  t.mock.timers.tick(500);
+  const next = fixture.instances[1];
+  next.dispatchEvent(new Event('open'));
+  assert.deepEqual(next.sent.map(p => p.method), ['fresh']);
+  peer.message({ id: next.sent[0].id, result: 'stale' });
+  next.message({ id: next.sent[0].id, result: 'new socket' });
+  assert.equal(await fresh, 'new socket');
 });
 
 for (const mode of ['reject', 'reject-after-close', 'resolve-after-close', 'stop-first']) {

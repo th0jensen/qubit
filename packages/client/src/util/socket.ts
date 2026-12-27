@@ -94,6 +94,13 @@ export function create_socket(
 
   return {
     connection,
+    reset: (error: Error) => {
+      const current = socket;
+      if (current) {
+        disconnect(current, error);
+        current.close();
+      }
+    },
     close: () => {
       clearTimeout(retry);
       queue.clear();
