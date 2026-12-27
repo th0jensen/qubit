@@ -45,6 +45,9 @@ async fn native_client_lifecycle() {
         pair: (usize, String),
         count: u32,
         offsets: Option<Vec<isize>>,
+        next: Option<Box<Self>>,
+        limit: Box<usize>,
+        delta: std::borrow::Cow<'static, isize>,
     }
     #[qubit::rpc_type]
     #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -76,6 +79,9 @@ async fn native_client_lifecycle() {
             pair: (7, n.to_string()),
             count: 1,
             offsets: Some(vec![-7]),
+            next: None,
+            limit: Box::new(5),
+            delta: std::borrow::Cow::Owned(-1),
         }]])
     }
     let router = Router::new()
@@ -112,6 +118,15 @@ const saved: Promise<[Wide, Wide, Wide]> = api.save.mutate(7n, 1n, 0.5);
 api.save.mutate(7, 1, 1n);
 api.samples.subscribe(9n, rows => {
   const count: number = rows[0].count;
+  const child = rows[0].next;
+  if (child) {
+    const nestedCount: number = child.count;
+    const declared: Pick<Sample, 'limit' | 'delta'> = { limit: 1n, delta: -1n };
+    // @ts-expect-error Even in a recursive node, a boxed usize can exceed the safe range.
+    const limit: number = child.limit;
+    // @ts-expect-error Small borrowed integers still decode to numbers.
+    const delta: bigint = child.delta;
+  }
   const offsets: Wide[] | null = rows[0].offsets;
   // @ts-expect-error Sizes inside optional vectors can exceed the safe range.
   const offset: number = rows[0].offsets![0];

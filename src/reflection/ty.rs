@@ -50,6 +50,11 @@ pub struct Numbers {
 }
 
 impl Numbers {
+    // ts-rs visits the inner type independently. Only skip the wrapper itself.
+    pub fn transparent<T: 'static>(&mut self) {
+        self.visited.insert(TypeId::of::<T>());
+    }
+
     pub fn field<T: TS + 'static + ?Sized>(&mut self) {
         self.visit::<T>();
         if !self.sizes {
@@ -85,6 +90,7 @@ impl TypeVisitor for Numbers {
             TypeId::of::<()>(),
             TypeId::of::<bool>(),
             TypeId::of::<String>(),
+            TypeId::of::<str>(),
             TypeId::of::<u8>(),
             TypeId::of::<u16>(),
             TypeId::of::<u32>(),
@@ -95,14 +101,13 @@ impl TypeVisitor for Numbers {
             TypeId::of::<f64>(),
         ]
         .contains(&scalar)
+            && self.visited.insert(scalar)
         {
             if let Some(fields) = inventory::iter::<NumericFields>
                 .into_iter()
                 .find(|f| (f.id)() == scalar)
             {
-                if self.visited.insert(scalar) {
-                    (fields.visit)(self);
-                }
+                (fields.visit)(self);
             } else {
                 self.sizes = true;
             }

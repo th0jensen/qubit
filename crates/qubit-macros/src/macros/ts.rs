@@ -36,19 +36,31 @@ pub fn ts(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 // ts-rs calls both u32 and usize `number`. Use its wide integer binding for
 // size leaves before they lose their position, without changing the Rust type.
-fn widen(ty: &mut Type) {
+fn widen(ty: &mut Type, wrappers: &mut Vec<Type>) {
     match ty {
         Type::Path(t) if t.path.is_ident("usize") => *ty = parse_quote!(::core::primitive::u64),
         Type::Path(t) if t.path.is_ident("isize") => *ty = parse_quote!(::core::primitive::i64),
-        Type::Tuple(t) => t.elems.iter_mut().for_each(widen),
+        Type::Tuple(t) => t.elems.iter_mut().for_each(|t| widen(t, wrappers)),
         Type::Path(t) => {
             let segment = t.path.segments.last_mut().unwrap();
-            if (segment.ident == "Option" || segment.ident == "Vec")
-                && let PathArguments::AngleBracketed(args) = &mut segment.arguments
-                && let Some(GenericArgument::Type(inner)) = args.args.first_mut()
-            {
-                widen(inner);
-            }
+            let PathArguments::AngleBracketed(args) = &mut segment.arguments else {
+                return;
+            };
+            // Cow's lifetime precedes its type argument.
+            let Some(GenericArgument::Type(inner)) = args.args.last_mut() else {
+                return;
+            };
+            let wrapper = match segment.ident.to_string().as_str() {
+                "Option" | "Vec" => return widen(inner, wrappers),
+                "Box" => quote!(::std::boxed::Box),
+                "Arc" => quote!(::std::sync::Arc),
+                "Rc" => quote!(::std::rc::Rc),
+                "Cow" => quote!(::std::borrow::Cow),
+                _ => return,
+            };
+            widen(inner, wrappers);
+            // Check the standard wrapper's actual TypeId, not just its spelling.
+            wrappers.push(parse_quote!(#wrapper #args));
         }
         _ => {}
     }
@@ -84,9 +96,10 @@ fn numeric_fields(item: &mut DeriveInput) -> Option<TokenStream> {
         return None;
     }
     let mut types = Vec::new();
+    let mut wrappers = Vec::new();
     for field in fields {
         let mut ty = field.ty.clone();
-        widen(&mut ty);
+        widen(&mut ty, &mut wrappers);
         if ty != field.ty {
             let binding = ty.to_token_stream().to_string();
             field.attrs.push(parse_quote!(#[ts(as = #binding)]));
@@ -96,6 +109,7 @@ fn numeric_fields(item: &mut DeriveInput) -> Option<TokenStream> {
     Some(quote! {
         impl ::qubit::__private::VisitFields for #name {
             fn visit_fields(numbers: &mut ::qubit::__private::Numbers) {
+                #(numbers.transparent::<#wrappers>();)*
                 #(numbers.field::<#types>();)*
             }
         }

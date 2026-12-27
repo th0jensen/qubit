@@ -88,7 +88,7 @@ try {
   }
   const wide = 2n ** 64n - 1n;
   await subscribe('samples', wide);
-  assert.deepEqual(values.at(-1), [{ id: wide, pair: [7, String(wide)], count: 1, offsets: [-7] }]);
+  assert.deepEqual(values.at(-1), [{ id: wide, pair: [7, String(wide)], count: 1, offsets: [-7], next: null, limit: 5, delta: -1 }]);
 } finally {
   clearTimeout(timeout);
   transport.close();
