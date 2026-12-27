@@ -38,7 +38,7 @@ pub use self::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use dispatch::native::ShutdownGuard;
 #[cfg(target_arch = "wasm32")]
-pub use dispatch::worker::WorkerSocket;
+pub use dispatch::worker::{WorkerSocket, WorkerSocketLimits};
 pub use jsonrpsee::Extensions;
 #[cfg(not(target_arch = "wasm32"))]
 pub use jsonrpsee::server::ServerHandle;

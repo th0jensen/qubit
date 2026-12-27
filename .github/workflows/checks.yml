@@ -37,6 +37,7 @@ jobs:
           echo "$RUNNER_TEMP/$asset" >> "$GITHUB_PATH"
       - name: Compare bindings and run HTTP and WebSocket tests in workerd
         run: |
+          cargo test --locked -p qubit --features workers --lib dispatch::worker
           pnpm --filter @qubit-rs/client build
           sh build.sh
           cargo run --locked --example bindings > "$RUNNER_TEMP/native.ts"
