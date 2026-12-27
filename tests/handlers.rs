@@ -52,6 +52,20 @@ fn rename_empty_handler() {
 }
 
 #[test]
+fn literal_route_keys() {
+    #[handler(query, name = "item.read")]
+    fn read() {}
+
+    let bindings = Router::<()>::new()
+        .nest("1\"\\\n", Router::new().handler(read))
+        .as_codegen()
+        .generate_type(TypeScript::new().without_preamble())
+        .unwrap();
+
+    assert!(bindings.contains(r#""1\"\\\n": { "item.read": Query<[], null>"#));
+}
+
+#[test]
 fn empty_mutation_handler() {
     #[handler(mutation)]
     fn handler() {}

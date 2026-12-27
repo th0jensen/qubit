@@ -425,7 +425,8 @@ async fn native_client_lifecycle() {
         .handler(save)
         .handler(samples)
         .handler(events)
-        .handler(empty);
+        .handler(empty)
+        .nest("catalog", Router::new().handler(lookup).handler(subtract));
     let bindings = router
         .as_codegen()
         .generate_type(TypeScript::new().without_ts_nocheck())
@@ -433,6 +434,9 @@ async fn native_client_lifecycle() {
     let consumer = r#"
 import { build_client, http, with_signal } from '@qubit-rs/client';
 const api = build_client<QubitServer>(http('/'));
+const item: Promise<string> = api.catalog['item.lookup'].query('book');
+// @ts-expect-error The dot belongs to the handler name.
+api.catalog.item.lookup.query('book');
 type Wide = number | bigint;
 const scores: Promise<[number[], [number, Wide], Record<string, number>]> = api.scores.query();
 // @ts-expect-error The nested u64 may be a small number.
@@ -467,7 +471,6 @@ const sizes: RpcOutput<number, true> = 1n;
         .unwrap();
     std::fs::remove_file(file).unwrap();
     assert!(check.success());
-    let router = router.nest("catalog", Router::new().handler(lookup).handler(subtract));
     let (service, handle) = router.as_rpc(()).into_service();
     let _guard = qubit::ShutdownGuard::new(handle);
     let app = axum::Router::new()
