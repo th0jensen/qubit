@@ -53,7 +53,11 @@ export function ws(host: string, socket_options?: SocketOptions) {
     };
     signal?.addEventListener("abort", abort, { once: true });
     try {
-      const data = JSON.stringify({ ...payload, id: wire_id });
+      const data = JSON.stringify({
+        ...payload,
+        id: wire_id,
+        "x-qubit-stream": scope && !scope.stopping ? 2 : undefined,
+      });
       // A custom toJSON can synchronously abort or close the transport.
       if (scope?.stopping && (!scope.owner || scope.owner !== socket.connection())) {
         throw new Error("WebSocket disconnected");
@@ -72,7 +76,7 @@ export function ws(host: string, socket_options?: SocketOptions) {
 
   const subscribe = (
     id: string | number,
-    on_data?: (value: any) => void,
+    on_data?: (value: any, item?: boolean) => void,
     on_disconnect?: (error: Error) => void,
     scope?: SubscriptionScope,
   ) => {

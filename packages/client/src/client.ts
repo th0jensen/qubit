@@ -130,9 +130,10 @@ export function build_client<Server, TPlugins extends Plugins>(
           // Subscribe to incoming requests
           const remove = stream.subscribe(
             subscription_id,
-            (data) => {
+            (data, item) => {
               if (ended) return;
               if (
+                !item &&
                 data !== null &&
                 typeof data === "object" &&
                 "close_stream" in data &&

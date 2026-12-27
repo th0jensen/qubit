@@ -4,6 +4,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { build_client, ws } from "@qubit-rs/client";
 import { startWorker } from "./runtime.mjs";
+import { checkFraming } from "./framing.mjs";
 
 test("Worker acknowledges before sending and never recycles a socket's subscription IDs", async (t) => {
   const mf = startWorker();
@@ -89,6 +90,10 @@ test("Worker subscriptions with the built client", { timeout: 10000 }, async (t)
   const api = build_client(transport);
   const other = build_client(observer);
 
+  await checkFraming(api);
+  assert.deepEqual(frames.slice(1, 4).map(frame => frame.method), ["qubit.item", "qubit.item", "events_notif"]);
+  assert.deepEqual(frames[3].params.result, { close_stream: 1, count: 2 });
+  frames.length = 0;
   const values = [];
   await new Promise((resolve, reject) => {
     api.countdown.subscribe(3, { on_data: (n) => values.push(n), on_end: resolve, on_error: reject });

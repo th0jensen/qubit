@@ -92,7 +92,7 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
             .into_generator();
         let mut methods = Vec::new();
         let mut missing = Vec::new();
-        // Native dispatch uses jsonrpsee's RandomIntegerIdProvider (53 bits).
+        // Qubit allocates JavaScript-safe integer IDs per socket.
         let id = json!({"type":"integer", "minimum":0, "maximum":9007199254740991_u64});
         for (name, (call, method)) in entries {
             let Some(method) = method else {
@@ -131,15 +131,29 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
             if matches!(call, Call::Subscribe) {
                 entry["result"] = json!({"name":"subscription", "schema":id});
                 entry["x-qubit-transport"] = json!("websocket");
+                let params = |value: Value| {
+                    json!({
+                        "type":"object", "required":["subscription","result"],
+                        "properties":{"subscription":id,"result":value}
+                    })
+                };
+                let close = json!({
+                    "type":"object", "required":["close_stream","count"],
+                    "properties":{
+                        "close_stream":id,"count":{"type":"integer","minimum":0},
+                        "error":{"type":"object","required":["code","message"],
+                            "properties":{"code":{"type":"integer"},"message":{"type":"string"}}}
+                    }
+                });
                 entry["x-qubit-subscription"] = json!({
                     "unsubscribe":format!("{name}_unsub"),
                     "notification":format!("{name}_notif"),
-                    "paramsSchema":{"type":"object", "required":["subscription","result"], "properties":{
-                        "subscription":id, "result":{"anyOf":[result, {
-                            "type":"object", "required":["close_stream","count"],
-                            "properties":{"close_stream":id,"count":{"type":"integer","minimum":0}}
-                        }]}
-                    }}
+                    "paramsSchema":params(json!({"anyOf":[result, close]})),
+                    "framing":{
+                        "requestFields":{"x-qubit-stream":2},
+                        "item":{"notification":crate::dispatch::ITEM_METHOD,"paramsSchema":params(result)},
+                        "close":{"notification":format!("{name}_notif"),"paramsSchema":params(close)}
+                    }
                 });
             }
             methods.push(entry);

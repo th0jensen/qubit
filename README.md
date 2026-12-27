@@ -302,12 +302,25 @@ every omission in `x-qubit-missing-methods`.
 
 The document describes Qubit's native JSON-RPC service. A WebSocket subscription
 returns a numeric ID; its `_unsub` method takes that ID and returns a boolean.
-The subscribe method's `x-qubit-subscription` extension names the server's `_notif`
-notification and describes its `params`: the subscription ID plus either a stream
-item or the terminal `{close_stream, count}` result. OpenRPC has no standard
+The subscribe method's `x-qubit-subscription.framing` extension describes the
+request fields and separate item and close notifications. OpenRPC has no standard
 streaming contract; clients ignoring extensions see only the callable methods.
 Worker HTTP does not serve subscriptions, and a custom raw jsonrpsee server with
 a different ID provider needs its own ID schema.
+
+`ws()` and `multi()` send `"x-qubit-stream": 2` alongside `method` on subscription
+setup. Native and Worker WebSockets then send each item as `qubit.item` and use
+`<method>_notif` only for completion. Both carry `params: {subscription, result}`.
+For items, `result` is the original value. For completion it is `{close_stream, count}`
+with the subscription ID and number of delivered items. A serialization failure
+adds `error: {code: -32603, message: "Internal error"}` and calls `on_error` instead
+of `on_end`. Transport decorators must forward both notification callback arguments.
+
+**Upgrade both ends before streaming objects that look like close markers.**
+Older servers ignore the extra field. Older clients omit it. In either case, and
+with raw `into_module()`, both kinds of message use `<method>_notif` as described
+by the extension's legacy `notification` and `paramsSchema`. Ordinary streams still
+work, but a value with `close_stream` equal to the subscription ID is ambiguous.
 
 Run `bash scripts/check-openrpc-client.sh` with Cargo and npm to reproduce CI.
 It generates a Rust client with `@open-rpc/generator@2.1.1`, compiles it and

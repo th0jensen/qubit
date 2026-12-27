@@ -1,6 +1,9 @@
 use qubit::Router;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+#[path = "../examples/workers/src/events.rs"]
+mod events;
+
 enum End {
     Unsubscribe,
     Disconnect,
@@ -367,6 +370,7 @@ async fn websocket_client() {
         .handler(increment)
         .handler(current_count)
         .handler(sequence)
+        .handler(events::events)
         .handler(readings)
         .handler(subtract)
         .as_rpc(())

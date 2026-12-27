@@ -351,6 +351,7 @@ fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
         let f = handler.clone();
 
         async move {
+            let separate_items = extensions.get::<crate::dispatch::SeparateItems>().is_some();
             let ctx = match T::Ctx::from_request_extensions((*ctx).clone(), extensions).await {
                 Ok(ctx) => ctx,
                 Err(e) => {
@@ -374,7 +375,16 @@ fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
                 let mut count = 0;
                 let mut stream = pin!(into_future(call()).await);
                 while let Some(item) = stream.next().await {
-                    let item = serde_json::value::to_raw_value(&item.transform());
+                    let item = if separate_items {
+                        SubscriptionMessage::new(
+                            crate::dispatch::ITEM_METHOD,
+                            sink.subscription_id(),
+                            &item.transform(),
+                        )
+                    } else {
+                        serde_json::value::to_raw_value(&item.transform())
+                            .map(SubscriptionMessage::from)
+                    };
                     let Ok(item) = item else {
                         // Report only the public error, never the serializer's private cause.
                         return SubscriptionMessage::from(

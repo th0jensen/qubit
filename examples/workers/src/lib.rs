@@ -2,6 +2,8 @@ use futures::{Stream, StreamExt, stream};
 use qubit::{Router, handler, worker_handler};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+mod events;
+
 #[handler(query, name = "subtract")]
 async fn difference(_ctx: (), left: i32, right: i32) -> i32 {
     left - right
@@ -72,6 +74,7 @@ pub fn router() -> Router<()> {
         .handler(worker_handler!(increment))
         .handler(worker_handler!(active))
         .handler(worker_handler!(countdown))
+        .handler(worker_handler!(events::events))
         .handler(worker_handler!(readings))
         .handler(worker_handler!(watch))
 }

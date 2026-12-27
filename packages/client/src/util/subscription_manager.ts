@@ -1,9 +1,9 @@
 import type { RpcSubscriptionMessage, SubscriptionScope } from "../jsonrpc";
 
-type SubscriptionHandler = (value: unknown) => void;
+type SubscriptionHandler = (value: unknown, item?: boolean) => void;
 type Subscription = {
   id: string | number;
-  queue: unknown[];
+  queue: RpcSubscriptionMessage<unknown>[];
   handler?: SubscriptionHandler;
   on_disconnect?: (error: Error) => void;
 };
@@ -40,12 +40,12 @@ export function create_subscription_manager() {
 
       // If the handler doesn't exist, save it for later
       if (!subscription.handler) {
-        subscription.queue.push(message.value);
+        subscription.queue.push(message);
         return;
       }
 
       // Pass the message value on to the handler
-      subscription.handler(message.value);
+      subscription.handler(message.value, message.item);
     },
 
     /** Register a handler for when new data arrives for a given subscription. */
@@ -70,9 +70,9 @@ export function create_subscription_manager() {
       subscription.on_disconnect = on_disconnect;
 
       // Empty out anything that's currently in the queue
-      for (const value of subscription.queue) {
+      for (const message of subscription.queue) {
         if (closed) break;
-        handler(value);
+        handler(message.value, message.item);
       }
       subscription.queue = [];
       return () => {

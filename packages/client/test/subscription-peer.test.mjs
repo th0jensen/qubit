@@ -6,6 +6,41 @@ import commonjs from '../dist/index.cjs';
 import { ws, multi } from '../dist/index.js';
 
 for (const factory of [ws, multi]) {
+  test(`${factory.name}: buffered items and legacy terminals survive delayed setup`, { timeout: 5000 }, async t => {
+    const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(peer, 'listening');
+    const transport = factory(`http://127.0.0.1:${peer.address().port}`);
+    t.after(() => { transport.close(); for (const s of peer.clients) s.terminate(); peer.close(); });
+    const [socket] = await once(peer, 'connection');
+    const send = frame => socket.send(JSON.stringify({ jsonrpc: '2.0', ...frame }));
+    const failure = { code: -32603, message: 'Internal error' };
+    socket.on('message', raw => {
+      const request = JSON.parse(raw);
+      assert.equal(request['x-qubit-stream'], 2);
+      const [legacy] = request.params;
+      const subscription = legacy ? 1 : 2;
+      send({ id: request.id, result: subscription });
+      send({ method: legacy ? 'watch_notif' : 'qubit.item', params: {
+        subscription, result: legacy ? null : { close_stream: subscription, count: 0 },
+      } });
+      send({ method: 'watch_notif', params: { subscription, result: { close_stream: subscription, count: 1, error: failure } } });
+    });
+    const api = commonjs.build_client({ ...transport, async mutate(...args) {
+      const reply = await transport.mutate(...args);
+      await new Promise(setImmediate);
+      return reply;
+    } });
+    for (const legacy of [true, false]) {
+      const seen = [];
+      await new Promise(resolve => api.watch.subscribe(legacy, {
+        on_data: data => seen.push(data),
+        on_end: () => { seen.push('end'); resolve(); },
+        on_error: error => { seen.push(error.cause); resolve(); },
+      }));
+      assert.deepEqual(seen, [legacy ? null : { close_stream: 2, count: 0 }, failure]);
+    }
+  });
+
   test(`${factory.name}: losing a connection terminates only its live subscriptions`, { timeout: 5000 }, async t => {
     const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await once(peer, 'listening');

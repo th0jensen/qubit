@@ -27,10 +27,12 @@ export type Transport = {
   /**
    * Start a subscription, calling `on_data` for every message from the server. An unsubscribe
    * method must be returned, which must terminate the subscription when called.
+   * Pass `true` as the second callback argument for explicit data frames, even
+   * when their value looks like a legacy close marker.
    */
   subscribe?: (
     id: string | number,
-    on_data?: (value: any) => void,
+    on_data?: (value: any, item?: boolean) => void,
     on_disconnect?: (error: Error) => void,
     scope?: SubscriptionScope,
   ) => () => void;

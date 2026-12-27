@@ -97,6 +97,19 @@ mod export {
             .unwrap();
         assert_eq!(event["required"], json!(["eventCount"]));
         assert_eq!(variants[1]["required"], json!(["close_stream", "count"]));
+        let framing = &ext["framing"];
+        assert_eq!(framing["requestFields"], json!({"x-qubit-stream":2}));
+        assert_eq!(framing["item"]["notification"], "qubit.item");
+        assert_eq!(framing["close"]["notification"], ext["notification"]);
+        for (index, kind) in ["item", "close"].into_iter().enumerate() {
+            let props = &framing[kind]["paramsSchema"]["properties"];
+            assert_eq!(props["subscription"], subscribe["result"]["schema"]);
+            assert_eq!(props["result"], variants[index]);
+        }
+        assert_eq!(
+            variants[1]["properties"]["error"]["required"],
+            json!(["code", "message"])
+        );
         for result in [
             json!({"eventCount":42}),
             json!({"close_stream":id,"count":1}),

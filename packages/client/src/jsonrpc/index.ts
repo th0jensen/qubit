@@ -37,6 +37,7 @@ export type RpcSubscriptionMessage<T> = {
   type: "message";
   id: string | number;
   value: T;
+  item?: boolean;
 };
 
 export type RpcResponse<T> =
@@ -68,6 +69,7 @@ export function parse_response<T>(response: any): RpcResponse<T> | null {
         type: "message",
         id: response.params.subscription,
         value: response.params.result,
+        item: response.method === "qubit.item",
       };
     }
 

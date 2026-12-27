@@ -39,6 +39,11 @@ impl jsonrpsee::core::traits::IdProvider for ReservedId {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct SeparateItems;
+
+pub(crate) const ITEM_METHOD: &str = "qubit.item";
+
 #[derive(Deserialize)]
 pub(crate) struct Call<'a> {
     #[serde(rename = "jsonrpc")]
@@ -47,6 +52,8 @@ pub(crate) struct Call<'a> {
     pub id: Option<Id<'a>>,
     #[serde(borrow)]
     method: Cow<'a, str>,
+    #[serde(rename = "x-qubit-stream", default)]
+    stream: Option<&'a RawValue>,
     // Only an absent key gets the default. A present null remains the raw text "null".
     #[serde(borrow, default, deserialize_with = "present")]
     params: Option<&'a RawValue>,
@@ -71,7 +78,7 @@ impl Dispatch {
     pub async fn call(&self, call: Call<'_>) -> MethodResponse {
         let id = call.id.unwrap_or(Id::Null);
         let raw = call.params.map_or("[]", RawValue::get);
-        let ext = self.extensions.clone();
+        let mut ext = self.extensions.clone();
         if !raw.starts_with(['[', '{']) {
             return MethodResponse::error(id, ErrorCode::InvalidParams).with_extensions(ext);
         }
@@ -89,6 +96,9 @@ impl Dispatch {
                 .await
             }
             Some(MethodCallback::Subscription(cb)) if self.subscriptions.is_some() => {
+                if call.stream.is_some_and(|version| version.get() == "2") {
+                    ext.insert(SeparateItems);
+                }
                 let (sink, limit) = self.subscriptions.as_ref().unwrap();
                 let Some(permit) = limit.acquire() else {
                     return MethodResponse::error(

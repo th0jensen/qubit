@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { build_client, ws } from "../packages/client/dist/index.js";
+import { checkFraming } from "../examples/workers/test/framing.mjs";
+
+test("terminal lookalikes are data", async (t) => {
+  const transport = ws(process.env.QUBIT_TEST_URL);
+  t.after(() => transport.close());
+  await checkFraming(build_client(transport));
+});
 
 test("native RPC normalizes only omitted params before running a mutation", async (t) => {
   const socket = new WebSocket(process.env.QUBIT_TEST_URL);
@@ -102,6 +109,7 @@ test("immediate subscriptions acknowledge once before items, including in a batc
     const id = accepted.result;
     assert.ok(Number.isSafeInteger(id) && id > lastId);
     lastId = id;
+    assert.deepEqual(items.map(frame => frame.method), Array(3).fill("sequence_notif"));
     assert.deepEqual(items.map((frame) => frame.params), [
       { subscription: id, result: 7 },
       { subscription: id, result: 6 },
