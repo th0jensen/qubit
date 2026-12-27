@@ -64,6 +64,6 @@
   "types": "./dist/index.d.ts",
   "type": "module",
   "dependencies": {
-    "@qubit-rs/client": "workspace:*"
+    "@qubit-rs/client": "workspace:^"
   }
 }

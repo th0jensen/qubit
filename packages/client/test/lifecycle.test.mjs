@@ -52,6 +52,19 @@ test('fractional tokens cannot acknowledge, route or close a subscription', asyn
 });
 
 for (const factory of [ws, multi]) {
+  test(`${factory.name}: a send failure after close must not schedule a reconnect`, async t => {
+    const { peer, transport, api } = fixture(t, factory);
+    peer.dispatchEvent(new Event('open'));
+    peer.send = () => {
+      transport.close();
+      throw new Error('send failed');
+    };
+    const timer = t.mock.method(globalThis, 'setTimeout');
+    const error = await new Promise(on_error => api.watch.subscribe({ on_error }));
+    assert.match(error.message, /closed/);
+    assert.equal(timer.mock.callCount(), 0);
+  });
+
   test(`${factory.name}: close stops reconnects both while open and during backoff`, t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const open = fixture(t, factory);

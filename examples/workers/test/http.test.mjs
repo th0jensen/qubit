@@ -31,10 +31,14 @@ test("Worker HTTP executes notifications once and replies only to calls and inva
   };
   const write = { ...note, id: "write" };
   const read = { jsonrpc: "2.0", method: "math.subtract", params: [51, 9], id: 2 };
-  const badId = encodeURIComponent(JSON.stringify({ ...read, id: "�" })).replace("%EF%BF%BD", "%FF");
+  const validId = encodeURIComponent(JSON.stringify({ ...read, id: "�" }));
+  const badId = validId.replace("%EF%BF%BD", "%FF");
   const invalidGet = await fetch(`${url}?input=${badId}`);
   assert.equal(invalidGet.status, 400);
   assert.equal((await invalidGet.json()).error.code, -32700);
+  const validGet = await fetch(`${url}?tag=%FF&%69nput=${validId}`);
+  assert.equal(validGet.status, 200);
+  assert.deepEqual(await validGet.json(), { jsonrpc: "2.0", id: "�", result: 42 });
   const rejected = await (await get(write)).json();
   assert.equal(rejected.id, "write");
   assert.equal(rejected.error?.code, -32601);

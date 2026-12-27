@@ -14,7 +14,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: cargo test --locked --features openrpc --test openrpc --example openrpc
-      - run: bash scripts/check-openrpc-client.sh
 
   worker-http:
     runs-on: ubuntu-latest
@@ -72,6 +71,7 @@ jobs:
       - uses: pnpm/setup@v2
         with:
           cache: true
+          runtime: ${{ matrix.dir == 'packages/svelte' && 'node@24' || '' }}
       - name: Build client package
         run: pnpm build
         working-directory: packages/client

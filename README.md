@@ -154,26 +154,13 @@ Regenerate bindings. `RpcOutput<T>` widens `bigint` leaves to `number | bigint`;
 Validate sensitive floats in your domain. Neither Serde conversions nor intermediaries
 that parse and rewrite JSON can guarantee the original digits survive.
 
-## OpenRPC in this checkout
-
-Run `cargo run --locked --features openrpc --example openrpc` to print the
-[inventory API](./examples/openrpc.rs). `bash scripts/check-openrpc-client.sh`
-generates a Rust client, compiles it and calls the example over HTTP. The test
-transport maps generated Rust method names back to their JSON-RPC names.
-
-Use `#[qubit::rpc_type]` for wire types and `qubit::handlers!` or
-`Router::openrpc_handler` to register documented methods. `openrpc` requires
-complete coverage. `openrpc_partial` lists methods registered with `.handler()`
-in `x-qubit-missing-methods`, including generated unsubscribe methods.
-
-Input and output schemas follow separate Serde directions. For TypeScript, use
-separate request and response types when the names differ. Export does not
-guarantee decoding: Serde can reject flattened numeric keys or buffered 128-bit
-fields. Prefer nested maps or string keys in those requests.
-
 ## Examples
 
 Checkout all the examples in the [`examples`](./examples) directory.
+
+Run `cargo run --features openrpc --example openrpc` to print the [inventory API](./examples/openrpc.rs).
+`openrpc()` requires complete coverage. `openrpc_partial()` lists undocumented methods.
+JSON map keys are plain strings. Use explicit response types for output-only struct tags.
 
 The [Cloudflare Workers example](./examples/workers) serves JSON-RPC over HTTP and
 WebSockets, including subscriptions, and generates TypeScript bindings from Wasm.
