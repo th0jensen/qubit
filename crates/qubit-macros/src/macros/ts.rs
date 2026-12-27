@@ -62,6 +62,33 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
         }
         Data::Union(_) => {}
     }
+    // ts-rs forbids `as` on a flattened field and normally drops its type
+    // from the dependency graph. Give only the TS derive a wrapped field;
+    // Serde, schemars and the application all see the original Rust type.
+    let mut reflected = item.clone();
+    let mut flattened = false;
+    let mut wrap = |fields: &mut Fields| {
+        for field in fields {
+            let has = |name: &str| options(&field.attrs, "serde").any(|m| m.path().is_ident(name));
+            if has("flatten") && !has("with") && !has("deserialize_with") && !has("skip") {
+                let ty = &field.ty;
+                field.ty = parse_quote!(::qubit::__private::Inline<#ty, true>);
+                flattened = true;
+            }
+        }
+    };
+    match &mut reflected.data {
+        Data::Struct(data) => wrap(&mut data.fields),
+        Data::Enum(data) => data.variants.iter_mut().for_each(|v| wrap(&mut v.fields)),
+        Data::Union(_) => {}
+    }
+    if flattened {
+        return quote! {
+            #[derive(::qubit::__private::CheckTypeScriptNames, #ts_rs_path::TS)]
+            #[::qubit::__private::restore_fields(#schema_derive #item)]
+            #reflected
+        };
+    }
     quote! {
         #[derive(::qubit::__private::CheckTypeScriptNames, #ts_rs_path::TS)]
         #schema_derive
@@ -176,8 +203,8 @@ struct BindingCheck(Vec<Error>);
 
 impl<'ast> Visit<'ast> for BindingCheck {
     fn visit_field(&mut self, field: &'ast syn::Field) {
-        // Serde buffers flattened entries as strings, bypassing serde_json's
-        // map-key deserializer. A nested map still gets normal key coercion.
+        // Fall back to a syntax check for flatten introduced by cfg_attr
+        // after the attribute macro has prepared the resolved field wrappers.
         const NON_STRING_KEYS: &[&str] = &[
             "bool", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128",
             "isize",

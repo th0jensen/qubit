@@ -5,7 +5,7 @@ pub use ::linkme;
 #[cfg(feature = "openrpc")]
 pub use ::schemars;
 pub use ::ts_rs;
-pub use qubit_macros::CheckTypeScriptNames;
+pub use qubit_macros::{CheckTypeScriptNames, restore_fields};
 
 // ts-rs inlines the `as` target. A tuple newtype refers to its field by
 // name instead, so generic parameters and named dependencies stay intact.
@@ -21,7 +21,10 @@ struct InlineNumbers<'a, V>(&'a mut V);
 
 impl<V: ts_rs::TypeVisitor> ts_rs::TypeVisitor for InlineNumbers<'_, V> {
     fn visit<T: ts_rs::TS + ?Sized + 'static>(&mut self) {
-        if T::output_path().is_none() && T::name(&ts_rs::Config::default()) == "number" {
+        if T::output_path().is_none()
+            && (T::name(&ts_rs::Config::default()) == "number"
+                || crate::codegen::integer128::<T>().is_some())
+        {
             self.0.visit::<T>();
         }
     }
@@ -38,6 +41,10 @@ impl<T: ts_rs::TS + ?Sized, const B: bool> ts_rs::TS for Inline<T, B> {
 
     fn inline(cfg: &ts_rs::Config) -> String {
         T::inline(cfg)
+    }
+
+    fn inline_flattened(cfg: &ts_rs::Config) -> String {
+        T::inline_flattened(cfg)
     }
 
     fn visit_dependencies(visitor: &mut impl ts_rs::TypeVisitor)
@@ -81,7 +88,9 @@ impl<T: ts_rs::TS + ?Sized, const INLINE: bool> ts_rs::TS for Buffered<T, INLINE
     where
         Self: 'static,
     {
-        if !INLINE {
+        if INLINE {
+            Inline::<T>::visit_dependencies(visitor);
+        } else {
             visitor.visit::<T>();
             T::visit_generics(visitor);
         }

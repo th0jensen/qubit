@@ -150,21 +150,33 @@ pub struct HandlerCodegen {
     return_ty: CodegenType,
     /// ts-rs spells both pointer-sized integers and ordinary floats `number`.
     has_sizes: bool,
-    buffered_map_key: Option<String>,
+    input_error: Option<String>,
+}
+
+pub(crate) fn integer128<T: ?Sized + 'static>() -> Option<&'static str> {
+    let id = TypeId::of::<T>();
+    if id == TypeId::of::<u128>() || id == TypeId::of::<std::num::NonZeroU128>() {
+        Some("u128")
+    } else if id == TypeId::of::<i128>() || id == TypeId::of::<std::num::NonZeroI128>() {
+        Some("i128")
+    } else {
+        None
+    }
 }
 
 #[derive(Default)]
-struct InputMaps {
-    // The same map can occur directly and under a buffered enum in one input.
+struct BufferedInputs {
+    // One signature can use the same type directly and inside a buffered field.
     seen: HashSet<(TypeId, bool)>,
     buffered: bool,
+    wide: Option<&'static str>,
     keys: Vec<String>,
     aliases: HashMap<String, String>,
 }
 
-impl InputMaps {
-    fn invalid_key(self) -> Option<String> {
-        self.keys.into_iter().find(|key| {
+impl BufferedInputs {
+    fn error(self) -> Option<String> {
+        let key = self.keys.into_iter().find(|key| {
             // Dependencies can arrive in either order. Resolve newtypes only
             // after visiting all inputs, with a bound for recursive aliases.
             let mut ty = key.as_str();
@@ -175,11 +187,21 @@ impl InputMaps {
                 ty = inner;
             }
             matches!(ty, "number" | "bigint" | "boolean")
-        })
+        });
+        if let Some(key) = key {
+            return Some(format!(
+                "Serde cannot decode buffered `{key}` map keys from strings; use String keys, \
+                 remove #[serde(flatten)] or use an externally tagged enum"
+            ));
+        }
+        self.wide.map(|ty| format!(
+            "Serde cannot decode buffered `{ty}` values, even small ones; remove #[serde(flatten)], \
+             use an externally tagged enum or encode the value as a decimal string"
+        ))
     }
 }
 
-impl TypeVisitor for InputMaps {
+impl TypeVisitor for BufferedInputs {
     fn visit<T: TS + ?Sized + 'static>(&mut self) {
         let parent = self.buffered;
         let buffered = parent
@@ -189,6 +211,7 @@ impl TypeVisitor for InputMaps {
             return;
         }
         if buffered {
+            self.wide = self.wide.or_else(integer128::<T>);
             let cfg = ts_rs::Config::default();
             let body = if T::output_path().is_some() {
                 T::inline(&cfg)
@@ -305,12 +328,10 @@ impl NumericTypes {
 
 impl HandlerCodegen {
     pub(crate) fn validate_input(&self, name: &str) -> std::io::Result<()> {
-        if let Some(key) = &self.buffered_map_key {
+        if let Some(error) = &self.input_error {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                format!(
-                    "{name}: Serde buffers enum input and cannot decode `{key}` map keys from strings; use String keys or an externally tagged enum"
-                ),
+                format!("{name}: {error}"),
             ));
         }
         Ok(())
@@ -323,10 +344,10 @@ impl HandlerCodegen {
         MValue: marker::ResponseMarker,
         MReturn: marker::HandlerReturnMarker,
     {
-        let mut maps = InputMaps::default();
-        F::Params::visit_tys(&mut maps);
+        let mut inputs = BufferedInputs::default();
+        F::Params::visit_tys(&mut inputs);
         HandlerCodegen {
-            buffered_map_key: maps.invalid_key(),
+            input_error: inputs.error(),
             kind: meta.callback_kind(MReturn::IS_STREAM),
             params: ParamVisitor::visit::<F::Params>(meta.param_names).unwrap(),
             return_ty: CodegenType::from_type::<<F::Response as ResponseValue<MValue>>::Value>(),

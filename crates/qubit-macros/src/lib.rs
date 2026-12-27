@@ -8,6 +8,13 @@ pub fn check_typescript_names(item: TokenStream) -> TokenStream {
     macros::check_names(syn::parse_macro_input!(item as syn::DeriveInput)).into()
 }
 
+// Only the TS derive should see the metadata wrappers on flattened fields.
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn restore_fields(original: TokenStream, _: TokenStream) -> TokenStream {
+    original
+}
+
 /// See [`qubit::builder::handler`] for more information.
 #[proc_macro_attribute]
 pub fn handler(attrs: TokenStream, item: TokenStream) -> TokenStream {

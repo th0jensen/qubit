@@ -320,7 +320,7 @@ fn nested_routers_carry_extra_types_into_each_export() {
 }
 
 #[test]
-fn buffered_map_keys_are_rejected_only_on_input() {
+fn buffered_types_are_rejected_only_on_input() {
     use std::collections::{BTreeMap, HashMap};
 
     type Id = u64;
@@ -360,18 +360,57 @@ fn buffered_map_keys_are_rejected_only_on_input() {
     #[handler(mutation)]
     fn adjacent(_ctx: (), input: Adjacent) {}
 
-    for router in [
-        handlers!(internal),
-        handlers!(untagged),
-        handlers!(adjacent),
-        handlers!(wrapped),
+    #[rpc_type]
+    #[derive(Clone, serde::Deserialize, serde::Serialize)]
+    struct Flat {
+        #[serde(flatten)]
+        nums: Ids,
+    }
+    #[rpc_type]
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct Extra<T> {
+        #[serde(flatten)]
+        values: T,
+    }
+    type Amount = u128;
+    #[rpc_type]
+    #[derive(Clone, serde::Deserialize, serde::Serialize)]
+    #[serde(tag = "kind")]
+    enum Entry {
+        Add { amount: Amount },
+    }
+    #[rpc_type]
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(transparent)]
+    struct Signed(i128);
+    #[handler(mutation)]
+    fn flat(_ctx: (), input: Option<Box<Flat>>) {}
+    #[handler(mutation)]
+    fn extra(_ctx: (), input: Extra<HashMap<bool, String>>) {}
+    #[handler(mutation)]
+    fn amounts(_ctx: (), input: Entry) {}
+    #[handler(mutation)]
+    fn signed(_ctx: (), input: Choice<Option<Box<Signed>>>) {}
+    #[handler(mutation)]
+    fn values(_ctx: (), input: Extra<BTreeMap<String, Vec<Amount>>>) {}
+
+    for (router, detail) in [
+        (handlers!(internal), "String keys"),
+        (handlers!(untagged), "String keys"),
+        (handlers!(adjacent), "String keys"),
+        (handlers!(wrapped), "String keys"),
+        (handlers!(flat), "flatten"),
+        (handlers!(extra), "String keys"),
+        (handlers!(amounts), "u128"),
+        (handlers!(signed), "i128"),
+        (handlers!(values), "u128"),
     ] {
         let error = router
             .as_codegen()
             .generate_type(TypeScript::new())
             .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-        assert!(error.to_string().contains("String keys"), "{error}");
+        assert!(error.to_string().contains(detail), "{error}");
         #[cfg(feature = "openrpc")]
         assert_eq!(
             router.openrpc("Test", "1").unwrap_err().to_string(),
@@ -382,7 +421,7 @@ fn buffered_map_keys_are_rejected_only_on_input() {
     #[rpc_type]
     #[derive(serde::Deserialize, serde::Serialize)]
     enum External {
-        Add { nums: Ids },
+        Add { nums: Ids, amount: i128 },
     }
     #[handler(query)]
     fn supported(
@@ -390,15 +429,23 @@ fn buffered_map_keys_are_rejected_only_on_input() {
         nums: Ids,
         cmd: External,
         labels: Choice<BTreeMap<String, u64>>,
-    ) -> Command {
-        Command::Add { nums }
+        amount: Amount,
+        signed: Signed,
+    ) -> (Command, Flat, Entry) {
+        (
+            Command::Add { nums: nums.clone() },
+            Flat { nums },
+            Entry::Add { amount },
+        )
     }
     let router = handlers!(supported);
     let ts = router
         .as_codegen()
         .generate_type(TypeScript::new())
         .unwrap();
-    assert!(ts.contains("export type Command"), "{ts}");
+    for name in ["Command", "Flat", "Entry"] {
+        assert!(ts.contains(&format!("export type {name}")), "{ts}");
+    }
     #[cfg(feature = "openrpc")]
     router.openrpc("Test", "1").unwrap();
 }

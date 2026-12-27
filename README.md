@@ -237,16 +237,16 @@ Maps can be empty or contain only some keys. Generated bindings mark boolean, en
 and generic map entries optional. Check for a missing entry before using it, for
 example `flags.false?.toUpperCase()`.
 
-Keep boolean and integer keys in a direct or nested map. With `#[serde(flatten)]`,
-Serde passes keys such as `"true"` and `"7"` to the map as strings instead of
-decoding them as `bool` or `u64`. Qubit's derives reject these primitive keys on
-flattened `BTreeMap` and `HashMap` fields. Remove `flatten` or use `String` keys.
+Serde buffers flattened fields, internally tagged and untagged enums, and
+adjacently tagged enums when the content arrives before the tag. In buffered
+inputs, Serde passes map keys such as `"true"` and `"7"` as strings. It also
+cannot decode `i128` or `u128` values, even `7`.
 
-Serde also buffers internally tagged and untagged enums, and adjacently tagged
-enums when the content arrives before the tag. For `#[qubit::ts]` and
-`#[qubit::rpc_type]` inputs, TypeScript and OpenRPC export reject integer and
-boolean map keys in these payloads. Use `String` keys or an externally tagged
-enum. Response-only enums can still use numeric and boolean keys.
+For `#[qubit::ts]` and `#[qubit::rpc_type]` inputs, TypeScript and OpenRPC
+export reject these buffered integer or boolean map keys and 128-bit values,
+including aliases. Remove `#[serde(flatten)]` or use an externally tagged enum
+to keep the Rust types. Otherwise use `String` keys or decimal strings for
+128-bit values. Direct arguments and response-only types keep their types.
 
 JSON-RPC clients expose wide results as `number | bigint`, including nested fields and
 subscription items. A `u64` can arrive as `7` or `9007199254740993n`. The generator also
