@@ -6,6 +6,13 @@ const large = 9007199254740993n;
 const names = { "18446744073709551615": "exact" };
 const positions = { 9007199254740991: 1, "9007199254740992": 2, "9007199254740993": 3 };
 const plain = build_client<QubitServer>(plain_http(`${origin}/plain`));
+for (const id of [7n, large, 18446744073709551615n]) {
+    const ids = { 'a"b': id, 'path\\key': id - 1n, '[a\\"b]': id - 2n, "user's\"id": id - 3n };
+    const echoed = await plain.escaped_ids.mutate(ids);
+    const quoted: bigint = echoed['a"b'];
+    if (quoted !== id || echoed['path\\key'] !== id - 1n || echoed['[a\\"b]'] !== id - 2n || echoed["user's\"id"] !== id - 3n)
+        throw new Error("escaped property lost its key or bigint value");
+}
 const checkBoxes = async (client: typeof plain | ReturnType<typeof build_client<QubitServer>>) => {
     const rounded = Object(Number("9007199254740993"));
     for (const call of [() => client.save_id.mutate(rounded), () => client.batch.mutate({ index: rounded, amount: 1 })]) {

@@ -1374,6 +1374,24 @@ async fn strict_typescript_bindings() {
     use std::collections::{BTreeMap, HashMap};
 
     #[qubit::ts]
+    #[derive(Clone, serde::Serialize, serde::Deserialize)]
+    struct EscapedIds {
+        #[serde(rename = "a\"b")]
+        quoted: u64,
+        #[serde(rename = "path\\key")]
+        path: u64,
+        #[serde(rename = "[a\\\"b]")]
+        bracketed: u64,
+        #[serde(rename = "user's\"id")]
+        owner: u64,
+    }
+
+    #[qubit::handler(mutation)]
+    fn escaped_ids(_ctx: (), ids: EscapedIds) -> EscapedIds {
+        ids
+    }
+
+    #[qubit::ts]
     #[derive(Clone, serde::Serialize, PartialEq, Eq, Hash)]
     struct AccountId(i64);
 
@@ -1563,6 +1581,7 @@ async fn strict_typescript_bindings() {
         .handler(memo)
         .handler(entry)
         .handler(flags)
+        .handler(escaped_ids)
         .handler(ledger)
         .handler(positions)
         .handler(wide)

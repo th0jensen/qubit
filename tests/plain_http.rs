@@ -858,6 +858,18 @@ async fn typed_intersections_preserve_the_selected_numeric_binding() {
 
 #[tokio::test]
 async fn typed_record_checks_follow_wrappers_and_ignore_nested_keys() {
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    struct EscapedConflict {
+        #[serde(rename = "a\"b\\c")]
+        #[ts(type = "number")]
+        id: u64,
+        other: u64,
+    }
+    #[qubit::handler(query)]
+    fn escaped() -> EscapedConflict {
+        EscapedConflict { id: 7, other: 11 }
+    }
     #[derive(Clone, serde::Serialize, ts_rs::TS)]
     struct Conflict {
         #[ts(type = "number")]
@@ -930,13 +942,16 @@ async fn typed_record_checks_follow_wrappers_and_ignore_nested_keys() {
         }
     }
     let app = Router::new()
+        .handler(escaped)
         .handler(boxed)
         .handler(wrapped)
         .handler(flat)
         .handler(paired)
         .handler(outer)
         .as_plain_http(());
-    for path in ["/boxed", "/wrapped", "/flat", "/paired", "/outer"] {
+    for path in [
+        "/escaped", "/boxed", "/wrapped", "/flat", "/paired", "/outer",
+    ] {
         let req = Request::get(path)
             .header(header::ACCEPT, "application/vnd.qubit.tagged+json")
             .body(Body::empty())

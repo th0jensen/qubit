@@ -2,6 +2,7 @@
 //! HTTP needs binding metadata to distinguish wide integers from numbers.
 use std::{
     any::TypeId,
+    borrow::Cow,
     collections::{HashMap, HashSet},
     io::{self, Write},
     sync::{
@@ -219,6 +220,20 @@ fn members(mut text: &str, separator: char) -> impl Iterator<Item = &str> {
     })
 }
 
+// Decode the spelling emitted by the TS derive, not the JSON key. Check for
+// index signatures before calling this: a quoted "[id]" is a literal field.
+fn property_name(name: &str) -> Cow<'_, str> {
+    let Some(inner) = name.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return Cow::Borrowed(name);
+    };
+    if !inner.contains('\\') {
+        return Cow::Borrowed(inner);
+    }
+    serde_json::from_str::<String>(name)
+        .map(Cow::Owned)
+        .unwrap_or(Cow::Borrowed(inner))
+}
+
 fn record_fields(body: &str) -> impl Iterator<Item = (&str, &str)> {
     let fields = body
         .strip_prefix('{')
@@ -360,7 +375,7 @@ impl Bindings {
                     if row.iter().any(|(key, ty)| {
                         ty.starts_with('"')
                             && serde_json::from_str::<String>(ty).is_ok_and(|tag| {
-                                obj.get(key.trim_matches('"'))
+                                obj.get(property_name(key).as_ref())
                                     .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
                                     != Some(tag)
                             })
@@ -369,13 +384,13 @@ impl Bindings {
                     }
                     // A named field shadows a flattened map only in this row.
                     // Another variant's map can still consume the same key.
-                    let mut fields = HashMap::<&str, Vec<&str>>::new();
+                    let mut fields = HashMap::<Cow<'_, str>, Vec<&str>>::new();
                     let mut dynamic = Vec::new();
                     for (name, ty) in row {
                         if name.starts_with('[') {
                             dynamic.push(ty);
                         } else {
-                            fields.entry(name.trim_matches('"')).or_default().push(ty);
+                            fields.entry(property_name(name)).or_default().push(ty);
                         }
                     }
                     // A numeric map cannot consume a string such as the owner
@@ -707,7 +722,7 @@ impl<S> FieldSerializer<'_, S> {
             && let Some(body) = types.record(self.2)
             && types
                 .fields(body)
-                .any(|(name, ty)| name.trim_matches('"') == key && ty == "number")
+                .any(|(name, ty)| ty == "number" && property_name(name) == key)
         {
             return Err(E::custom("wide integer declared as number"));
         }
