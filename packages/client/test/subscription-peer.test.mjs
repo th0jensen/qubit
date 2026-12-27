@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { getEventListeners, once } from 'node:events';
 import test from 'node:test';
 import { WebSocketServer } from 'ws';
 import commonjs from '../dist/index.cjs';
@@ -131,6 +131,49 @@ test('an error for a previous socket resets the replacement without replaying it
   assert.equal(await fresh, 'fresh');
   assert.deepEqual(frames, [[0, 'ready'], [1, 'save'], [2, 'fresh']]);
 });
+
+for (const malformed of ['missing error message', 'invalid JSON']) {
+  test(`malformed WebSocket reply (${malformed}) cleans up sent work and recovers`, { timeout: 5000 }, async t => {
+    const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(peer, 'listening');
+    const transport = ws(`http://127.0.0.1:${peer.address().port}`);
+    t.after(() => { transport.close(); for (const s of peer.clients) s.terminate(); peer.close(); });
+    const api = commonjs.build_client(transport), frames = [], items = [];
+    const { signal } = new AbortController();
+    const [first] = await once(peer, 'connection');
+    const ready = Promise.withResolvers(), terminal = Promise.withResolvers();
+    first.on('message', raw => {
+      const { id, method } = JSON.parse(raw); frames.push(method);
+      if (method === 'watch') {
+        first.send(JSON.stringify({ jsonrpc: '2.0', id, result: 7 }));
+        first.send(JSON.stringify({ jsonrpc: '2.0', params: { subscription: 7, result: 'ready' } }));
+      } else if (method === 'save') {
+        first.send(malformed === 'invalid JSON' ? '{' : JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32000 } }));
+        first.send(JSON.stringify({ jsonrpc: '2.0', params: { subscription: 7, result: 'stale' } }));
+      }
+    });
+    const stop = api.watch.subscribe({ on_data: x => { items.push(x); ready.resolve(); }, on_error: terminal.resolve });
+    await ready.promise;
+    const reconnect = once(peer, 'connection');
+    const options = commonjs.with_signal(signal);
+    await Promise.all([
+      assert.rejects(api.read.query(options), /malformed WebSocket response/i),
+      assert.rejects(api.save.mutate(options), /malformed WebSocket response/i),
+    ]);
+    assert.match((await terminal.promise).message, /malformed WebSocket response/i);
+    assert.equal(getEventListeners(signal, 'abort').length, 0);
+    stop();
+    const fresh = api.fresh.query();
+    const [next] = await reconnect;
+    next.on('message', raw => {
+      const { id, method } = JSON.parse(raw); frames.push(method);
+      next.send(JSON.stringify({ jsonrpc: '2.0', id, result: method }));
+    });
+    assert.equal(await fresh, 'fresh');
+    assert.deepEqual(items, ['ready']);
+    assert.deepEqual(frames, ['watch', 'read', 'save', 'fresh']);
+  });
+}
 
 for (const factory of [ws, multi]) {
   test(`${factory.name}: a null-ID error fails the connection without replaying sent work`, { timeout: 5000 }, async t => {

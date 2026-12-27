@@ -42,13 +42,12 @@ export function create_socket(
     current.addEventListener("message", (e) => {
       if (current !== socket) return;
       const message = parse_response(e.data);
-
-      if (message) {
-        const error = on_message(message, queue);
-        if (error) {
-          disconnect(error);
-          current.close();
-        }
+      const error = message
+        ? on_message(message, queue)
+        : new Error("WebSocket disconnected: malformed WebSocket response");
+      if (error) {
+        disconnect(error);
+        current.close();
       }
     });
 
