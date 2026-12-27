@@ -1,12 +1,11 @@
 import type { Transport } from ".";
-import { parse_response } from "../jsonrpc";
+import { encode_request, parse_json, parse_response } from "../jsonrpc";
 
 export type HttpOptions = {
   fetch?: typeof fetch;
 };
 
-export function http(host: string, http_options?: HttpOptions) {
-  const fetch_impl = http_options?.fetch || fetch;
+export function http_lifetime() {
   const lifetime = new AbortController();
 
   function request_signal(signal?: AbortSignal) {
@@ -15,14 +14,20 @@ export function http(host: string, http_options?: HttpOptions) {
     return signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
   }
 
+  return { request_signal, close: () => lifetime.abort(new Error("Transport is closed")) };
+}
+
+export function http(host: string, http_options?: HttpOptions) {
+  const fetch_impl = http_options?.fetch || fetch;
+  const { request_signal, close } = http_lifetime();
   return {
-    close: () => lifetime.abort(new Error("Transport is closed")),
+    close,
     query: async (_id, payload, signal?: AbortSignal) => {
       // Create a temporary URL with a fallback host to appease the URL constructor
       const temp_url = new URL(host, "http://example.com");
 
       // Set the search parameters, to let it do the processing for us
-      temp_url.searchParams.set("input", encodeURIComponent(JSON.stringify(payload)));
+      temp_url.searchParams.set("input", encodeURIComponent(encode_request(payload)));
 
       // Use the original host, but replace anything after the `?` with our modified query parameters
       const url = `${host.replace(/\?.*$/, "")}?${temp_url.searchParams.toString()}`;
@@ -33,9 +38,7 @@ export function http(host: string, http_options?: HttpOptions) {
         mode: "cors",
       });
 
-      const body = await res.json();
-
-      return parse_response(body);
+      return parse_response(parse_json(await res.text()));
     },
     mutate: async (_id, payload, signal?: AbortSignal) => {
       const res = await fetch_impl(host, {
@@ -43,12 +46,10 @@ export function http(host: string, http_options?: HttpOptions) {
         signal: request_signal(signal),
         mode: "cors",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: encode_request(payload),
       });
 
-      const body = await res.json();
-
-      return parse_response(body);
+      return parse_response(parse_json(await res.text()));
     },
   } satisfies Transport;
 }

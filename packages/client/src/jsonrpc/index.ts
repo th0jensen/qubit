@@ -1,3 +1,6 @@
+export const encode_request = JSON.stringify;
+export const parse_json = JSON.parse;
+
 export type RpcRequest = {
   jsonrpc: "2.0";
   method: string;
@@ -38,11 +41,15 @@ export type RpcResponse<T> =
   | { type: "error"; id: string | number; value: RpcError }
   | RpcSubscriptionMessage<T>;
 
+export function is_rpc_error(value: any): value is RpcError {
+  return typeof value?.code === "number" && typeof value?.message === "string";
+}
+
 export function parse_response<T>(response: any): RpcResponse<T> | null {
   try {
     if (typeof response === "string") {
       // biome-ignore lint/style/noParameterAssign: rust-pilled
-      response = JSON.parse(response);
+      response = parse_json(response);
     }
 
     if (response?.jsonrpc !== "2.0") {
@@ -67,7 +74,7 @@ export function parse_response<T>(response: any): RpcResponse<T> | null {
     }
 
     if ("error" in response && !("result" in response)) {
-      if (typeof response.error?.code === "number" && typeof response.error?.message === "string") {
+      if (is_rpc_error(response.error)) {
         // TODO: Validate error.data field when it's decided
         return { type: "error", id: response.id, value: response.error };
       }

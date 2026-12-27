@@ -2,6 +2,7 @@
 //! structure, but delegates any actual work (codegen, RPC integration) to [`RpcModule`]s.
 
 mod codegen;
+mod plain_http;
 mod rpc;
 
 use ts_rs::TypeVisitor;
@@ -10,7 +11,7 @@ use crate::{
     FromRequestExtensions, RegisterableHandler,
     codegen::DependentTypes,
     handler::marker,
-    reflection::handler::HandlerMeta,
+    reflection::handler::{HandlerKind, HandlerMeta},
     router::{codegen::CodegenModule, rpc::RpcModule},
     util::Graph,
 };
@@ -24,6 +25,7 @@ pub struct Router<Ctx> {
 /// Actual information stored for each handler added to the router. Each [`RpcModule`] will have
 /// its own handler representation, used to type-erase the actual handler.
 struct Handler<Ctx> {
+    kind: HandlerKind,
     rpc: <RpcModule<Ctx> as RouterModule<Ctx>>::Handler,
     codegen: <CodegenModule as RouterModule<Ctx>>::Handler,
 }
@@ -67,6 +69,7 @@ where
         self.handlers.insert_item(
             prefix,
             Handler {
+                kind: handler_meta.kind,
                 codegen: <CodegenModule as RouterModule<Ctx>>::Handler::from_handler(
                     handler.clone(),
                     handler_meta,
