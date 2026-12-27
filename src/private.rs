@@ -14,6 +14,31 @@ pub use qubit_macros::{CheckTypeScriptNames, restore_fields};
 #[derive(ts_rs::TS)]
 pub struct Transparent<T>(pub T);
 
+// ts-rs already emits the output tag. An empty flattened record carries its
+// input restriction through named and inline dependencies without adding keys.
+pub struct StrictStructTag;
+
+impl ts_rs::TS for StrictStructTag {
+    type WithoutGenerics = Self;
+    type OptionInnerType = Self;
+
+    fn name(_: &ts_rs::Config) -> String {
+        "{  }".into()
+    }
+
+    fn inline(cfg: &ts_rs::Config) -> String {
+        Self::name(cfg)
+    }
+
+    fn inline_flattened(cfg: &ts_rs::Config) -> String {
+        Self::name(cfg)
+    }
+
+    fn visit_dependencies(visitor: &mut impl ts_rs::TypeVisitor) {
+        visitor.visit::<Self>();
+    }
+}
+
 // Literal overrides can describe foreign fields without a TS implementation.
 // The marker's TypeId preserves T without requiring T: TS or exporting it.
 pub struct NumberOverride<T: ?Sized, const BIGINT: bool = false>(std::marker::PhantomData<T>);

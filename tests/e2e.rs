@@ -368,6 +368,70 @@ async fn serde_wire_shapes() {
     }
 }
 
+#[qubit::rpc_type]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+struct Tagged {
+    value: u32,
+}
+
+#[qubit::rpc_type]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TagRequest {
+    value: u32,
+}
+
+#[qubit::handler(query)]
+fn tagged(_ctx: (), input: TagRequest) -> Tagged {
+    Tagged { value: input.value }
+}
+
+#[tokio::test]
+async fn strict_struct_tags_are_output_only() {
+    use serde_json::{Value, json};
+
+    #[qubit::handler(query)]
+    fn shared(_ctx: (), input: Tagged) -> Tagged {
+        input
+    }
+    #[qubit::handler(query)]
+    fn nested_tag(_ctx: (), _input: Vec<Tagged>) {}
+
+    let router = qubit::handlers!(shared, tagged);
+    let rpc = router.as_rpc(()).into_module();
+    let reply = json!({"type":"Tagged","value":7});
+    for method in ["shared", "tagged"] {
+        assert_eq!(
+            rpc.call::<_, Value>(method, [json!({"value":7})])
+                .await
+                .unwrap(),
+            reply
+        );
+        assert!(rpc.call::<_, Value>(method, [reply.clone()]).await.is_err());
+    }
+    #[cfg(feature = "openrpc")]
+    router.openrpc("Tags", "1").unwrap();
+
+    let path = std::env::temp_dir().join(format!("qubit-tag-{}.ts", std::process::id()));
+    std::fs::write(&path, "previous").unwrap();
+    for (router, method) in [
+        (router, "shared"),
+        (qubit::handlers!(nested_tag), "nested_tag"),
+    ] {
+        let error = router
+            .as_codegen()
+            .write_type(&path, TypeScript::new())
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        for detail in [method, "tag", "deny_unknown_fields", "request"] {
+            assert!(error.to_string().contains(detail), "{error}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "previous");
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
 #[tokio::test]
 async fn rpc_registration_does_not_render_typescript() {
     #[derive(Clone, serde::Serialize)]
@@ -1611,6 +1675,7 @@ fn strict_map_bindings() {
         .handler(properties)
         .handler(variants)
         .handler(account_fields)
+        .handler(tagged)
         .handler(totals)
         .handler(flags)
         .with_type::<ScalarKeys>()
@@ -1642,6 +1707,13 @@ fn strict_map_bindings() {
             import { build_client, http, plain_http } from "../packages/client/dist/index.js";
             const rpc = build_client<QubitServer>(http("/rpc"));
             const plain = build_client<QubitServer>(plain_http("/plain"));
+            const reply = await rpc.tagged.query({ value: 7 });
+            const tag: 'Tagged' = reply.type;
+            const plainReply: Tagged = await plain.tagged.query({ value: 7 });
+            // @ts-expect-error Rust rejects the serialized tag as an unknown request key.
+            await rpc.tagged.query({ type: 'Tagged', value: 7 });
+            // @ts-expect-error Replies require the serialized tag.
+            const missingTag: Tagged = { value: 7 };
             const local: Local<string> = { value: 'me' };
             const person: Local<User> = { value: { id: 2 } };
             const book: $Book_2<string> = { 'book-title': 'Title' };

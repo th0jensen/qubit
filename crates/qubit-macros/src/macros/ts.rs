@@ -127,10 +127,23 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
         Data::Union(_) => {}
     }
     // Serde writes the struct name as an extra field but does not read it.
+    // Mark the TS dependency graph when the deserializer rejects that field.
+    let tag = serde_string(&item.attrs, "tag");
+    if tag.is_some()
+        && let Data::Struct(data) = &mut reflected.data
+        && let Fields::Named(fields) = &mut data.fields
+        && options(&item.attrs, "serde").any(|m| m.path().is_ident("deny_unknown_fields"))
+    {
+        fields.named.push(parse_quote! {
+            #[ts(flatten)]
+            __qubit_struct_tag: ::qubit::__private::StrictStructTag
+        });
+        flattened = true;
+    }
     // Give only the schema derive this required, serialization-only constant.
     let original = quote!(#item);
     let definition = if schema
-        && let Some(tag) = serde_string(&item.attrs, "tag")
+        && let Some(tag) = tag
         && let Data::Struct(data) = &mut item.data
         && let Fields::Named(fields) = &mut data.fields
     {

@@ -438,6 +438,11 @@ and `#[qubit::rpc_type]` reject directional serde rename syntax. A direct
 `ts_rs::TS` derive bypasses Qubit's check; keep its declaration consistent
 with the JSON you actually send or receive.
 
+For a struct with `#[serde(tag = "type", deny_unknown_fields)]`, Serde writes
+`type` on replies but rejects it on requests. Use a separate request struct
+without `tag`. Qubit rejects TypeScript generation before writing bindings if
+the tagged struct appears in a request. OpenRPC describes each direction separately.
+
 Use `.handler(...)` for methods without schema metadata, or `.openrpc_handler(...)`
 to add one documented method. Strict export lists all missing names and fails.
 `openrpc_partial(title, version)?` instead exports the documented methods and lists

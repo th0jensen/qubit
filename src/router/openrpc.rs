@@ -40,7 +40,7 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
         self.register(handler, |entry, meta| {
             entry.openrpc = Some(Method {
                 meta,
-                input_error: crate::HandlerCodegen::input_error::<F::Params>,
+                input_error: crate::HandlerCodegen::input_error::<F::Params, false>,
                 params: wire_schema::<F::Params>,
                 result: wire_schema::<<F::Response as ResponseValue<MValue>>::Value>,
             });

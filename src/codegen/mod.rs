@@ -168,6 +168,7 @@ pub(crate) fn integer128<T: ?Sized + 'static>() -> Option<&'static str> {
 struct BufferedInputs {
     // One signature can use the same type directly and inside a buffered field.
     seen: HashSet<(TypeId, bool)>,
+    strict_struct_tag: bool,
     buffered: bool,
     wide: Option<&'static str>,
     keys: Vec<String>,
@@ -203,6 +204,10 @@ impl BufferedInputs {
 
 impl TypeVisitor for BufferedInputs {
     fn visit<T: TS + ?Sized + 'static>(&mut self) {
+        if TypeId::of::<T>() == TypeId::of::<crate::__private::StrictStructTag>() {
+            self.strict_struct_tag = true;
+            return;
+        }
         let parent = self.buffered;
         let buffered = parent
             || TypeId::of::<T::WithoutGenerics>()
@@ -352,9 +357,12 @@ impl NumericTypes {
 }
 
 impl HandlerCodegen {
-    pub(crate) fn input_error<P: TsTypeTuple>() -> Option<String> {
+    pub(crate) fn input_error<P: TsTypeTuple, const SHARED: bool>() -> Option<String> {
         let mut inputs = BufferedInputs::default();
         P::visit_tys(&mut inputs);
+        if SHARED && inputs.strict_struct_tag {
+            return Some("Serde writes the struct tag only on output and deny_unknown_fields rejects it on input; use a separate untagged request struct for TypeScript".into());
+        }
         inputs.error()
     }
 
@@ -385,7 +393,7 @@ impl HandlerCodegen {
         MReturn: marker::HandlerReturnMarker,
     {
         HandlerCodegen {
-            input_error: Self::input_error::<F::Params>(),
+            input_error: Self::input_error::<F::Params, true>(),
             kind: meta.callback_kind(MReturn::IS_STREAM),
             params: ParamVisitor::visit::<F::Params>(meta.param_names).unwrap(),
             return_ty: CodegenType::from_type::<<F::Response as ResponseValue<MValue>>::Value>(),
