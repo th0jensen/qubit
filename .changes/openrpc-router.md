@@ -5,4 +5,4 @@
 
 Group documented RPC handlers with `handlers!` and derive their wire schemas with `#[qubit::rpc_type]`. Export native WebSocket subscription contracts and explicitly list undocumented methods in partial OpenRPC documents.
 
-Use separate request and response types when serde field names differ by direction. Qubit's TypeScript attributes now reject directional rename syntax rather than generating an incorrect shared field name.
+Enable `openrpc` and use `router.openrpc(title, version)` for a complete document or `openrpc_partial` to list omitted methods. Generic OpenRPC clients need Qubit's subscription extension to consume stream items.
