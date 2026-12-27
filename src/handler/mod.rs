@@ -3,20 +3,16 @@ pub mod marker;
 pub mod response;
 pub mod ts;
 
-#[cfg(not(target_arch = "wasm32"))]
 use futures::{Stream, StreamExt};
+use jsonrpsee::SubscriptionMessage;
 use jsonrpsee::{
     RpcModule,
     types::{ErrorCode, Params, ResponsePayload},
 };
-#[cfg(not(target_arch = "wasm32"))]
-use jsonrpsee::{SubscriptionCloseResponse, SubscriptionMessage};
 use serde::Deserialize;
-#[cfg(not(target_arch = "wasm32"))]
 use serde_json::json;
 use ts_rs::TS;
 
-#[cfg(not(target_arch = "wasm32"))]
 use std::pin::pin;
 
 use self::response::UnaryResponse;
@@ -238,7 +234,6 @@ where
 }
 
 /// Register a subscription that returns a [`Stream`] directly.
-#[cfg(not(target_arch = "wasm32"))]
 impl<Ctx, T, MValue, MSig> RegisterableHandler<Ctx, MSig, MValue, marker::MStream<MValue>> for T
 where
     Ctx: 'static + Clone + Send + Sync,
@@ -259,7 +254,6 @@ where
 }
 
 /// Register a subscription whose [`Future`] resolves to a [`Stream`].
-#[cfg(not(target_arch = "wasm32"))]
 impl<Ctx, T, MValue, MSig>
     RegisterableHandler<Ctx, MSig, MValue, marker::MFuture<marker::MStream<MValue>>> for T
 where
@@ -277,7 +271,6 @@ where
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
     module: &mut RpcModule<Ctx>,
     method_name: String,
@@ -296,17 +289,19 @@ fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
     let unsub_method_name = format!("{method_name}_unsub");
 
     module
-        .register_subscription(
+        .register_subscription_raw(
             Box::leak(method_name.into_boxed_str()),
             Box::leak(notif_method_name.into_boxed_str()),
             Box::leak(unsub_method_name.into_boxed_str()),
-            move |params, pending, ctx, mut extensions| {
+            move |params, pending, ctx, extensions| {
+                let params = params.into_owned();
+                let mut extensions = extensions.clone();
                 let handler = handler.clone();
-                let shutdown = extensions.remove::<crate::dispatch::native::SubscriptionShutdown>();
+                let shutdown = extensions.remove::<crate::dispatch::SubscriptionShutdown>();
                 let separate_items = extensions
                     .remove::<crate::dispatch::SeparateItems>()
                     .is_some();
-                async move {
+                crate::dispatch::spawn(async move {
                     let subscribe = async move {
                         let ctx = match T::Ctx::from_request_extensions((*ctx).clone(), extensions)
                             .await
@@ -314,21 +309,22 @@ fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
                             Ok(ctx) => ctx,
                             Err(error) => {
                                 pending.reject(error).await;
-                                return SubscriptionCloseResponse::None;
+                                return;
                             }
                         };
                         let stream = match handler.try_call(ctx, params) {
                             Ok(stream) => stream,
                             Err(error) => {
                                 pending.reject(error).await;
-                                return SubscriptionCloseResponse::None;
+                                return;
                             }
                         };
                         let Ok(sink) = pending.accept().await else {
-                            return SubscriptionCloseResponse::None;
+                            return;
                         };
                         let produce = async {
                             let mut count = 0_u64;
+                            let mut failed = false;
                             let mut stream = pin!(into_future(stream).await);
                             while let Some(item) = stream.next().await {
                                 let item = if separate_items {
@@ -342,40 +338,46 @@ fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
                                         .map(SubscriptionMessage::from)
                                 };
                                 let Ok(item) = item else {
+                                    failed = true;
                                     break;
                                 };
                                 if sink.send(item).await.is_err() {
-                                    return SubscriptionCloseResponse::None;
+                                    return;
                                 }
                                 count += 1;
                             }
-                            let summary =
+                            let mut summary =
                                 json!({"close_stream": sink.subscription_id(), "count": count});
-                            SubscriptionCloseResponse::Notif(SubscriptionMessage::from(
-                                serde_json::value::to_raw_value(&summary).unwrap(),
-                            ))
+                            if failed {
+                                summary["error"] = json!(jsonrpsee::types::ErrorObjectOwned::from(
+                                    ErrorCode::InternalError
+                                ));
+                            }
+                            let _ = sink
+                                .send(serde_json::value::to_raw_value(&summary).unwrap())
+                                .await;
                         };
                         tokio::select! {
                             biased;
-                            _ = sink.closed() => SubscriptionCloseResponse::None,
+                            _ = sink.closed() => (),
                             response = produce => response,
                         }
                     };
-                    // Raw modules have no socket shutdown signal. For native sockets
+                    // Raw modules have no socket shutdown signal. For sockets
                     // also interrupt context extraction before the handshake.
                     let Some(shutdown) = shutdown else {
                         return subscribe.await;
                     };
                     let Some(receiver) = shutdown.0.upgrade() else {
-                        return SubscriptionCloseResponse::None;
+                        return;
                     };
                     let mut cancel = (*receiver).clone();
                     tokio::select! {
                         biased;
-                        _ = cancel.changed() => SubscriptionCloseResponse::None,
+                        _ = cancel.changed() => (),
                         response = subscribe => response,
                     }
-                }
+                });
             },
         )
         .unwrap();
