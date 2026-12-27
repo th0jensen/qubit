@@ -50,7 +50,10 @@ export default {
       try {
         // URLSearchParams replaces malformed UTF-8 with U+FFFD. Check the
         // original bytes before accepting a potentially changed request ID.
-        if (input.includes("�")) decodeURIComponent(url.search);
+        if (input.includes("�")) {
+          const raw = url.search.slice(1).split("&").find(part => new URLSearchParams(`?${part}`).has("input"));
+          decodeURIComponent(raw);
+        }
         // Only Qubit's extra document encoding needs another pass. Percent
         // escapes inside JSON already decoded by URLSearchParams are data.
         if (input.trimStart().startsWith("%")) input = decodeURIComponent(input);
