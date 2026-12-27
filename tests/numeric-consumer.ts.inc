@@ -6,6 +6,13 @@ const large = 9007199254740993n;
 const names = { "18446744073709551615": "exact" };
 const positions = { 9007199254740991: 1, "9007199254740992": 2, "9007199254740993": 3 };
 const plain = build_client<QubitServer>(plain_http(`${origin}/plain`));
+const { raw } = await plain.raw_reply.query(large);
+if (!raw || typeof raw !== "object" || !("values" in raw) || !Array.isArray(raw.values))
+    throw new Error("missing nested raw JSON");
+const expectedRaw = [large, -large, Number.MAX_SAFE_INTEGER, 1.25, 1e20, "i7"];
+for (const [index, expected] of expectedRaw.entries()) {
+    if (raw.values[index] !== expected) throw new Error(`raw JSON: expected ${expected}, got ${raw.values[index]}`);
+}
 for (const id of [7n, large, 18446744073709551615n]) {
     const ids = { 'a"b': id, 'path\\key': id - 1n, '[a\\"b]': id - 2n, "user's\"id": id - 3n };
     const echoed = await plain.escaped_ids.mutate(ids);

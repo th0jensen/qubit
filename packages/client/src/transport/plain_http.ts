@@ -6,7 +6,7 @@ const accept = "application/vnd.qubit.tagged+json";
 function decode(_key: string, value: unknown): unknown {
   if (typeof value !== "string") return value;
   if (value.startsWith("s")) return value.slice(1);
-  if (value.startsWith("r")) return JSON.parse(value.slice(1));
+  if (value.startsWith("r")) return parse_json(value.slice(1));
   if (/^i-?(0|[1-9]\d*)$/.test(value)) return BigInt(value.slice(1));
   throw new TypeError("Invalid plain HTTP string tag");
 }

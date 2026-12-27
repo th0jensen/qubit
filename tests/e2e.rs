@@ -1524,6 +1524,22 @@ async fn strict_typescript_bindings() {
     use std::collections::{BTreeMap, HashMap};
 
     #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    struct RawReply {
+        #[ts(type = "unknown")]
+        raw: Box<serde_json::value::RawValue>,
+    }
+    #[qubit::handler(query)]
+    fn raw_reply(_ctx: (), id: u64) -> RawReply {
+        RawReply {
+            raw: serde_json::value::RawValue::from_string(format!(
+                r#"{{"values":[{id},-{id},9007199254740991,1.25,1e20,"i7"]}}"#
+            ))
+            .unwrap(),
+        }
+    }
+
+    #[qubit::ts]
     #[derive(Clone, serde::Serialize, serde::Deserialize)]
     struct EscapedIds {
         #[serde(rename = "a\"b")]
@@ -1759,6 +1775,7 @@ async fn strict_typescript_bindings() {
         .handler(entry)
         .handler(flags)
         .handler(escaped_ids)
+        .handler(raw_reply)
         .handler(ledger)
         .handler(positions)
         .handler(wide)
