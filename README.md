@@ -176,6 +176,10 @@ accepts safe numbers or bigint for wide integer arguments and sends ordinary JSO
 Use `9007199254740993n` for an exact argument. Unsafe JavaScript numbers go over the wire
 in exponent notation so integer parameters reject them instead of accepting rounded digits.
 
+For maps keyed by `u64`, `i64`, `u128` or `i128`, use the exact integer string as the
+object key, for example `{ "18446744073709551615": "book" }`. Map values follow the
+same numeric rules as other fields.
+
 JSON-RPC clients expose wide results as `number | bigint`, including nested fields and
 subscription items. A `u64` can arrive as `7` or `9007199254740993n`. The generator also
 flags results containing `usize` or `isize`, or where inline, overridden or repeated fields

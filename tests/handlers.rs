@@ -320,6 +320,41 @@ fn nested_routers_carry_extra_types_into_each_export() {
 }
 
 #[test]
+fn unsupported_map_keys_leave_bindings_intact() {
+    #[derive(Clone, serde::Serialize, ts_rs::TS)]
+    struct Composite {
+        id: u64,
+    }
+    #[handler(query)]
+    fn invalid() -> std::collections::BTreeMap<Composite, String> {
+        Default::default()
+    }
+
+    let path = std::env::temp_dir().join(format!("qubit-map-{}.ts", std::process::id()));
+    std::fs::write(&path, "previous bindings").unwrap();
+    let result = Router::<()>::new()
+        .handler(invalid)
+        .as_codegen()
+        .write_type(&path, TypeScript::new());
+    let contents = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(contents, "previous bindings");
+    let error = result.unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("map key `Composite`"), "{error}");
+
+    #[derive(ts_rs::TS, serde::Serialize)]
+    struct Index<K>(std::collections::BTreeMap<K, String>);
+    let error = Router::<()>::new()
+        .as_codegen()
+        .with_type::<Index<u64>>()
+        .with_type::<Index<Composite>>()
+        .generate_type(TypeScript::new())
+        .unwrap_err();
+    assert!(error.to_string().contains("map key `Composite`"), "{error}");
+}
+
+#[test]
 fn procedure_namespace_conflicts_leave_bindings_intact() {
     #[handler(query)]
     fn books() -> bool {

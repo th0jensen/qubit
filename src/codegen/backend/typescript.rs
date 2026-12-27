@@ -7,7 +7,10 @@ use std::{
 use super::ts_format::ConfigurationBuilder;
 use crate::{
     Codegen,
-    codegen::{Backend, BackendStage, HandlerBackend, HandlerCodegen, QUBIT_HEADER, TypeBackend},
+    codegen::{
+        Backend, BackendStage, HandlerBackend, HandlerCodegen, MAP_PREFIX, QUBIT_HEADER,
+        TypeBackend, code_chars, count_references,
+    },
     reflection::{handler::HandlerKind, ty::CodegenType},
     util::Node,
 };
@@ -155,14 +158,29 @@ impl<W: Write> Backend<W> for TypeScript {
         validate_paths(&codegen.tree, &mut Vec::new())
     }
 
-    #[cfg(feature = "ts-format")]
     fn generate(&self, codegen: &Codegen, writer: &mut W) -> std::io::Result<()> {
+        #[cfg(feature = "ts-format")]
         use dprint_plugin_typescript::{FormatTextOptions, format_text};
 
         // ts-rs formats its own exports, but Qubit assembles declarations and the router itself.
         let mut bytes = Vec::new();
         codegen.generate_stages(&mut bytes, self)?;
         let source = String::from_utf8(bytes).map_err(std::io::Error::other)?;
+        let types = &codegen.dependent_types;
+        let source = if source.contains(MAP_PREFIX) {
+            let aliases = types
+                .definitions
+                .values()
+                .map(|(name, body, _)| (name.identifier(), body.as_str()))
+                .collect();
+            for concrete in &types.concrete_maps {
+                map_keys(&concrete(), &aliases)?;
+            }
+            map_keys(&source, &aliases)?.unwrap_or(source)
+        } else {
+            source
+        };
+        #[cfg(feature = "ts-format")]
         let formatted = format_text(FormatTextOptions {
             path: "bindings.ts".as_ref(),
             extension: None,
@@ -171,7 +189,9 @@ impl<W: Write> Backend<W> for TypeScript {
             external_formatter: None,
         })
         .map_err(std::io::Error::other)?;
-        writer.write_all(formatted.as_deref().unwrap_or(&source).as_bytes())
+        #[cfg(feature = "ts-format")]
+        let source = formatted.unwrap_or(source);
+        writer.write_all(source.as_bytes())
     }
 
     fn begin_with_codegen(&self, writer: &mut W, codegen: &Codegen) -> std::io::Result<()> {
@@ -181,6 +201,69 @@ impl<W: Write> Backend<W> for TypeScript {
     fn begin(&self, writer: &mut W) -> std::io::Result<()> {
         self.write_preamble(writer, None)
     }
+}
+
+// ts-rs renders maps as mapped types. JSON object keys are strings, even when
+// their Rust type is a wide integer. Leave values and standalone aliases alone.
+fn map_keys(source: &str, aliases: &BTreeMap<&str, &str>) -> io::Result<Option<String>> {
+    let mut output = String::new();
+    let mut copied = 0;
+    for (i, ch) in code_chars(source) {
+        if ch != '{' || !source[i..].starts_with(MAP_PREFIX) {
+            continue;
+        }
+        let start = i + MAP_PREFIX.len();
+        let Some((len, _)) = code_chars(&source[start..]).find(|&(_, c)| c == ']') else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unterminated TypeScript map key",
+            ));
+        };
+        let end = start + len;
+        let key = &source[start..end];
+        // Explicit TypeScript overrides can supply their own mapped types.
+        if key.starts_with("keyof ") || key.contains(" as ") {
+            continue;
+        }
+        let mut ty = key;
+        for _ in 0..aliases.len() {
+            let Some(&body) = aliases.get(ty) else { break };
+            ty = body;
+        }
+        match ty {
+            "string" | "number" => continue,
+            "bigint" | "boolean" => {
+                output.push_str(&source[copied..start]);
+                output.push_str(&format!("`${{{key}}}`"));
+            }
+            _ if code_chars(ty).any(|(_, c)| matches!(c, '{' | '['))
+                || ty.starts_with("Array<")
+                || count_references(ty, "null") != 0 =>
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("unsupported TypeScript map key `{key}`; use a string or integer key"),
+                ));
+            }
+            // Unit enum keys already form a valid union of string literals.
+            _ if code_chars(ty).all(|(_, c)| matches!(c, '"' | '\'' | '`' | ' ' | '|')) => {
+                continue;
+            }
+            _ => {
+                // A generic key's concrete type is known only at the use site.
+                output.push_str(&source[copied..end]);
+                output.push_str(
+                    " as key extends bigint | boolean ? `${key}` : key & (string | number)",
+                );
+            }
+        }
+        copied = end;
+    }
+    if copied == 0 {
+        return Ok(None);
+    }
+    output.push_str(&source[copied..]);
+    Ok(Some(output))
 }
 
 fn imports(tree: Option<&Node<HandlerCodegen>>) -> impl Iterator<Item = &'static str> {

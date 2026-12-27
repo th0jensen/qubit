@@ -3,14 +3,22 @@ import { multi, ws, with_signal } from "../packages/client/dist/index.js";
 const origin = process.argv[2];
 const maxSize = BigInt(process.argv[3]);
 const large = 9007199254740993n;
+const names = { "18446744073709551615": "exact" };
 for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${origin}/rpc`)]) {
     const rpc = build_client<QubitServer>(transport);
+    const ledger = await rpc.ledger.query(names);
+    if (ledger.index["340282366920938463463374607431768211455"] !== 18446744073709551615n)
+        throw new Error("wrong generic map key");
+    if (ledger["{ [key in bigint]: bigint }"] !== "exact" || ledger.rows[0]["-9223372036854775808"] !== 18446744073709551615n)
+        throw new Error("wrong map key or value");
     const small = await rpc.wide.query();
     const size = await rpc.size.query();
     const { total } = await rpc.counts.query();
     if (BigInt(total) !== maxSize) throw new Error("wrong inline size");
     const page = await rpc.round_trip.mutate({ item: [7n, -large] }, with_signal(new AbortController().signal));
     if (false) {
+        // @ts-expect-error Wide keys use integer strings, not rounded JS numbers.
+        ledger.rows[0][9007199254740992];
         // @ts-expect-error An inline usize can exceed the safe range even beside a u32.
         total + 1;
         // @ts-expect-error Small wide values arrive as numbers.
@@ -46,6 +54,8 @@ for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${or
     }
 }
 const plain = build_client<QubitServer>(plain_http(`${origin}/plain`));
+const balance: bigint = (await plain.ledger.query(names)).rows[0]["-9223372036854775808"];
+if (balance !== 18446744073709551615n) throw new Error("wrong plain map value");
 const exact: bigint = (await plain.wide.query()) + 1n;
 const echoed: bigint = await plain.echo.query(large);
 const nested: bigint[] = (await plain.round_trip.mutate({ item: [7n, -large] })).item;

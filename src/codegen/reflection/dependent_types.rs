@@ -7,6 +7,8 @@ use ts_rs::{Config, TS, TypeVisitor};
 
 use crate::reflection::ty::CodegenType;
 
+pub(crate) const MAP_PREFIX: &str = "{ [key in ";
+
 /// Utility for tracking custom types which other types may depend on.
 pub struct DependentTypes {
     /// Tracks all types that have already been analysed, to prevent duplicated types or loops.
@@ -15,6 +17,8 @@ pub struct DependentTypes {
     pub definitions: BTreeMap<TypeId, (CodegenType, String, &'static str)>,
     /// Global TypeScript helpers referenced by ts-rs, not declarations to export.
     pub builtins: BTreeSet<&'static str>,
+    /// Concrete forms let TypeScript validate keys hidden by a generic declaration.
+    pub concrete_maps: Vec<fn() -> String>,
 }
 
 impl DependentTypes {
@@ -24,6 +28,7 @@ impl DependentTypes {
             visited_types: BTreeSet::new(),
             definitions: BTreeMap::new(),
             builtins: BTreeSet::new(),
+            concrete_maps: Vec::new(),
         }
     }
 }
@@ -82,6 +87,15 @@ impl TypeVisitor for DependentTypes {
         if visit_generics {
             self.visited_types.insert(type_id);
 
+            if type_id != type_id_no_generics
+                && self
+                    .definitions
+                    .get(&type_id_no_generics)
+                    .is_some_and(|(_, body, _)| body.contains(MAP_PREFIX))
+            {
+                self.concrete_maps.push(|| T::inline(&Config::default()));
+            }
+
             // Process all generic typGes.
             T::visit_generics(self);
         }
@@ -104,14 +118,21 @@ pub(crate) fn count_references(text: &str, reference: &str) -> usize {
     if !text.contains(reference) {
         return 0;
     }
-    let mut count = 0;
-    let mut chars = text.char_indices().peekable();
     let mut in_identifier = false;
-    while let Some((index, ch)) = chars.next() {
-        if !in_identifier && text[index..].starts_with(reference) {
-            count += 1;
-        }
-        in_identifier = ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.');
+    code_chars(text)
+        .filter(|&(index, ch)| {
+            let found = !in_identifier && text[index..].starts_with(reference);
+            in_identifier = ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.');
+            found
+        })
+        .count()
+}
+
+// Skip literal contents and field docs when inspecting ts-rs output.
+pub(crate) fn code_chars(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    let mut chars = text.char_indices().peekable();
+    std::iter::from_fn(move || {
+        let (index, ch) = chars.next()?;
         if matches!(ch, '"' | '\'' | '`') {
             while let Some((_, c)) = chars.next() {
                 if c == '\\' {
@@ -127,8 +148,8 @@ pub(crate) fn count_references(text: &str, reference: &str) -> usize {
                 }
             }
         }
-    }
-    count
+        Some((index, ch))
+    })
 }
 
 #[cfg(test)]

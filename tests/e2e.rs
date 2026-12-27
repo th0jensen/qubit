@@ -151,6 +151,34 @@ fn lookup(_ctx: (), page: Option<Page<String>>) -> (Option<Page<String>>, bool) 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires TypeScript and a built workspace client"]
 async fn strict_typescript_bindings() {
+    use std::collections::{BTreeMap, HashMap};
+
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize, PartialEq, Eq, Hash)]
+    struct AccountId(i64);
+
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    struct Index<K>(BTreeMap<K, u64>);
+
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    struct Ledger {
+        rows: Vec<HashMap<AccountId, u64>>,
+        index: Index<u128>,
+        #[serde(rename = "{ [key in bigint]: bigint }")]
+        label: String,
+    }
+
+    #[qubit::handler(query)]
+    fn ledger(_ctx: (), names: BTreeMap<u64, String>) -> Ledger {
+        Ledger {
+            rows: vec![HashMap::from([(AccountId(i64::MIN), u64::MAX)])],
+            index: Index(BTreeMap::from([(u128::MAX, u64::MAX)])),
+            label: names[&u64::MAX].clone(),
+        }
+    }
+
     #[qubit::handler(query)]
     fn numbers() -> Vec<u32> {
         vec![3, 7]
@@ -238,6 +266,7 @@ async fn strict_typescript_bindings() {
             Router::new().nest("query", Router::new().handler(query)),
         )
         .handler(numbers)
+        .handler(ledger)
         .handler(wide)
         .handler(size)
         .handler(counts)
