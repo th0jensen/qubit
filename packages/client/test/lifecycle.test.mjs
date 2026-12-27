@@ -22,6 +22,35 @@ function fixture(t, factory = ws) {
   return { sockets, peer: sockets[0], api: build_client(transport), transport };
 }
 
+test('operation names remain route segments until called', async () => {
+  const calls = [];
+  const api = build_client({
+    async query(id, { method, params }) {
+      calls.push(['query', method, params]);
+      return { id, type: 'ok', value: 'read' };
+    },
+    async mutate(id, { method, params }, signal, acknowledge) {
+      calls.push([acknowledge ? 'subscribe' : 'mutate', method, params]);
+      acknowledge?.(7);
+      return { id, type: 'ok', value: 7 };
+    },
+    subscribe() { return () => {}; },
+  });
+
+  assert.equal(await api.catalog.query.query(), 'read');
+  assert.equal(await api.catalog.subscribe.mutate.mutate('x'), 7);
+  const stop = api.catalog.mutate.subscribe.subscribe(3, () => {});
+  assert.equal(await api.catalog.read.query(), 'read');
+  stop();
+  assert.deepEqual(calls, [
+    ['query', 'catalog.query', []],
+    ['mutate', 'catalog.subscribe.mutate', ['x']],
+    ['subscribe', 'catalog.mutate.subscribe', [3]],
+    ['query', 'catalog.read', []],
+    ['query', 'catalog.mutate.subscribe_unsub', [7]],
+  ]);
+});
+
 test('duplicate payload keys do not disconnect unrelated pending calls', async t => {
   const { api, peer } = fixture(t);
   peer.dispatchEvent(new Event('open'));

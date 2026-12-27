@@ -22,19 +22,15 @@ export type Handlers<THandlers extends Plugins> = {
   [K in keyof THandlers]: StripPath<THandlers[K]>;
 };
 
-/** Reusing a router must not change a sibling's request or unsubscribe path. */
+/** An operation name can also be a route segment, so keep its callable target behind the proxy. */
 export function create_path_builder(handlers: Plugins, path: string[] = []): object {
-  return new Proxy(
-    {},
-    {
-      get(_, key) {
-        if (typeof key !== "string") return undefined;
-        const handler = handlers[key];
-        if (path.length && Object.hasOwn(handlers, key) && handler) {
-          return (...args: unknown[]) => handler([...path], ...args);
-        }
-        return create_path_builder(handlers, [...path, key]);
-      },
+  const key = path.at(-1);
+  const handler = path.length > 1 && key !== undefined && Object.hasOwn(handlers, key) && handlers[key];
+  const target = handler ? (...args: unknown[]) => handler(path.slice(0, -1), ...args) : {};
+  return new Proxy(target, {
+    get(_, segment) {
+      if (typeof segment !== "string") return undefined;
+      return create_path_builder(handlers, [...path, segment]);
     },
-  );
+  });
 }
