@@ -1,11 +1,14 @@
 use crate::dispatch::Dispatch;
 use jsonrpsee::Methods;
 
-/// Pair the function with its generated metadata where linkme is unavailable.
+/// Import both the function and its generated metadata module under one name.
 #[cfg(target_arch = "wasm32")]
 #[macro_export]
 macro_rules! worker_handler {
-    ($($path:ident)::+) => { ($($path)::+, &$($path)::+::META) };
+    ($path:path) => {{
+        use $path as __qubit_handler;
+        (__qubit_handler, &__qubit_handler::META)
+    }};
 }
 
 /// Use the native registry for the same router on the host.

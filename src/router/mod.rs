@@ -21,10 +21,12 @@ use crate::{
     util::Graph,
 };
 
+/// Registration argument for a handler `F`. Native builds look up its metadata by type.
 #[cfg(not(target_arch = "wasm32"))]
-type HandlerInput<F> = F;
+pub type HandlerInput<F> = F;
+/// Registration argument for a handler `F`. Wasm requires explicit metadata.
 #[cfg(target_arch = "wasm32")]
-type HandlerInput<F> = (F, &'static HandlerMeta);
+pub type HandlerInput<F> = (F, &'static HandlerMeta);
 
 /// Qubit router, which will contain all handlers.
 pub struct Router<Ctx> {

@@ -43,6 +43,8 @@ pub use jsonrpsee::Extensions;
 #[cfg(not(target_arch = "wasm32"))]
 pub use jsonrpsee::server::ServerHandle;
 #[cfg(feature = "workers")]
+pub use router::HandlerInput;
+#[cfg(feature = "workers")]
 pub use workers::UnaryRpc;
 
 #[cfg(all(target_arch = "wasm32", not(feature = "workers")))]
