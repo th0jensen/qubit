@@ -104,12 +104,12 @@ async fn http_notification_ack_preserves_request_extensions() {
         .await
         .unwrap();
     assert_eq!(reply.extensions().get::<Tag>(), Some(&Tag(37)));
-    assert_eq!(
+    assert_eq!(reply.status(), http::StatusCode::NO_CONTENT);
+    assert!(
         axum::body::to_bytes(reply.into_body(), 1024)
             .await
             .unwrap()
-            .as_ref(),
-        b"null"
+            .is_empty()
     );
 }
 

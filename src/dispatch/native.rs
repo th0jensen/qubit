@@ -86,6 +86,16 @@ impl Dispatch {
                     }
                     self.call(call).await
                 } else {
+                    // Subscription callbacks send their own handshake, even without a request id.
+                    if matches!(
+                        self.methods.method(&call.method),
+                        Some(
+                            jsonrpsee::MethodCallback::Sync(_)
+                                | jsonrpsee::MethodCallback::Async(_)
+                        )
+                    ) {
+                        self.call(call).await;
+                    }
                     MethodResponse::notification().with_extensions(self.extensions.clone())
                 }
             } else {
@@ -120,7 +130,7 @@ impl Dispatch {
                     }
                 }
                 if !empty && batch.is_empty() {
-                    MethodResponse::notification()
+                    MethodResponse::notification().with_extensions(self.extensions.clone())
                 } else {
                     MethodResponse::from_batch(batch.finish())
                 }
@@ -302,7 +312,15 @@ pub(crate) async fn serve(
     let (parts, body) = req.into_parts();
     Ok(match read_body(&parts.headers, body, LIMIT).await {
         Ok((bytes, _)) => {
-            response::from_method_response(dispatch.message(&bytes, &mut Vec::new()).await)
+            let reply = dispatch.message(&bytes, &mut Vec::new()).await;
+            if reply.is_notification() {
+                let mut ack = HttpResponse::new(HttpBody::empty());
+                *ack.status_mut() = http::StatusCode::NO_CONTENT;
+                *ack.extensions_mut() = reply.into_parts().2;
+                ack
+            } else {
+                response::from_method_response(reply)
+            }
         }
         Err(HttpError::TooLarge) => response::too_large(LIMIT),
         Err(HttpError::Malformed) => response::malformed(),

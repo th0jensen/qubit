@@ -260,9 +260,15 @@ async fn stopped_waits_for_the_final_websocket_to_drain(
     .unwrap();
 }
 
+static CALLS: AtomicU32 = AtomicU32::new(0);
+
+#[qubit::handler(query)]
+fn current_count() -> u32 {
+    CALLS.load(Ordering::SeqCst)
+}
+
 #[qubit::handler(mutation)]
 fn increment() -> u32 {
-    static CALLS: AtomicU32 = AtomicU32::new(0);
     CALLS.fetch_add(1, Ordering::SeqCst) + 1
 }
 
@@ -359,6 +365,7 @@ fn readings(_ctx: ()) -> impl futures::Stream<Item = Reading> {
 async fn websocket_client() {
     let (service, _handle) = Router::new()
         .handler(increment)
+        .handler(current_count)
         .handler(sequence)
         .handler(readings)
         .handler(subtract)

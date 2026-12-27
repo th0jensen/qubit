@@ -25,6 +25,52 @@ test("native RPC normalizes only omitted params before running a mutation", asyn
   }
 });
 
+test("native unary notifications run once without HTTP bodies or socket frames", async (t) => {
+  const url = process.env.QUBIT_TEST_URL.replace(/^ws:/, "http:");
+  const post = payload => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  const notice = { jsonrpc: "2.0", method: "increment" };
+  const read = { jsonrpc: "2.0", method: "current_count", id: 9 };
+  const count = async () => (await (await post(read)).json()).result;
+  let expected = await count();
+  const mixed = [notice, { ...notice, id: 5 }];
+  expected += 2;
+  assert.deepEqual(await (await post(mixed)).json(), [{ jsonrpc: "2.0", id: 5, result: expected }]);
+  for (const payload of [notice, [notice, notice]]) {
+    const response = await post(payload);
+    assert.equal(response.status, 204);
+    assert.equal(await response.text(), "");
+    expected += Array.isArray(payload) ? 2 : 1;
+    assert.equal(await count(), expected);
+  }
+
+  const socket = new WebSocket(process.env.QUBIT_TEST_URL);
+  t.after(() => socket.close());
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  const frames = [];
+  const done = Promise.withResolvers();
+  socket.onmessage = ({ data }) => {
+    const frame = JSON.parse(data);
+    frames.push(frame);
+    if (Array.isArray(frame)) done.resolve();
+  };
+  for (const payload of [notice, [notice, notice]]) {
+    socket.send(JSON.stringify(payload));
+    expected += Array.isArray(payload) ? 2 : 1;
+    // Socket messages run concurrently. Observe completion before sending the next one.
+    const deadline = Date.now() + 2000;
+    while (await count() < expected && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(await count(), expected);
+  }
+  socket.send(JSON.stringify([...mixed, { ...notice, id: false }, { ...notice, id: null }, { ...notice, params: null }]));
+  await done.promise;
+  assert.deepEqual(frames, [[
+    { jsonrpc: "2.0", id: 5, result: expected + 2 },
+    { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid request" } },
+    { jsonrpc: "2.0", id: null, result: expected + 3 },
+  ]]);
+  assert.equal(await count(), expected + 3);
+});
+
 test("immediate subscriptions acknowledge once before items, including in a batch", async (t) => {
   const socket = new WebSocket(process.env.QUBIT_TEST_URL);
   t.after(() => socket.close());
