@@ -1,8 +1,9 @@
 use proc_macro2::TokenStream;
 use quote::quote;
+use serde_derive_internals::attr::RenameRule;
 use syn::{
-    Attribute, Data, DeriveInput, Error, Fields, Meta, Token, parse_quote, punctuated::Punctuated,
-    visit::Visit,
+    Attribute, Data, DeriveInput, Error, Fields, Meta, Token, ext::IdentExt, parse_quote,
+    punctuated::Punctuated, visit::Visit,
 };
 
 pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream {
@@ -56,8 +57,21 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
                     .variants
                     .iter()
                     .any(|v| options(&v.attrs, "serde").any(|m| m.path().is_ident("untagged")));
+            // Serde preserves underscores and acronym boundaries differently
+            // from ts-rs. Give ts-rs the final variant spelling directly.
+            let rule = serde_string(&item.attrs, "rename_all")
+                .filter(|_| !has_ts_option(&item.attrs, &["rename_all"]))
+                .and_then(|rule| RenameRule::from_str(&rule).ok());
             for variant in &mut data.variants {
-                escape_rename(&mut variant.attrs);
+                if let Some(rule) = rule
+                    && !has_ts_option(&variant.attrs, &["rename", "skip"])
+                    && !options(&variant.attrs, "serde").any(|m| m.path().is_ident("rename"))
+                {
+                    let name = rule.apply_to_variant(&variant.ident.unraw().to_string());
+                    variant.attrs.push(parse_quote!(#[ts(rename = #name)]));
+                } else {
+                    escape_rename(&mut variant.attrs);
+                }
                 prepare_fields(&mut variant.fields, schema, buffered);
             }
         }
@@ -143,16 +157,23 @@ fn skips_none(attrs: &[Attribute]) -> bool {
     })
 }
 
+fn serde_string(attrs: &[Attribute], key: &str) -> Option<String> {
+    if let Some(Meta::NameValue(option)) = options(attrs, "serde").find(|m| m.path().is_ident(key))
+        && let syn::Expr::Lit(expr) = option.value
+        && let syn::Lit::Str(name) = expr.lit
+    {
+        Some(name.value())
+    } else {
+        None
+    }
+}
+
 // ts-rs supplies the surrounding double quotes but interpolates the name
 // verbatim. Escape only the TS literal, leaving Serde and schemars untouched.
 fn escape_rename(attrs: &mut Vec<Attribute>) {
-    let rename = options(attrs, "serde").find(|m| m.path().is_ident("rename"));
-    if let Some(Meta::NameValue(rename)) = rename
-        && let syn::Expr::Lit(expr) = rename.value
-        && let syn::Lit::Str(name) = expr.lit
+    if let Some(name) = serde_string(attrs, "rename")
         && !has_ts_option(attrs, &["rename", "skip"])
     {
-        let name = name.value();
         let quoted = serde_json::to_string(&name).unwrap();
         let escaped = &quoted[1..quoted.len() - 1];
         if escaped != name {

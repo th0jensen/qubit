@@ -17,6 +17,8 @@ pub struct DependentTypes {
     pub definitions: BTreeMap<TypeId, (CodegenType, String, &'static str)>,
     /// Global TypeScript helpers referenced by ts-rs, not declarations to export.
     pub builtins: BTreeSet<&'static str>,
+    /// Named references hidden by a parameter of their own declaration.
+    pub shadowed: BTreeMap<TypeId, String>,
     /// Resolve both generic map declarations and generic aliases used as keys.
     pub concrete_types: Vec<fn() -> (String, String)>,
 }
@@ -28,6 +30,7 @@ impl DependentTypes {
             visited_types: BTreeSet::new(),
             definitions: BTreeMap::new(),
             builtins: BTreeSet::new(),
+            shadowed: BTreeMap::new(),
             concrete_types: Vec::new(),
         }
     }
@@ -59,10 +62,21 @@ impl TypeVisitor for DependentTypes {
                 // Inline fields have no visitor entry. Each distinct named dependency
                 // can explain only one use, never every Array in the declaration.
                 let arrays = count_references(&declaration.1, "Array<");
-                if arrays > 0 && !self.builtins.contains("Array") {
-                    let mut named = NamedArrays::default();
+                if declaration.0.parameters().next().is_some()
+                    || (arrays > 0 && !self.builtins.contains("Array"))
+                {
+                    // Erase the arguments before visiting: Page<Person> alone
+                    // does not mean Page's body references Person by name.
+                    let mut named = NamedDependencies::default();
                     T::WithoutGenerics::visit_dependencies(&mut named);
-                    if arrays > named.0.len() {
+                    if let Some(param) = declaration
+                        .0
+                        .parameters()
+                        .find(|p| named.0.values().any(|s| s == p))
+                    {
+                        self.shadowed.insert(type_id_no_generics, param.to_owned());
+                    }
+                    if arrays > named.0.values().filter(|s| s.starts_with("Array<")).count() {
                         self.builtins.insert("Array");
                     }
                 }
@@ -102,12 +116,13 @@ impl TypeVisitor for DependentTypes {
 }
 
 #[derive(Default)]
-struct NamedArrays(BTreeSet<TypeId>);
+struct NamedDependencies(BTreeMap<TypeId, String>);
 
-impl TypeVisitor for NamedArrays {
+impl TypeVisitor for NamedDependencies {
     fn visit<T: TS + 'static + ?Sized>(&mut self) {
-        if T::output_path().is_some() && T::name(&Config::default()).starts_with("Array<") {
-            self.0.insert(TypeId::of::<T>());
+        if T::output_path().is_some() {
+            self.0
+                .insert(TypeId::of::<T>(), T::name(&Config::default()));
         }
     }
 }

@@ -155,18 +155,23 @@ impl<W: Write> Backend<W> for TypeScript {
                 register(import, import_source.as_str())?;
             }
         }
-        for (name, body, source) in codegen.dependent_types.definitions.values() {
+        for (id, (name, body, source)) in &codegen.dependent_types.definitions {
             register(name.identifier(), *source)?;
             // Only built-ins can be reached through globalThis. A local alias
             // hidden by a type parameter needs a different parameter name.
             for param in name.parameters() {
-                if !codegen.dependent_types.builtins.contains(param)
-                    && count_references(body, &format!("{param}<")) > 0
+                if codegen
+                    .dependent_types
+                    .shadowed
+                    .get(id)
+                    .is_some_and(|s| s == param)
+                    || (!codegen.dependent_types.builtins.contains(param)
+                        && count_references(body, &format!("{param}<")) > 0)
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         format!(
-                            "TypeScript parameter `{param}` in `{name}` shadows `{param}<...>`; rename the Rust type parameter"
+                            "TypeScript parameter `{param}` in `{name}` shadows the exported type `{param}`; rename the Rust type parameter"
                         ),
                     ));
                 }

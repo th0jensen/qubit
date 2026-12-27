@@ -125,9 +125,12 @@ fn entry(_ctx: (), input: EntryRequest) -> EntryReply {
     }
 }
 
+#[allow(non_camel_case_types)]
 #[qubit::rpc_type]
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 enum External {
+    In_Progress,
     #[serde(rename = "a\\b")]
     Unit,
     #[serde(rename = "say\"hi")]
@@ -200,6 +203,11 @@ async fn serde_wire_shapes() {
         assert!(rpc.call::<_, Value>("entry", [invalid]).await.is_err());
     }
     for (method, value, tagged) in [
+        (
+            "variants",
+            json!(["in_Progress", "a\\b", {"kind":"line\n\r\t","text":"v"}, {"kind":"\u{8}\u{c}\x007","data":"v"}]),
+            json!(["sin_Progress", "sa\\b", {"kind":"sline\n\r\t","text":"sv"}, {"kind":"s\u{8}\u{c}\x007","data":"sv"}]),
+        ),
         (
             "variants",
             json!(["a\\b", {"say\"hi":"v"}, {"kind":"line\n\r\t","text":"v"}, {"kind":"\u{8}\u{c}\x007","data":"v"}]),
@@ -1234,6 +1242,16 @@ fn strict_map_bindings() {
     #[qubit::ts]
     #[derive(Clone, serde::Serialize)]
     struct Key<T>(T);
+    #[qubit::ts(rename = "User")]
+    #[derive(serde::Serialize)]
+    struct Person {
+        id: u32,
+    }
+    #[qubit::ts]
+    #[derive(serde::Serialize)]
+    struct Local<User> {
+        value: User,
+    }
     #[qubit::handler(query)]
     fn properties(_ctx: (), input: Generic<String>, quoted: Quoted) -> (Generic<String>, Quoted) {
         (input, quoted)
@@ -1316,6 +1334,8 @@ fn strict_map_bindings() {
         .handler(flags)
         .with_type::<ScalarKeys>()
         .with_type::<Scoped<String>>()
+        .with_type::<Local<Person>>()
+        .with_type::<Local<String>>()
         .with_type::<Matching>()
         .with_type::<Disjoint>()
         .with_type::<Sparse>();
@@ -1339,6 +1359,13 @@ fn strict_map_bindings() {
             import { build_client, http, plain_http } from "../packages/client/dist/index.js";
             const rpc = build_client<QubitServer>(http("/rpc"));
             const plain = build_client<QubitServer>(plain_http("/plain"));
+            const local: Local<string> = { value: 'me' };
+            const person: Local<User> = { value: { id: 2 } };
+            local.value.toUpperCase();
+            person.value.id.toFixed();
+            const status: External = 'in_Progress';
+            // @ts-expect-error Serde preserves the underscore.
+            const incorrect: External = 'inProgress';
             await rpc.variants.mutate(['a\\b', { 'say"hi': 'v' }, { kind: 'line\n\r\t', text: 'v' }, { kind: '\b\f\u00007', data: 'v' }]);
             // @ts-expect-error A backspace is not a literal backslash followed by b.
             const wrong: External = 'a\b';

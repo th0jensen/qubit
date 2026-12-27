@@ -723,7 +723,7 @@ fn conflicting_types_leave_existing_bindings_intact() {
 }
 
 #[test]
-fn generic_parameter_cannot_hide_a_local_type_constructor() {
+fn generic_parameter_cannot_hide_a_named_dependency() {
     #[derive(serde::Serialize, ts_rs::TS)]
     #[ts(rename = "Local")]
     struct Wrapper<T>(T);
@@ -732,18 +732,76 @@ fn generic_parameter_cannot_hide_a_local_type_constructor() {
         item: Local,
         wrapped: Wrapper<u32>,
     }
+    #[qubit::ts(rename = "User")]
+    #[derive(serde::Serialize)]
+    struct Person {
+        id: u32,
+    }
+    #[qubit::ts]
+    #[derive(serde::Serialize)]
+    struct Page<User> {
+        value: User,
+        author: Person,
+    }
     let path = std::env::temp_dir().join(format!("qubit-shadow-{}.ts", std::process::id()));
     std::fs::write(&path, "previous bindings").unwrap();
-    let error = Router::<()>::new()
-        .with_type::<Shadow<String>>()
-        .as_codegen()
-        .write_type(&path, TypeScript::new())
-        .unwrap_err();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "previous bindings");
-    std::fs::remove_file(path).unwrap();
-    for detail in ["Shadow", "Local", "rename"] {
-        assert!(error.to_string().contains(detail), "{error}");
+    for (router, name, param) in [
+        (
+            Router::<()>::new().with_type::<Shadow<String>>(),
+            "Shadow",
+            "Local",
+        ),
+        (Router::new().with_type::<Page<String>>(), "Page", "User"),
+    ] {
+        let error = router
+            .as_codegen()
+            .write_type(&path, TypeScript::new())
+            .unwrap_err();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "previous bindings");
+        for detail in [name, param, "rename"] {
+            assert!(error.to_string().contains(detail), "{error}");
+        }
     }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn enum_casing_matches_serde() {
+    macro_rules! check {
+        ($case:tt) => {{
+            #[allow(non_camel_case_types)]
+            #[qubit::ts]
+            #[derive(serde::Serialize)]
+            #[serde(rename_all = $case)]
+            enum Status {
+                In_Progress,
+                HttpURL2,
+                #[serde(rename = "as-is")]
+                Explicit,
+            }
+            let bindings = Router::<()>::new()
+                .with_type::<Status>()
+                .as_codegen()
+                .generate_type(TypeScript::new())
+                .unwrap();
+            for status in [Status::In_Progress, Status::HttpURL2, Status::Explicit] {
+                let wire = serde_json::to_string(&status).unwrap();
+                assert!(
+                    bindings.contains(&wire),
+                    "{}: {wire} missing from {bindings}",
+                    $case
+                );
+            }
+        }};
+    }
+    check!("lowercase");
+    check!("UPPERCASE");
+    check!("PascalCase");
+    check!("camelCase");
+    check!("snake_case");
+    check!("SCREAMING_SNAKE_CASE");
+    check!("kebab-case");
+    check!("SCREAMING-KEBAB-CASE");
 }
 
 #[test]

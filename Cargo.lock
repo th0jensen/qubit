@@ -1642,6 +1642,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "rstest",
+ "serde_derive_internals",
  "serde_json",
  "syn 2.0.119",
  "thiserror",
