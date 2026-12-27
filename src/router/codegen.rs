@@ -76,25 +76,21 @@ impl<Ctx> RouterModule<Ctx> for Codegen {
     type Handler = HandlerRegister;
 
     fn visit_handler(&mut self, path: &[&str], handler: &Self::Handler) {
-        // Save all dependent types.
-        (handler.visit_dependent_types)(&mut self.dependent_types);
-        // Insert the handler into the graph.
-        self.tree.insert(path, handler.handler.clone());
+        let signature = (handler.reflect)(handler.meta, &mut self.dependent_types);
+        self.tree.insert(path, signature);
     }
 }
 
 /// All information required to generate the handler type at runtime.
 pub struct HandlerRegister {
-    /// Reflected information about the handler.
-    pub(super) handler: HandlerCodegen,
-    /// Callback to register dependent types for this handler into the provided [`DependentTypes`]
-    /// instance.
-    visit_dependent_types: Box<dyn Fn(&mut DependentTypes)>,
+    meta: &'static HandlerMeta,
+    // Rendering ts-rs declarations belongs to as_codegen, not RPC registration.
+    reflect: fn(&HandlerMeta, &mut DependentTypes) -> HandlerCodegen,
 }
 
 impl<Ctx> RouterModuleHandler<Ctx> for HandlerRegister {
     fn from_handler<F, MSig, MValue: marker::ResponseMarker, MReturn: marker::HandlerReturnMarker>(
-        handler: F,
+        _handler: F,
         meta: &'static HandlerMeta,
     ) -> Self
     where
@@ -102,13 +98,12 @@ impl<Ctx> RouterModuleHandler<Ctx> for HandlerRegister {
         F::Ctx: FromRequestExtensions<Ctx>,
     {
         Self {
-            handler: HandlerCodegen::from_handler(meta, &handler),
-            visit_dependent_types: Box::new(move |dependent_types: &mut DependentTypes| {
-                // Add all parameter types into the dependent types.
+            meta,
+            reflect: |meta, dependent_types| {
                 <F::Params as TsTypeTuple>::visit_tys(dependent_types);
-                // Add the return type into the dependent types.
                 dependent_types.visit::<<F::Response as ResponseValue<MValue>>::Value>();
-            }),
+                HandlerCodegen::from_signature::<F, Ctx, MSig, MValue, MReturn>(meta)
+            },
         }
     }
 }

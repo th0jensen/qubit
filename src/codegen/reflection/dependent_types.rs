@@ -19,6 +19,8 @@ pub struct DependentTypes {
     pub builtins: BTreeSet<&'static str>,
     /// Named references hidden by a parameter of their own declaration.
     pub shadowed: BTreeMap<TypeId, String>,
+    /// A flattened optional field has no faithful ts-rs declaration.
+    pub optional_flatten: Option<String>,
     /// Resolve both generic map declarations and generic aliases used as keys.
     pub concrete_types: Vec<fn() -> (String, String)>,
 }
@@ -31,6 +33,7 @@ impl DependentTypes {
             definitions: BTreeMap::new(),
             builtins: BTreeSet::new(),
             shadowed: BTreeMap::new(),
+            optional_flatten: None,
             concrete_types: Vec::new(),
         }
     }
@@ -48,6 +51,13 @@ impl TypeVisitor for DependentTypes {
     fn visit<T: TS + 'static + ?Sized>(&mut self) {
         let type_id = TypeId::of::<T>();
         let type_id_no_generics = TypeId::of::<T::WithoutGenerics>();
+        if T::IS_OPTION
+            && type_id_no_generics
+                == TypeId::of::<crate::__private::Buffered<ts_rs::Dummy, false, true>>()
+        {
+            self.optional_flatten = Some(T::name(&Config::default()));
+            return;
+        }
 
         let visit_dependencies = !self.visited_types.contains(&type_id_no_generics);
         let visit_generics = !self.visited_types.contains(&type_id);

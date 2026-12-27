@@ -116,7 +116,7 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
             let has = |name: &str| options(&field.attrs, "serde").any(|m| m.path().is_ident(name));
             if has("flatten") && !has("with") && !has("deserialize_with") && !has("skip") {
                 let ty = &field.ty;
-                field.ty = parse_quote!(::qubit::__private::Inline<#ty, true>);
+                field.ty = parse_quote!(::qubit::__private::Inline<#ty, true, true>);
                 flattened = true;
             }
         }

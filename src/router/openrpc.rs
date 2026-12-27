@@ -20,6 +20,7 @@ fn wire_schema<T: ?Sized + JsonSchema>(generator: &mut SchemaGenerator) -> Schem
 
 pub(super) struct Method {
     meta: &'static HandlerMeta,
+    input_error: fn() -> Option<String>,
     params: fn(&mut SchemaGenerator) -> Schema,
     result: fn(&mut SchemaGenerator) -> Schema,
 }
@@ -39,6 +40,7 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
         self.register(handler, |entry, meta| {
             entry.openrpc = Some(Method {
                 meta,
+                input_error: crate::HandlerCodegen::input_error::<F::Params>,
                 params: wire_schema::<F::Params>,
                 result: wire_schema::<<F::Response as ResponseValue<MValue>>::Value>,
             });
@@ -72,10 +74,13 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join(".");
-            if handler.openrpc.is_some() {
-                handler.codegen.handler.validate_input(&name)?;
-            }
             let method = handler.openrpc.as_ref();
+            if let Some(error) = method.and_then(|m| (m.input_error)()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{name}: {error}"),
+                ));
+            }
             if handler.kind == HandlerKind::Subscription {
                 entries.insert(format!("{name}_unsub"), (Call::Unsubscribe, method));
                 entries.insert(name, (Call::Subscribe, method));

@@ -206,7 +206,9 @@ impl TypeVisitor for BufferedInputs {
         let parent = self.buffered;
         let buffered = parent
             || TypeId::of::<T::WithoutGenerics>()
-                == TypeId::of::<crate::__private::Buffered<ts_rs::Dummy>>();
+                == TypeId::of::<crate::__private::Buffered<ts_rs::Dummy>>()
+            || TypeId::of::<T::WithoutGenerics>()
+                == TypeId::of::<crate::__private::Buffered<ts_rs::Dummy, false, true>>();
         if !self.seen.insert((TypeId::of::<T>(), buffered)) {
             return;
         }
@@ -350,6 +352,12 @@ impl NumericTypes {
 }
 
 impl HandlerCodegen {
+    pub(crate) fn input_error<P: TsTypeTuple>() -> Option<String> {
+        let mut inputs = BufferedInputs::default();
+        P::visit_tys(&mut inputs);
+        inputs.error()
+    }
+
     pub(crate) fn validate_input(&self, name: &str) -> std::io::Result<()> {
         if let Some(error) = &self.input_error {
             return Err(std::io::Error::new(
@@ -367,10 +375,17 @@ impl HandlerCodegen {
         MValue: marker::ResponseMarker,
         MReturn: marker::HandlerReturnMarker,
     {
-        let mut inputs = BufferedInputs::default();
-        F::Params::visit_tys(&mut inputs);
+        Self::from_signature::<F, Ctx, MSig, MValue, MReturn>(meta)
+    }
+
+    pub(crate) fn from_signature<F, Ctx, MSig, MValue, MReturn>(meta: &HandlerMeta) -> Self
+    where
+        F: RegisterableHandler<Ctx, MSig, MValue, MReturn>,
+        MValue: marker::ResponseMarker,
+        MReturn: marker::HandlerReturnMarker,
+    {
         HandlerCodegen {
-            input_error: inputs.error(),
+            input_error: Self::input_error::<F::Params>(),
             kind: meta.callback_kind(MReturn::IS_STREAM),
             params: ParamVisitor::visit::<F::Params>(meta.param_names).unwrap(),
             return_ty: CodegenType::from_type::<<F::Response as ResponseValue<MValue>>::Value>(),

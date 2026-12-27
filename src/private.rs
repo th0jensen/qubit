@@ -49,7 +49,9 @@ impl<T: ts_rs::IsOption, const BIGINT: bool> ts_rs::IsOption for NumberOverride<
 
 // ts-rs visits only transitive dependencies for inline fields. Containers
 // report their inner types separately through visit_generics, recursively.
-pub struct Inline<T: ?Sized, const BUFFERED: bool = false>(std::marker::PhantomData<T>);
+pub struct Inline<T: ?Sized, const BUFFERED: bool = false, const FLATTENED: bool = false>(
+    std::marker::PhantomData<T>,
+);
 
 // Forward numeric leaves without exporting named types that were inlined.
 struct InlineNumbers<'a, V>(&'a mut V);
@@ -65,9 +67,9 @@ impl<V: ts_rs::TypeVisitor> ts_rs::TypeVisitor for InlineNumbers<'_, V> {
     }
 }
 
-impl<T: ts_rs::TS + ?Sized, const B: bool> ts_rs::TS for Inline<T, B> {
-    type WithoutGenerics = Inline<T::WithoutGenerics, B>;
-    type OptionInnerType = Inline<T::OptionInnerType, B>;
+impl<T: ts_rs::TS + ?Sized, const B: bool, const F: bool> ts_rs::TS for Inline<T, B, F> {
+    type WithoutGenerics = Inline<T::WithoutGenerics, B, F>;
+    type OptionInnerType = Inline<T::OptionInnerType, B, F>;
     const IS_OPTION: bool = T::IS_OPTION;
 
     fn name(cfg: &ts_rs::Config) -> String {
@@ -82,6 +84,11 @@ impl<T: ts_rs::TS + ?Sized, const B: bool> ts_rs::TS for Inline<T, B> {
         // ts-rs inlines both map arguments, but declaration parameters like
         // `T` only have a name. Keep references and visit them below.
         let name = T::name(cfg);
+        // Option cannot be flattened by ts-rs. Resolve the present case by
+        // name for numeric checks; the TypeScript backend rejects the binding.
+        if T::IS_OPTION {
+            return format!("({})", name.strip_suffix(" | null").unwrap_or(&name));
+        }
         if name.starts_with(crate::codegen::MAP_PREFIX) {
             return format!("({name})");
         }
@@ -96,8 +103,10 @@ impl<T: ts_rs::TS + ?Sized, const B: bool> ts_rs::TS for Inline<T, B> {
 
         T::visit_dependencies(visitor);
         if B {
-            visitor.visit::<Buffered<T, true>>();
-            if T::name(&ts_rs::Config::default()).starts_with(crate::codegen::MAP_PREFIX) {
+            visitor.visit::<Buffered<T, true, F>>();
+            if (F && T::IS_OPTION)
+                || T::name(&ts_rs::Config::default()).starts_with(crate::codegen::MAP_PREFIX)
+            {
                 T::visit_generics(visitor);
             }
         }
@@ -107,21 +116,29 @@ impl<T: ts_rs::TS + ?Sized, const B: bool> ts_rs::TS for Inline<T, B> {
     }
 }
 
-impl<T: ts_rs::IsOption, const B: bool> ts_rs::IsOption for Inline<T, B> {
-    type Inner = Inline<T::Inner, B>;
+impl<T: ts_rs::IsOption, const B: bool, const F: bool> ts_rs::IsOption for Inline<T, B, F> {
+    type Inner = Inline<T::Inner, B, F>;
 }
 
 // Mark the start of a buffered subtree without changing its wire type.
-pub struct Buffered<T: ?Sized, const INLINE: bool = false>(std::marker::PhantomData<T>);
+pub struct Buffered<T: ?Sized, const INLINE: bool = false, const FLATTENED: bool = false>(
+    std::marker::PhantomData<T>,
+);
 
-impl<T: ts_rs::TS + ?Sized, const INLINE: bool> ts_rs::TS for Buffered<T, INLINE> {
-    type WithoutGenerics = Buffered<ts_rs::Dummy>;
-    type OptionInnerType = Buffered<T::OptionInnerType, INLINE>;
+impl<T: ts_rs::TS + ?Sized, const INLINE: bool, const F: bool> ts_rs::TS
+    for Buffered<T, INLINE, F>
+{
+    type WithoutGenerics = Buffered<ts_rs::Dummy, false, F>;
+    type OptionInnerType = Buffered<T::OptionInnerType, INLINE, F>;
     const IS_OPTION: bool = T::IS_OPTION;
     const IS_ENUM: bool = T::IS_ENUM;
 
     fn name(cfg: &ts_rs::Config) -> String {
-        if INLINE { T::inline(cfg) } else { T::name(cfg) }
+        if INLINE && !(F && T::IS_OPTION) {
+            T::inline(cfg)
+        } else {
+            T::name(cfg)
+        }
     }
 
     fn inline(cfg: &ts_rs::Config) -> String {

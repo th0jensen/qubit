@@ -133,6 +133,14 @@ impl<W: Write> Backend<W> for TypeScript {
     }
 
     fn validate(&self, codegen: &Codegen) -> io::Result<()> {
+        if let Some(ty) = &codegen.dependent_types.optional_flatten {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "TypeScript cannot flatten Option fields ({ty}); remove #[serde(flatten)] or use a separate wire type with optional fields"
+                ),
+            ));
+        }
         fn validate_paths<'a>(
             node: &'a Node<HandlerCodegen>,
             path: &mut Vec<&'a str>,

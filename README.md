@@ -168,6 +168,11 @@ appear as `Array<number>`. Because `ts-rs` deduplicates identical field dependen
 generation also rejects repeated uses it cannot distinguish from this collision.
 Rename the conflicting export before regenerating.
 
+Registering a handler does not generate TypeScript. Rust handlers can receive and
+return `#[serde(flatten)]` fields of type `Option<T>`, but binding generation rejects
+that shape before writing the file. For a typed client, use a nested optional field
+or a separate wire type with optional fields at the top level.
+
 TypeScript also requires distinct names for procedures and namespaces at the same level.
 For example, if you register both `books` and `books.first`, generation reports `books`
 and leaves existing bindings intact. Rename either the procedure or the namespace.

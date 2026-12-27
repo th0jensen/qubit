@@ -369,6 +369,133 @@ async fn serde_wire_shapes() {
 }
 
 #[tokio::test]
+async fn rpc_registration_does_not_render_typescript() {
+    #[derive(Clone, serde::Serialize)]
+    struct ServerOnly(u32);
+    impl ts_rs::TS for ServerOnly {
+        type WithoutGenerics = Self;
+        type OptionInnerType = Self;
+        fn name(_: &ts_rs::Config) -> String {
+            panic!("unexpected TypeScript name lookup")
+        }
+        fn inline(_: &ts_rs::Config) -> String {
+            panic!("unexpected TypeScript rendering")
+        }
+    }
+    #[qubit::handler(query)]
+    fn read() -> ServerOnly {
+        ServerOnly(42)
+    }
+
+    let module = Router::new().handler(read).as_rpc(()).into_module();
+    assert_eq!(module.call::<_, u32>("read", [0u32; 0]).await.unwrap(), 42);
+}
+
+#[tokio::test]
+async fn optional_flatten_dispatches_without_typescript_bindings() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    #[qubit::rpc_type]
+    #[derive(Clone, serde::Deserialize, serde::Serialize)]
+    struct Info {
+        rate: f32,
+    }
+    #[qubit::rpc_type]
+    #[derive(Clone, serde::Deserialize, serde::Serialize)]
+    struct Flat {
+        id: u32,
+        #[serde(flatten)]
+        info: Option<Info>,
+    }
+    #[qubit::handler(mutation)]
+    fn echo(_ctx: (), row: Flat) -> Flat {
+        row
+    }
+
+    let router = qubit::handlers![echo];
+    let (service, _handle) = router.as_rpc(()).into_service();
+    let rpc = axum::Router::new().fallback_service(service);
+    let plain = router.as_plain_http(());
+    for row in [
+        json!({"id":3}),
+        json!({"id":7,"rate":2}),
+        json!({"id":9,"rate":16777217}),
+    ] {
+        let params = json!([row]);
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"echo","params":params});
+        for (app, path, body, accept) in [
+            (&rpc, "/", &request, "application/json"),
+            (&plain, "/echo", &params, "application/json"),
+            (
+                &plain,
+                "/echo",
+                &params,
+                "application/vnd.qubit.tagged+json",
+            ),
+        ] {
+            let req = Request::post(path)
+                .header("content-type", "application/json")
+                .header("accept", accept)
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let res = app.clone().oneshot(req).await.unwrap();
+            let reply: Value =
+                serde_json::from_slice(&to_bytes(res.into_body(), 1024).await.unwrap()).unwrap();
+            if row["id"] == 9 {
+                assert_eq!(
+                    reply.get("error").unwrap_or(&reply)["code"],
+                    -32602,
+                    "{reply}"
+                );
+            } else {
+                let result = reply.get("result").unwrap_or(&reply);
+                assert_eq!(result["id"], row["id"]);
+                assert_eq!(
+                    result.get("rate").and_then(Value::as_f64),
+                    row.get("rate").and_then(Value::as_f64)
+                );
+            }
+        }
+    }
+    #[cfg(feature = "openrpc")]
+    assert_eq!(
+        router.openrpc("Test", "1").unwrap()["methods"][0]["name"],
+        "echo"
+    );
+    let err = router
+        .as_codegen()
+        .generate_type(TypeScript::new())
+        .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(
+        err.to_string().contains("flatten") && err.to_string().contains("Option"),
+        "{err}"
+    );
+
+    #[qubit::ts]
+    #[derive(serde::Serialize)]
+    struct Generic<T> {
+        #[serde(flatten)]
+        info: Option<T>,
+    }
+    let path = std::env::temp_dir().join(format!("qubit-optional-{}.ts", std::process::id()));
+    std::fs::write(&path, "previous").unwrap();
+    let err = Router::<()>::new()
+        .with_type::<Generic<Info>>()
+        .as_codegen()
+        .write_type(&path, TypeScript::new())
+        .unwrap_err();
+    assert!(err.to_string().contains("Info"), "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "previous");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
 async fn float_arguments_are_checked_before_writing() {
     use axum::{
         body::{Body, to_bytes},
