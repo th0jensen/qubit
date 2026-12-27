@@ -245,7 +245,7 @@ fn escape_name(attrs: &mut Vec<Attribute>, key: &str) {
 
 // ts-rs drops literal overrides from its dependency graph. Keep the same
 // presentation but expose the resolved field type, including Rust aliases.
-fn retain_number_override(attrs: &mut [Attribute]) {
+fn retain_number_override(attrs: &mut [Attribute], buffered: bool) {
     for attr in attrs.iter_mut().filter(|a| a.path().is_ident("ts")) {
         let mut args = Vec::new();
         let mut changed = false;
@@ -259,9 +259,14 @@ fn retain_number_override(attrs: &mut [Attribute]) {
             if path.is_ident("type")
                 && let syn::Expr::Lit(expr) = &value
                 && let syn::Lit::Str(ty) = &expr.lit
-                && ty.value().trim() == "number"
+                && matches!(ty.value().trim(), "number" | "bigint")
             {
-                args.push(quote!(as = "::qubit::__private::NumberOverride<_>"));
+                let bigint = ty.value().trim() == "bigint";
+                let mut wrapper = format!("::qubit::__private::NumberOverride<_, {bigint}>");
+                if buffered {
+                    wrapper = format!("::qubit::__private::Buffered<{wrapper}>");
+                }
+                args.push(quote!(as = #wrapper));
                 changed = true;
             } else {
                 args.push(quote!(#path = #value));
@@ -305,11 +310,7 @@ fn prepare_fields(fields: &mut Fields, schema: bool, buffered: bool, rule: Optio
             };
             field.attrs.push(attr);
         }
-        if has_ts_option(&field.attrs, &["type"]) && !has_ts_option(&field.attrs, &["inline", "as"])
-        {
-            retain_number_override(&mut field.attrs);
-        }
-        if has_ts_option(&field.attrs, &["as", "type", "skip", "flatten"]) {
+        if has_ts_option(&field.attrs, &["as", "skip", "flatten"]) {
             continue;
         }
         let buffered = buffered
@@ -324,7 +325,14 @@ fn prepare_fields(fields: &mut Fields, schema: bool, buffered: bool, rule: Optio
                 .iter()
                 .any(|name| m.path().is_ident(name))
             });
-        let wrapper = match (has_ts_option(&field.attrs, &["inline"]), buffered) {
+        let inline = has_ts_option(&field.attrs, &["inline"]);
+        if has_ts_option(&field.attrs, &["type"]) {
+            if !inline {
+                retain_number_override(&mut field.attrs, buffered);
+            }
+            continue;
+        }
+        let wrapper = match (inline, buffered) {
             (true, true) => "::qubit::__private::Inline<_, true>",
             (true, false) => "::qubit::__private::Inline<_>",
             (false, true) => "::qubit::__private::Buffered<_>",

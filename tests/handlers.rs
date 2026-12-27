@@ -319,8 +319,8 @@ fn nested_routers_carry_extra_types_into_each_export() {
     assert_eq!(router.as_rpc(()).into_module().method_names().count(), 0);
 }
 
-#[test]
-fn buffered_types_are_rejected_only_on_input() {
+#[tokio::test]
+async fn buffered_types_are_rejected_only_on_input() {
     use std::collections::{BTreeMap, HashMap};
 
     type Id = u64;
@@ -375,6 +375,34 @@ fn buffered_types_are_rejected_only_on_input() {
     type Amount = u128;
     #[rpc_type]
     #[derive(Clone, serde::Deserialize, serde::Serialize)]
+    #[serde(untagged)]
+    enum Payment {
+        Val {
+            #[ts(type = "bigint")]
+            n: Amount,
+        },
+        Label(String),
+    }
+    #[rpc_type]
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct Adjustment {
+        #[ts(type = "number")]
+        delta: i128,
+    }
+    #[handler(mutation)]
+    fn pay(_ctx: (), input: Payment) -> Payment {
+        input
+    }
+    #[handler(mutation)]
+    fn adjust(_ctx: (), input: Choice<Adjustment>) {}
+    let rpc = handlers!(pay).as_rpc(()).into_module();
+    let result = rpc
+        .call::<_, serde_json::Value>("pay", [serde_json::json!({"n": 7})])
+        .await;
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(rpc.call::<_, String>("pay", ["ok"]).await.unwrap(), "ok");
+    #[rpc_type]
+    #[derive(Clone, serde::Deserialize, serde::Serialize)]
     #[serde(tag = "kind")]
     enum Entry {
         Add { amount: Amount },
@@ -402,6 +430,8 @@ fn buffered_types_are_rejected_only_on_input() {
         (handlers!(flat), "flatten"),
         (handlers!(extra), "String keys"),
         (handlers!(amounts), "u128"),
+        (handlers!(pay), "u128"),
+        (handlers!(adjust), "i128"),
         (handlers!(signed), "i128"),
         (handlers!(values), "u128"),
     ] {
@@ -431,11 +461,13 @@ fn buffered_types_are_rejected_only_on_input() {
         labels: Choice<BTreeMap<String, u64>>,
         amount: Amount,
         signed: Signed,
-    ) -> (Command, Flat, Entry) {
+        adjustment: Adjustment,
+    ) -> (Command, Flat, Entry, Payment) {
         (
             Command::Add { nums: nums.clone() },
             Flat { nums },
             Entry::Add { amount },
+            Payment::Val { n: amount },
         )
     }
     let router = handlers!(supported);
@@ -443,9 +475,13 @@ fn buffered_types_are_rejected_only_on_input() {
         .as_codegen()
         .generate_type(TypeScript::new())
         .unwrap();
-    for name in ["Command", "Flat", "Entry"] {
+    for name in ["Command", "Flat", "Entry", "Payment", "Adjustment"] {
         assert!(ts.contains(&format!("export type {name}")), "{ts}");
     }
+    assert!(
+        ts.contains("n: bigint") && ts.contains("delta: number"),
+        "{ts}"
+    );
     #[cfg(feature = "openrpc")]
     router.openrpc("Test", "1").unwrap();
 }

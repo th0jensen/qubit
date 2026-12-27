@@ -16,23 +16,35 @@ pub struct Transparent<T>(pub T);
 
 // Literal overrides can describe foreign fields without a TS implementation.
 // The marker's TypeId preserves T without requiring T: TS or exporting it.
-pub struct NumberOverride<T: ?Sized>(std::marker::PhantomData<T>);
+pub struct NumberOverride<T: ?Sized, const BIGINT: bool = false>(std::marker::PhantomData<T>);
 
-impl<T: ?Sized> ts_rs::TS for NumberOverride<T> {
-    type WithoutGenerics = NumberOverride<ts_rs::Dummy>;
+impl<T: ?Sized, const BIGINT: bool> ts_rs::TS for NumberOverride<T, BIGINT> {
+    type WithoutGenerics = NumberOverride<ts_rs::Dummy, BIGINT>;
     type OptionInnerType = Self;
 
     fn name(_: &ts_rs::Config) -> String {
-        "number".into()
+        if BIGINT { "bigint" } else { "number" }.into()
     }
 
     fn inline(cfg: &ts_rs::Config) -> String {
         Self::name(cfg)
     }
+
+    fn visit_generics(visitor: &mut impl ts_rs::TypeVisitor)
+    where
+        Self: 'static,
+    {
+        // Forward only the wire constraint, without requiring a TS impl for T.
+        match crate::codegen::integer128::<T>() {
+            Some("u128") => visitor.visit::<u128>(),
+            Some("i128") => visitor.visit::<i128>(),
+            _ => {}
+        }
+    }
 }
 
-impl<T: ts_rs::IsOption> ts_rs::IsOption for NumberOverride<T> {
-    type Inner = NumberOverride<T::Inner>;
+impl<T: ts_rs::IsOption, const BIGINT: bool> ts_rs::IsOption for NumberOverride<T, BIGINT> {
+    type Inner = NumberOverride<T::Inner, BIGINT>;
 }
 
 // ts-rs visits only transitive dependencies for inline fields. Containers
