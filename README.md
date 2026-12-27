@@ -419,6 +419,10 @@ property names within the Rust key type's range: `"1"` is valid for `u64`,
 while `"01"`, `"-1"`, and `"18446744073709551616"` are not. String maps
 continue to accept all of those names.
 
+A `char` map key must contain one Unicode scalar value: `"🦀"` is valid,
+while `""` and `"ab"` are not. TypeScript represents these keys as `string`;
+the generated OpenRPC schema and RPC dispatch enforce the length.
+
 With `#[qubit::ts]` or `#[qubit::rpc_type]`, a single-field `#[serde(transparent)]`
 struct uses the inner value directly. `Wrapper<T> { inner: T }` generates
 `type Wrapper<T> = T`, so pass `7n` for `Wrapper<u64>`, not `{ inner: 7n }`.

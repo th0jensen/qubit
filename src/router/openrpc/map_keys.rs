@@ -230,6 +230,9 @@ fn property_names(key: &str) -> Option<Value> {
     if key == bool::schema_id() {
         return Some(json!({"enum":["true", "false"]}));
     }
+    if key == char::schema_id() {
+        return Some(json!({"minLength":1, "maxLength":1}));
+    }
     macro_rules! bounds {
         ($($ty:ty => $nz:ident),*) => { $(if key == <$ty>::schema_id() || key == std::num::$nz::schema_id() {
             ((<$ty>::MIN as i128).unsigned_abs(), <$ty>::MAX as u128, key == <$ty>::schema_id())

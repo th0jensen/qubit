@@ -446,6 +446,41 @@ mod export {
     }
 
     #[tokio::test]
+    async fn char_map_keys_match_dispatch() {
+        use std::collections::BTreeMap;
+
+        #[handler(query)]
+        fn echo(_ctx: (), chars: BTreeMap<char, String>) -> BTreeMap<char, String> {
+            chars
+        }
+        let router = handlers!(echo);
+        let doc = router.openrpc("Characters", "1").unwrap();
+        let method = &doc["methods"][0];
+        let input = jsonschema::draft7::new(&method["params"][0]["schema"]).unwrap();
+        let output = jsonschema::draft7::new(&method["result"]["schema"]).unwrap();
+        let rpc = router.as_rpc(()).into_module();
+        for (key, valid) in [
+            ("🦀", true),
+            ("é", true),
+            ("", false),
+            ("ab", false),
+            ("e\u{301}", false),
+        ] {
+            let map = json!({(key):"hi"});
+            let request = json!({"jsonrpc":"2.0","method":"echo","params":[map],"id":1});
+            let (reply, _) = rpc.raw_json_request(&request.to_string(), 1).await.unwrap();
+            let reply: Value = serde_json::from_str(reply.get()).unwrap();
+            if valid {
+                assert_eq!(reply["result"], map);
+            } else {
+                assert_eq!(reply["error"]["code"], -32602);
+            }
+            assert_eq!(input.is_valid(&map), valid, "input: {map}");
+            assert_eq!(output.is_valid(&map), valid, "output: {map}");
+        }
+    }
+
+    #[tokio::test]
     async fn map_key_schemas_match_dispatch() {
         use std::collections::{BTreeMap, HashMap};
         type Counts = BTreeMap<u64, bool>;
