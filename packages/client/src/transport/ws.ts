@@ -9,6 +9,7 @@ export function ws(host: string, socket_options?: SocketOptions) {
   const pending = new Map<
     number,
     {
+      setup: boolean;
       reply: (response: RpcResponse<unknown>) => void;
       reject: (error: unknown) => void;
     }
@@ -28,7 +29,7 @@ export function ws(host: string, socket_options?: SocketOptions) {
   const socket = create_socket(
     host,
     (data) => {
-      const message = parse_response(data);
+      const message = parse_response(data, (id) => pending.get(id)?.setup === true);
       if (message?.type === "message") return subscriptions.handle(message);
       if (message && typeof message.id === "number" && !socket.queue.has(message.id)) {
         const call = pending.get(message.id);
@@ -50,7 +51,7 @@ export function ws(host: string, socket_options?: SocketOptions) {
     signal?.throwIfAborted();
     // Different clients sharing this transport may use the same request ID.
     const wire = next_id++;
-    const data = encode_request({ ...payload, id: wire, "x-qubit-stream": on_ack ? 2 : undefined });
+    const data = encode_request({ ...payload, id: wire, ...(on_ack && { "x-qubit-stream": 2 }) });
     if (closed) throw closed;
     signal?.throwIfAborted();
     if (pending.size + cancelled.size >= capacity) throw new Error("WebSocket request capacity exhausted");
@@ -70,6 +71,7 @@ export function ws(host: string, socket_options?: SocketOptions) {
         reject(signal?.reason);
       }
       pending.set(wire, {
+        setup: !!on_ack,
         reject(error) {
           release();
           reject(error);

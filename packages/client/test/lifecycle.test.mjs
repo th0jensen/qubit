@@ -22,6 +22,23 @@ function fixture(t, factory = ws) {
   return { sockets, peer: sockets[0], api: build_client(transport), transport };
 }
 
+test('fractional tokens cannot acknowledge, route or close a subscription', async t => {
+  const fraction = '1.00000000000000001';
+  for (const [ack, sub, result] of [
+    [fraction], [1, fraction, '7'], [1, 1, `{"close_stream":1,"count":${fraction}}`],
+    [1, 1, `{"close_stream":${fraction},"count":0}`],
+  ]) {
+    const { api, peer } = fixture(t);
+    peer.dispatchEvent(new Event('open'));
+    const send = body => peer.dispatchEvent(new MessageEvent('message', { data: `{"jsonrpc":"2.0",${body}}` }));
+    const done = Promise.withResolvers();
+    api.watch.subscribe({ on_error: done.resolve, on_end: done.reject, on_data: done.reject });
+    send(`"id":0,"result":${ack}`);
+    if (sub) send(`"method":"watch_notif","params":{"subscription":${sub},"result":${result}}`);
+    assert.match((await done.promise).message, /Invalid subscription ID|cannot correlate/);
+  }
+});
+
 for (const factory of [ws, multi]) {
   test(`${factory.name}: close stops reconnects both while open and during backoff`, t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });

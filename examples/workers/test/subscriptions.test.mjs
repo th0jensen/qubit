@@ -24,6 +24,12 @@ test("Worker streams end once and release idle producers", { timeout: 10000 }, a
   });
   const api = build_client(transport);
   const other = build_client(observer);
+  const max = 2n ** 128n - 1n;
+  const samples = [];
+  await new Promise((resolve, reject) => {
+    other.samples.subscribe(max, { on_data: (pair) => samples.push(pair), on_end: resolve, on_error: reject });
+  });
+  assert.deepEqual(samples, [[max, 0.25]]);
   const values = [];
   await new Promise((resolve, reject) => {
     api.countdown.subscribe(2, { on_data: (n) => values.push(n), on_end: resolve, on_error: reject });

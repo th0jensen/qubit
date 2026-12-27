@@ -9,6 +9,7 @@ test("Worker HTTP executes notifications once and replies only to calls and inva
   const url = new URL("/rpc", await worker.ready);
   const api = build_client(http(url.href));
   assert.equal(await api.math.subtract.query(51, 9), 42);
+  assert.equal(await api.echo.query(-(2n ** 127n)), -(2n ** 127n));
   assert.equal(await api.greet.mutate("100% + &"), "Hi, 100% + &!");
 
   const post = (body) => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body });

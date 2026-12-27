@@ -78,7 +78,7 @@ impl<W: Write> Backend<W> for TypeScript {
 
             writeln!(
                 writer,
-                r#"import type {{ Query, Mutation, Subscription }} from "@qubit-rs/client";"#
+                r#"import type {{ Query, Mutation, Subscription, RpcOutput }} from "@qubit-rs/client";"#
             )?;
         }
 
@@ -136,10 +136,10 @@ impl<W: Write> HandlerBackend<W> for TypeScript {
 impl<W: Write> TypeBackend<W> for TypeScript {
     fn write_type(
         &self,
-        name: &CodegenType,
+        _name: &CodegenType,
         definition: &str,
         writer: &mut W,
     ) -> std::io::Result<()> {
-        writeln!(writer, "export type {name} = {definition};")
+        writeln!(writer, "export {definition}")
     }
 }

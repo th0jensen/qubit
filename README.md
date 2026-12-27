@@ -139,7 +139,20 @@ Mutations use POST with `Content-Type: application/json` and a positional JSON a
 as the body, including `[]` for zero arguments. Success returns the JSON value directly.
 Invalid arguments return 400 with `code` and `message`. Wrong verbs return 405 with `Allow`.
 Pass `with_signal(controller.signal)` last to cancel a call. Cancellation cannot undo a write.
-The client uses JavaScript's JSON number precision. Avoid integers outside the safe range.
+
+## Numbers in this checkout
+
+HTTP, plain HTTP and WebSocket (including Workers) use ordinary JSON digits.
+`7n` sends `7` and returns `7`; `9007199254740993n` sends `9007199254740993`
+and returns `9007199254740993n`. Integer tokens outside ±9,007,199,254,740,991
+become `bigint`. Decimal and exponent tokens stay `number`. Strings and keys stay strings.
+
+Pass plain JSON data plus primitive `bigint`. The client rejects boxed numbers,
+`toJSON` methods, nonfinite numbers and unsafe integral numbers (including large floats).
+Regenerate bindings. `RpcOutput<T>` widens `bigint` leaves to `number | bigint`;
+`RpcOutput<T, true>` also widens numbers where Rust sizes or nested widths are unknown.
+Validate sensitive floats in your domain. Neither Serde conversions nor intermediaries
+that parse and rewrite JSON can guarantee the original digits survive.
 
 ## OpenRPC in this checkout
 
