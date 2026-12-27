@@ -25,7 +25,10 @@ export function plain_http(base: string, options?: HttpOptions) {
     signal?: AbortSignal,
   ): Promise<RpcResponse<unknown>> => {
     signal?.throwIfAborted();
-    const path = payload.method.split(".").map(encodeURIComponent).join("/");
+    const components = payload.method.split(".");
+    // At a root mount, a leading dot would turn the next component into a hostname.
+    if (components.includes("")) throw new TypeError("Empty method component in plain HTTP path");
+    const path = components.map(encodeURIComponent).join("/");
     const args = encode_request(payload.params);
     const query = new URLSearchParams(search);
     if (verb === "GET" && args !== "[]") query.set("args", args);

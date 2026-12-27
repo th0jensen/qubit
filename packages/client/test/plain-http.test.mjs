@@ -63,6 +63,24 @@ for (const factory of [plain_http, http]) {
   });
 }
 
+test('plain HTTP rejects empty method components before fetch and keeps dotted names under the mount', async () => {
+  for (const base of ['/', '/plain/', '../plain/', 'https://api.example.test/tenant/plain/']) {
+    const calls = [];
+    const api = build_client(plain_http(base, { fetch: async (url, init) => {
+      calls.push([init.method, url]);
+      return Response.json(true, { headers: { 'Content-Type': init.headers.accept } });
+    }}));
+    for (const name of ['.catalog.save', 'catalog..save', 'catalog.save.', '']) {
+      await assert.rejects(api[name].mutate(1), /empty method component/i);
+      await assert.rejects(api[name].query(2), /empty method component/i);
+    }
+    assert.deepEqual(calls, []);
+    await api['catalog.lookup'].query();
+    await api.catalog.save.mutate(3);
+    assert.deepEqual(calls, [['GET', `${base}catalog/lookup`], ['POST', `${base}catalog/save`]]);
+  }
+});
+
 test('plain HTTP adds the method before base query parameters on absolute and relative URLs', async () => {
   for (const root of ['https://example.test/rpc', '/rpc', '../rpc']) {
     const calls = [];
