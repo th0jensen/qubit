@@ -43,6 +43,10 @@ jobs:
         if: ${{ matrix.dir != 'packages/client' }}
       - run: pnpm check
         working-directory: ${{ matrix.dir }}
+      - name: Test Svelte request isolation
+        if: ${{ matrix.dir == 'packages/svelte' }}
+        run: pnpm test
+        working-directory: packages/svelte
 
   clippy:
     strategy:
