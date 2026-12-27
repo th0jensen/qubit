@@ -125,6 +125,88 @@ mod export {
     use serde_json::{Value, json};
 
     #[tokio::test]
+    async fn integer_value_bounds_match_dispatch() {
+        #[rpc_type]
+        #[derive(Clone, Serialize, serde::Deserialize)]
+        struct Row {
+            signed: Option<i32>,
+            positive: std::num::NonZeroU32,
+            wide: u64,
+        }
+        #[handler(query)]
+        fn echo(_ctx: (), count: u32, row: Row) -> (u32, Row) {
+            (count, row)
+        }
+        let router = handlers!(echo);
+        let doc = router.openrpc("Bounds", "1").unwrap();
+        let method = &doc["methods"][0];
+        let input = jsonschema::draft7::new(&json!({
+            "components":doc["components"], "type":"array",
+            "items":[method["params"][0]["schema"],method["params"][1]["schema"]]
+        }))
+        .unwrap();
+        let output = jsonschema::draft7::new(&json!({
+            "components":doc["components"], "allOf":[method["result"]["schema"]]
+        }))
+        .unwrap();
+        let native = router.as_rpc(()).into_module();
+        #[cfg(feature = "workers")]
+        let worker = router.as_rpc(()).into_unary();
+        for (count, signed, positive, valid) in [
+            (4294967295_i64, Some(-2147483648_i64), 1, true),
+            (0, Some(2147483647), 1, true),
+            (0, None, 2, true),
+            (4294967296, None, 1, false),
+            (-1, None, 1, false),
+            (0, Some(-2147483649), 1, false),
+            (0, Some(2147483648), 1, false),
+            (0, None, 0, false),
+        ] {
+            let params = json!([count,{"signed":signed,"positive":positive,"wide":u64::MAX}]);
+            let request =
+                json!({"jsonrpc":"2.0","id":1,"method":"echo","params":params}).to_string();
+            let (reply, _) = native.raw_json_request(&request, 1).await.unwrap();
+            let reply: Value = serde_json::from_str(reply.get()).unwrap();
+            #[cfg(feature = "workers")]
+            assert_eq!(
+                serde_json::from_str::<Value>(&worker.call(&request).await).unwrap(),
+                reply
+            );
+            if valid {
+                assert_eq!(reply["result"], params);
+            } else {
+                assert_eq!(reply["error"]["code"], -32602);
+            }
+            assert_eq!(input.is_valid(&params), valid, "input: {params}");
+            assert_eq!(output.is_valid(&params), valid, "output: {params}");
+        }
+        for component in ["InputRow", "OutputRow"] {
+            let limit = &doc["components"]["schemas"][component]["properties"]["wide"]["maximum"];
+            assert_eq!(limit.to_string(), "18446744073709551615");
+        }
+    }
+
+    #[test]
+    fn wide_bounds_are_exact_or_absent() {
+        #[handler(query)]
+        fn wide() -> (i128, u128) {
+            (i128::MIN, u128::MAX)
+        }
+        let router: Router<()> = handlers!(wide);
+        let doc = router.openrpc("Bounds", "1").unwrap();
+        let items = &doc["methods"][0]["result"]["schema"]["items"];
+        for (schema, keyword, endpoint) in [
+            (&items[0], "minimum", i128::MIN.to_string()),
+            (&items[0], "maximum", i128::MAX.to_string()),
+            (&items[1], "maximum", u128::MAX.to_string()),
+        ] {
+            let expected = serde_json::to_value(u128::MAX).is_ok().then_some(endpoint);
+            assert_eq!(schema.get(keyword).map(Value::to_string), expected);
+        }
+        assert_eq!(items[1]["minimum"], 0);
+    }
+
+    #[tokio::test]
     async fn flattened_response_preserves_inner_map_keys() {
         use std::collections::BTreeMap;
 

@@ -397,11 +397,17 @@ derives. Without `openrpc`, the same group and types require only TypeScript sup
 External types or custom serializers still need an accurate `JsonSchema` implementation
 or a schema override on the containing field. Context types never need a schema.
 
+Integer value schemas include numeric limits that Draft 7 validators can enforce.
+For example, `u32` accepts 4294967295 and rejects 4294967296. For 64-bit
+limits, use a validator that reads JSON integers without rounding them to doubles.
+Enable `serde_json/arbitrary_precision` to export exact 128-bit limits; without
+it, the exporter omits endpoints it cannot represent. Export on the server's
+target architecture for `usize` and `isize` values or keys.
+
 Boolean map keys accept only `"true"` and `"false"`. Integer keys use decimal
 property names within the Rust key type's range: `"1"` is valid for `u64`,
 while `"01"`, `"-1"`, and `"18446744073709551616"` are not. String maps
-continue to accept all of those names. Export on the server's target architecture
-when a map uses `usize` or `isize` keys, since their ranges are target-specific.
+continue to accept all of those names.
 
 With `#[qubit::ts]` or `#[qubit::rpc_type]`, a single-field `#[serde(transparent)]`
 struct uses the inner value directly. `Wrapper<T> { inner: T }` generates

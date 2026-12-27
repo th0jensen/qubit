@@ -86,7 +86,9 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
 
         // Serde can give the same Rust type different input and output shapes.
         // Keep two namespaces, with references rooted at the OpenRPC document.
-        let settings = SchemaSettings::draft07().with_transform(NewtypeKeys::default());
+        let settings = SchemaSettings::draft07()
+            .with_transform(NewtypeKeys::default())
+            .with_transform(schemars::transform::RecursiveTransform(integer_bounds));
         let mut input = settings
             .clone()
             .with_transform(ComponentRefs("Input"))
@@ -188,6 +190,64 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
             doc["x-qubit-missing-methods"] = json!(missing);
         }
         Ok(doc)
+    }
+}
+
+// Draft 7 treats Schemars' integer formats as annotations. Add numeric
+// assertions only when serde_json can carry the endpoint without rounding.
+fn integer_bounds(schema: &mut Schema) {
+    let Some(ty) = schema.get("type") else { return };
+    if ty != "integer"
+        && !ty.as_array().is_some_and(|types| {
+            types.iter().any(|t| t == "integer") && !types.iter().any(|t| t == "number")
+        })
+    {
+        return;
+    }
+    macro_rules! range {
+        ($ty:ty) => {
+            (<$ty>::MIN as i128, <$ty>::MAX as u128)
+        };
+    }
+    let (min, max) = match schema.get("format").and_then(Value::as_str) {
+        Some("int8") => range!(i8),
+        Some("uint8") => range!(u8),
+        Some("int16") => range!(i16),
+        Some("uint16") => range!(u16),
+        Some("int32") => range!(i32),
+        Some("uint32") => range!(u32),
+        Some("int64") => range!(i64),
+        Some("uint64") => range!(u64),
+        Some("int128") => range!(i128),
+        Some("uint128") => range!(u128),
+        Some("int") => range!(isize),
+        Some("uint") => range!(usize),
+        _ => return,
+    };
+    for (keyword, bound) in [
+        ("minimum", serde_json::Number::from_i128(min)),
+        ("maximum", serde_json::Number::from_u128(max)),
+    ] {
+        let Some(bound) = bound.map(Value::Number) else {
+            continue;
+        };
+        match schema.get(keyword) {
+            None => {
+                schema.insert(keyword.into(), bound);
+            }
+            Some(existing) if existing != &bound => {
+                // Intersect with custom bounds without comparing through f64.
+                if let Some(all) = schema
+                    .ensure_object()
+                    .entry("allOf")
+                    .or_insert_with(|| json!([]))
+                    .as_array_mut()
+                {
+                    all.push(json!({(keyword):bound}));
+                }
+            }
+            _ => {}
+        }
     }
 }
 
