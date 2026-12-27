@@ -91,14 +91,18 @@ impl<'de, T: Deserialize<'de> + TS + 'static, const PLAIN_HTTP: bool> Deserializ
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let raw = <&RawValue>::deserialize(d)?.get();
         let floats = OnceCell::new();
+        let widths = || floats.get_or_init(crate::codegen::buffered_floats::<T>);
         let candidates = RefCell::new(Vec::new());
         let mode = Mode {
             plain: PLAIN_HTTP,
             depth: 0,
             probe: None,
+            allow_decimal: &|| widths().allow_decimal,
             check: &|token, value| {
-                let &(narrow, float) = floats.get_or_init(crate::codegen::buffered_floats::<T>);
-                if !narrow && (!float || !unsafe_integer(token) || format!("{value:.0}") == token) {
+                let widths = widths();
+                if !widths.narrow
+                    && (!widths.wide || !unsafe_integer(token) || format!("{value:.0}") == token)
+                {
                     return true;
                 }
                 // Already a float: no integer destination could accept it.
@@ -143,6 +147,7 @@ struct Mode<'a> {
     plain: bool,
     depth: u8,
     probe: Option<*const u8>,
+    allow_decimal: &'a dyn Fn() -> bool,
     check: &'a dyn Fn(&str, f64) -> bool,
 }
 
@@ -239,7 +244,10 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<'_, D> {
                 // Typed i128/u128 fields never use deserialize_any. Other wide
                 // integers become floats by default or private maps with precision.
                 let wide = raw.parse::<u64>().is_err() && raw.parse::<i64>().is_err();
-                if precise && (raw == "-0" || wide) {
+                // A known f64 can receive the parsed float directly, never
+                // serde_json's private number map. Keep ambiguous shapes out.
+                if precise && (raw == "-0" || wide)
+                    && !(raw.contains(['.', 'e', 'E']) && (self.1.allow_decimal)()) {
                     return Err(de::Error::custom(
                         "ambiguous buffered number; use a concrete numeric field",
                     ));

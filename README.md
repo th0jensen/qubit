@@ -242,8 +242,10 @@ flattened `BTreeMap` and `HashMap` fields. Remove `flatten` or use `String` keys
 
 JSON-RPC clients expose wide results as `number | bigint`, including nested fields and
 subscription items. A `u64` can arrive as `7` or `9007199254740993n`. The generator also
-flags results containing `usize` or `isize`, or where inline, overridden or repeated fields
-leave widths ambiguous. The client widens all numeric fields in those results. For integer
+flags results containing `usize` or `isize`, or where numeric metadata is missing.
+Repeated `u32` or `f64` fields alone stay `number`. Use `#[qubit::ts]` or
+`#[qubit::rpc_type]` for inline numeric primitives: a bare ts-rs derive can hide an
+inline `usize` beside a `u32`. The client widens all numeric fields in flagged results. For integer
 arithmetic, use `BigInt(value) + 1n` or narrow first with `typeof value === "bigint"`.
 Convert bigints to strings before calling `JSON.stringify`.
 Pass `plain_http(url)` directly to retain the tagged transport's precise wide integer types.
@@ -303,6 +305,9 @@ calling the handler** if a number reaches this untyped buffering step. This appl
 fractions (`1.25` or `7.0`), exponents (`7e0`), `-0`, and integers outside `i64`/`u64`.
 It can affect untagged enums, internally tagged payloads and flattened fields, even nested
 in a list. It includes large JavaScript numbers restored to exponent form by the typed router.
+When Qubit identifies `f64` without a competing `f32`, map, pointer-sized or JSON
+destination, it passes decimals and exponents directly as floats. For example, a
+tagged pair of `f64` fields accepts both `16777217` and `1e50`.
 
 Directly typed fields such as `f64`, `u128`, `serde_json::Number` and `serde_json::Value`
 follow the [numeric argument rules above](#json-rpc-numbers-checkout). Both plain HTTP

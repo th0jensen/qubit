@@ -439,6 +439,37 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
             Shape::Key { id } => format!("key:{id}"),
         }
     }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    #[serde(tag = "kind")]
+    enum Scale {
+        Pair { x: f64, y: f64 },
+    }
+    #[qubit::handler(mutation)]
+    fn scale(_ctx: (), row: Scale) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        let Scale::Pair { x, y } = row;
+        format!("{x:?}:{y:?}")
+    }
+    #[qubit::handler(mutation)]
+    fn scales(_ctx: (), rows: Page<Vec<Scale>>) -> String {
+        scale((), rows.item.into_iter().next().unwrap())
+    }
+    #[qubit::ts]
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "kind")]
+    enum MixedScale {
+        Pair {
+            x: f64,
+            #[ts(inline)]
+            y: f32,
+        },
+    }
+    #[qubit::handler(mutation)]
+    fn mixed_scale(_ctx: (), row: MixedScale) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        let MixedScale::Pair { x, y } = row;
+        format!("{x:?}:{y:?}")
+    }
     let router = Router::new()
         .handler(save)
         .handler(nested)
@@ -450,6 +481,9 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
         .handler(prices)
         .handler(sizes)
         .handler(shape)
+        .handler(scale)
+        .handler(scales)
+        .handler(mixed_scale)
         .handler(ledger);
     let (service, _handle) = router.as_rpc(()).into_service();
     let app = axum::Router::new().fallback_service(service);
@@ -459,6 +493,25 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
     let precise = Number::from_u128(u128::MAX).is_some();
     let limits = format!("{},{}", i128::MIN, u128::MAX);
     let mut cases = vec![("typed", limits.clone(), Some(limits))];
+    for (method, x, y, expected) in [
+        ("scale", "16777217", "7", Some("16777217.0:7.0")),
+        ("scale", "1", "1e50", Some("1.0:1e50")),
+        ("scale", "9007199254740993", "7", None),
+        ("scale", "1", "1e309", None),
+        ("mixed_scale", "1", "16777217", None),
+        ("mixed_scale", "1", "1e50", None),
+        ("mixed_scale", "1", "16777218", Some("1.0:16777218.0")),
+    ] {
+        let pair = format!(r#"{{"kind":"Pair","x":{x},"y":{y}}}"#);
+        if method == "scale" {
+            cases.push((
+                "scales",
+                format!(r#"{{"item":[{pair}]}}"#),
+                expected.map(str::to_owned),
+            ));
+        }
+        cases.push((method, pair, expected.map(str::to_owned)));
+    }
     for (token, expected) in [
         ("16777217", None),
         ("1e50", None),
@@ -1079,6 +1132,17 @@ async fn strict_typescript_bindings() {
         vec![3, 7]
     }
 
+    #[qubit::ts]
+    #[derive(Clone, serde::Deserialize, serde::Serialize)]
+    struct Point {
+        x: u32,
+        y: u32,
+    }
+    #[qubit::handler(mutation)]
+    fn points(_ctx: (), point: Point, others: Page<Vec<Point>>) -> (Point, Page<Vec<Point>>) {
+        (point, others)
+    }
+
     #[qubit::handler(query)]
     fn wide() -> u64 {
         7
@@ -1128,7 +1192,7 @@ async fn strict_typescript_bindings() {
     }
 
     #[qubit::ts]
-    #[derive(Clone, serde::Serialize)]
+    #[derive(Clone, serde::Serialize, serde::Deserialize)]
     struct Counts {
         small: u32,
         #[ts(inline)]
@@ -1136,11 +1200,8 @@ async fn strict_typescript_bindings() {
     }
 
     #[qubit::handler(query)]
-    fn counts() -> Counts {
-        Counts {
-            small: 7,
-            total: usize::MAX,
-        }
+    fn counts(_ctx: (), input: Counts) -> Counts {
+        input
     }
 
     #[qubit::handler(query)]
@@ -1197,6 +1258,7 @@ async fn strict_typescript_bindings() {
             Router::new().nest("query", Router::new().handler(query)),
         )
         .handler(numbers)
+        .handler(points)
         .handler(save_id)
         .handler(metrics)
         .handler(memo)

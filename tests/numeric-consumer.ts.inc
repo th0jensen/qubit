@@ -7,6 +7,15 @@ const names = { "18446744073709551615": "exact" };
 const positions = { 9007199254740991: 1, "9007199254740992": 2, "9007199254740993": 3 };
 for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${origin}/rpc`)]) {
     const rpc = build_client<QubitServer>(transport);
+    const [point, others] = await rpc.points.mutate({ x: 3, y: 7 }, { item: [{ x: 9, y: 11 }] });
+    const sum: number = point.x + others.item[0].y;
+    if (sum !== 14) throw new Error("wrong point widths");
+    if (false) {
+        // @ts-expect-error Repeated u32 fields cannot accept bigint.
+        await rpc.points.mutate({ x: 3n, y: 7 }, others);
+        // @ts-expect-error Nesting does not widen u32 fields.
+        await rpc.points.mutate(point, { item: [{ x: 1, y: 11n }] });
+    }
     const saved: number | bigint = await rpc.save_id.mutate(7n);
     if (saved !== 7) throw new Error("wrong scalar reply");
     const metrics = await rpc.metrics.mutate({ count: 7n, extra: large });
@@ -54,7 +63,7 @@ for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${or
         const again = await rpc.offsets.query(offsets.item[0][1], offsets);
         if (again.item[0][0] !== large || again.item[0][1] !== -large) throw new Error("rounded nested sizes");
     }
-    const { total } = await rpc.counts.query();
+    const { total } = await rpc.counts.query({ small: 7, total: maxSize });
     if (BigInt(total) !== maxSize) throw new Error("wrong inline size");
     const page = await rpc.round_trip.mutate({ item: [7n, -large] }, with_signal(new AbortController().signal));
     if (false) {

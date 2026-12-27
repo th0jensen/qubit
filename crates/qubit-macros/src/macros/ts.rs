@@ -46,10 +46,10 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
                 item.attrs.push(parse_quote!(#[ts(as = #inner)]));
             }
         }
-        Data::Struct(data) => optional_fields(&mut data.fields, schema),
+        Data::Struct(data) => prepare_fields(&mut data.fields, schema),
         Data::Enum(data) => {
             for variant in &mut data.variants {
-                optional_fields(&mut variant.fields, schema);
+                prepare_fields(&mut variant.fields, schema);
             }
         }
         Data::Union(_) => {}
@@ -107,7 +107,35 @@ fn skips_none(attrs: &[Attribute]) -> bool {
     })
 }
 
-fn optional_fields(fields: &mut Fields, schema: bool) {
+fn prepare_fields(fields: &mut Fields, schema: bool) {
+    // Inline primitives have no transitive dependencies. Keep their Rust
+    // identity visible to visitors without changing the emitted `number`.
+    for field in fields.iter_mut() {
+        if has_ts_option(&field.attrs, &["inline"])
+            && !has_ts_option(&field.attrs, &["as", "type", "skip"])
+            && let syn::Type::Path(path) = &field.ty
+            && let Some(segment) = path.path.segments.last()
+            && matches!(
+                segment.ident.to_string().as_str(),
+                "usize"
+                    | "isize"
+                    | "NonZeroUsize"
+                    | "NonZeroIsize"
+                    | "f32"
+                    | "f64"
+                    | "u8"
+                    | "u16"
+                    | "u32"
+                    | "i8"
+                    | "i16"
+                    | "i32"
+            )
+        {
+            field
+                .attrs
+                .push(parse_quote!(#[ts(as = "::qubit::__private::Transparent<_>")]));
+        }
+    }
     let Fields::Named(fields) = fields else {
         return;
     };

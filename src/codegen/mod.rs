@@ -149,66 +149,91 @@ pub struct HandlerCodegen {
 }
 
 #[derive(Default)]
-struct SizeVisitor {
+struct NumericTypes {
     seen: HashSet<TypeId>,
-    ambiguous: bool,
+    opaque_number: bool,
+    map: bool,
 }
 
 #[derive(Default)]
-struct NumberFields(HashSet<TypeId>);
+struct NumberFields {
+    number: bool,
+    map: bool,
+}
 
 impl TypeVisitor for NumberFields {
     fn visit<T: TS + ?Sized + 'static>(&mut self) {
-        if T::name(&ts_rs::Config::default()) == "number" {
-            self.0.insert(TypeId::of::<T>());
-        }
+        let name = T::name(&ts_rs::Config::default());
+        self.number |= name == "number";
+        self.map |= name.starts_with(MAP_PREFIX);
     }
 }
 
-impl TypeVisitor for SizeVisitor {
+impl TypeVisitor for NumericTypes {
     fn visit<T: TS + ?Sized + 'static>(&mut self) {
-        if self.ambiguous || !self.seen.insert(TypeId::of::<T>()) {
+        if !self.seen.insert(TypeId::of::<T>()) {
             return;
         }
+        let cfg = ts_rs::Config::default();
         if T::output_path().is_some() {
-            // ts-rs omits inline and overridden fields and deduplicates siblings.
-            // A known u32 cannot rule out a second, hidden usize.
-            // Inspect the concrete type: a flattened generic map cannot inline
-            // the placeholder that ts-rs substitutes while rendering decl().
-            let declaration = T::inline(&ts_rs::Config::default());
-            let numbers = count_references(&declaration, "number");
-            if numbers > 0 {
+            // ts-rs visits each distinct dependency once, regardless of how
+            // many fields use it. Only fall back for missing numeric metadata.
+            let declaration = T::inline(&cfg);
+            self.map |= declaration.contains(MAP_PREFIX);
+            if count_references(&declaration, "number") > 0 {
                 let mut fields = NumberFields::default();
                 T::visit_dependencies(&mut fields);
-                self.ambiguous = numbers > fields.0.len();
+                // Flattening can also hide the map value type beside a
+                // visible scalar. That scalar cannot explain the map.
+                self.opaque_number |=
+                    !fields.number || (!fields.map && declaration.contains("]: number"));
             }
+        } else {
+            self.map |= T::name(&cfg).starts_with(MAP_PREFIX);
         }
         T::visit_generics(self);
         T::visit_dependencies(self);
     }
 }
 
-pub(crate) fn buffered_floats<T: TS + 'static>() -> (bool, bool) {
-    let mut types = SizeVisitor::default();
+pub(crate) struct BufferedFloats {
+    pub narrow: bool,
+    pub wide: bool,
+    pub allow_decimal: bool,
+}
+
+pub(crate) fn buffered_floats<T: TS + 'static>() -> BufferedFloats {
+    let mut types = NumericTypes::default();
     types.visit::<T>();
-    let narrow = types.ambiguous || types.seen.contains(&TypeId::of::<f32>());
-    (narrow, narrow || types.seen.contains(&TypeId::of::<f64>()))
+    let narrow = types.opaque_number || types.seen.contains(&TypeId::of::<f32>());
+    let wide = types.seen.contains(&TypeId::of::<f64>());
+    BufferedFloats {
+        narrow,
+        wide,
+        allow_decimal: wide && !narrow && !types.map && !types.has_sizes(),
+    }
 }
 
 fn has_sizes<T: TS + ?Sized + 'static>() -> bool {
-    let mut types = SizeVisitor::default();
+    let mut types = NumericTypes::default();
     types.visit::<T>();
-    types.ambiguous
-        || [
-            TypeId::of::<usize>(),
-            TypeId::of::<isize>(),
-            TypeId::of::<std::num::NonZeroUsize>(),
-            TypeId::of::<std::num::NonZeroIsize>(),
-            TypeId::of::<serde_json::Number>(),
-            TypeId::of::<serde_json::Value>(),
-        ]
-        .iter()
-        .any(|id| types.seen.contains(id))
+    types.has_sizes()
+}
+
+impl NumericTypes {
+    fn has_sizes(&self) -> bool {
+        self.opaque_number
+            || [
+                TypeId::of::<usize>(),
+                TypeId::of::<isize>(),
+                TypeId::of::<std::num::NonZeroUsize>(),
+                TypeId::of::<std::num::NonZeroIsize>(),
+                TypeId::of::<serde_json::Number>(),
+                TypeId::of::<serde_json::Value>(),
+            ]
+            .iter()
+            .any(|id| self.seen.contains(id))
+    }
 }
 
 impl HandlerCodegen {
