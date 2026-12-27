@@ -33,7 +33,5 @@ pub struct MFuture<MReturn: HandlerReturnMarker>(PhantomData<MReturn>);
 impl<MReturn> HandlerReturnMarker for MFuture<MReturn> where MReturn: HandlerReturnMarker {}
 
 /// Marker for a [`Stream`](futures::stream::Stream), consisting of [`ResponseMarker`].
-#[cfg(not(target_arch = "wasm32"))]
 pub struct MStream<MValue: ResponseMarker>(PhantomData<MValue>);
-#[cfg(not(target_arch = "wasm32"))]
 impl<MValue> HandlerReturnMarker for MStream<MValue> where MValue: ResponseMarker {}

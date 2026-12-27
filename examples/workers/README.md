@@ -1,4 +1,4 @@
-# Unary JSON-RPC on Cloudflare Workers
+# JSON-RPC on Cloudflare Workers
 
 With Node 24+, pnpm and Rust installed, run from the repository root:
 
@@ -23,4 +23,9 @@ counter is isolate-local, not durable storage.
 `/rpc` accepts GET with one `input` parameter for queries and POST with an
 `application/json` body for queries and mutations. Notifications return 204
 when there are no replies. Set application request limits and authenticate
-before reading the body. This example doesn't serve subscriptions.
+before reading the body or accepting an upgrade.
+
+For WebSockets, call `connect` on the same cached registry once per upgrade.
+Pass text frames to `message` and free the session on close or error. The
+client can run `countdown` to completion or unsubscribe from `watch` while
+it's idle. These sessions live only as long as the Worker connection.

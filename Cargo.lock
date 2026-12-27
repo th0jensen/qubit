@@ -1471,6 +1471,7 @@ dependencies = [
  "trait-variant",
  "ts-rs",
  "urlencoding",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
@@ -1490,7 +1491,10 @@ dependencies = [
 name = "qubit-worker-example"
 version = "0.0.0"
 dependencies = [
+ "futures",
+ "js-sys",
  "qubit",
+ "serde",
  "wasm-bindgen",
  "wasm-bindgen-futures",
 ]

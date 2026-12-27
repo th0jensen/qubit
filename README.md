@@ -145,8 +145,8 @@ The client uses JavaScript's JSON number precision. Avoid integers outside the s
 
 Checkout all the examples in the [`examples`](./examples) directory.
 
-The [Cloudflare Workers example](./examples/workers) serves unary JSON-RPC over HTTP
-and generates TypeScript bindings from the same Wasm module.
+The [Cloudflare Workers example](./examples/workers) serves JSON-RPC over HTTP and
+WebSockets, including subscriptions, and generates TypeScript bindings from Wasm.
 
 ## Cargo Features
 

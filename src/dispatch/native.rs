@@ -19,12 +19,7 @@ use jsonrpsee::{
 };
 use tokio_util::compat::TokioAsyncReadCompatExt;
 
-use super::Dispatch;
-
-// Only subscription tasks should delay socket teardown, not arbitrary copies of
-// request extensions retained by a handler.
-#[derive(Clone)]
-pub(crate) struct SubscriptionShutdown(pub std::sync::Weak<tokio::sync::watch::Receiver<()>>);
+use super::{Dispatch, SubscriptionShutdown};
 
 /// Rejects new RPC requests and drains WebSockets on drop, even if other handles exist.
 /// Keep one guard in the scope that owns the Axum server. Dropping a service

@@ -1,6 +1,18 @@
 //! Decode at Qubit's wire boundary: serde's `Option` otherwise erases explicit JSON null.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod native;
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod worker;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use tokio::spawn;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use wasm_bindgen_futures::spawn_local as spawn;
+
+// Only subscription tasks should delay socket teardown, not arbitrary copies of
+// request extensions retained by a handler.
+#[derive(Clone)]
+pub(crate) struct SubscriptionShutdown(pub std::sync::Weak<tokio::sync::watch::Receiver<()>>);
 
 use std::borrow::Cow;
 
@@ -94,7 +106,6 @@ impl Reply {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     async fn send(self, sink: &MethodSink) {
         if sink.send(self.json).await.is_err() {
             return;
@@ -112,7 +123,7 @@ impl Reply {
                     }
                 }
             };
-            tokio::spawn(forward);
+            spawn(forward);
         }
     }
 }
