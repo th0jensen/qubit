@@ -44,7 +44,7 @@ for (const factory of [http, multi]) {
       await assert.rejects(call(), /response|correlate/i);
       reply = id => ({ id: String(id), result: true });
       await assert.rejects(call(), /response|correlate/i);
-      reply = id => ({ params: { subscription: id, result: true } });
+      reply = id => ({ method: 'save_notif', params: { subscription: id, result: true } });
       await assert.rejects(call(), /response|correlate/i);
       for (const wrong of [999, null]) {
         reply = () => ({ id: wrong, error });

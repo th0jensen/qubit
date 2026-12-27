@@ -276,7 +276,7 @@ for (const mode of ['reject', 'reject-after-close', 'resolve-after-close', 'stop
       on_error(error) { events.push(error.message); stop(); }, on_end() { events.push('end'); },
     });
     peer.message({ id: peer.sent[0].id, result: 7 });
-    const notify = result => peer.message({ params: { subscription: 7, result } });
+    const notify = result => peer.message({ method: 'watch_notif', params: { subscription: 7, result } });
     notify(1); notify(2);
     await new Promise(setImmediate);
     if (mode.endsWith('after-close')) notify({ close_stream: 7, count: 2 });
@@ -317,7 +317,7 @@ test('closing inside a subscriber stops buffered and later notifications', async
   const seen = [];
   build_client(transport).watch.subscribe(value => { seen.push(value); transport.close(); });
   peer.message({ id: peer.sent[0].id, result: 'stream' });
-  const notify = result => peer.message({ params: { subscription: 'stream', result } });
+  const notify = result => peer.message({ method: 'watch_notif', params: { subscription: 'stream', result } });
   notify(1);
   notify(2);
   await new Promise(setImmediate);
@@ -376,7 +376,7 @@ for (const manual of [false, true]) {
       on_error: err => events.push(err.message),
     });
     peer.message({ id: peer.sent[0].id, result: 'sub' });
-    const notify = result => peer.message({ params: { subscription: 'sub', result } });
+    const notify = result => peer.message({ method: 'countdown_notif', params: { subscription: 'sub', result } });
     notify(1);
     if (!manual) notify({ close_stream: 'sub', count: 2 });
     notify(null);
@@ -410,7 +410,7 @@ test('multi sets up and tears down subscriptions on their own connection', async
     const stop = api.watch.subscribe(label, { on_data: v => seen.push([label, v]) });
     assert.equal(peer.sent.at(-1)?.method, 'watch');
     peer.message({ id: peer.sent.at(-1).id, result: 7 });
-    peer.message({ params: { subscription: 7, result: 'item' } });
+    peer.message({ method: 'watch_notif', params: { subscription: 7, result: 'item' } });
     await new Promise(setImmediate);
     return stop;
   }
@@ -427,7 +427,7 @@ test('multi sets up and tears down subscriptions on their own connection', async
   pause = false;
   resume.resolve();
   await new Promise(setImmediate);
-  second.message({ params: { subscription: 7, result: 'still live' } });
+  second.message({ method: 'watch_notif', params: { subscription: 7, result: 'still live' } });
   current();
   await new Promise(setImmediate);
   assert.deepEqual(second.sent.map(p => [p.method, ...p.params]), [['watch', 'second'], ['watch_unsub', 7]]);

@@ -7,7 +7,7 @@ export type HttpOptions = {
 
 function parse_reply(text: string, id: string | number) {
   const reply = parse_response(text);
-  if (reply?.type === "message") return null;
+  if (reply === "ignored-notification" || reply?.type === "message") return null;
   if (reply && reply.id !== id) {
     throw new Error("Cannot correlate HTTP response with RPC request", {
       cause: reply.type === "error" ? reply.value : undefined,

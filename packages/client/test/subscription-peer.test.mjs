@@ -37,7 +37,7 @@ for (const mode of ['setup throws', 'stop during setup', 'registration throws'])
     t.after(() => { transport.close(); for (const s of peer.clients) s.terminate(); peer.close(); });
     const [socket] = await once(peer, 'connection');
     const send = frame => socket.send(JSON.stringify({ jsonrpc: '2.0', ...frame }));
-    const item = result => send({ params: { subscription: 8, result } });
+    const item = result => send({ method: 'watch_notif', params: { subscription: 8, result } });
     const cleanups = [], events = [], acknowledged = Promise.withResolvers(), resume = Promise.withResolvers();
     socket.on('message', raw => {
       const { id, method, params } = JSON.parse(raw);
@@ -78,7 +78,7 @@ test('subscription close counts must be valid and consistent with delivered item
   t.after(() => { transport.close(); for (const s of peer.clients) s.terminate(); peer.close(); });
   const [socket] = await once(peer, 'connection');
   const api = commonjs.build_client(transport), cleanups = [];
-  const item = result => socket.send(JSON.stringify({ jsonrpc: '2.0', params: { subscription: 8, result } }));
+  const item = result => socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'watch_notif', params: { subscription: 8, result } }));
   socket.on('message', raw => {
     const { id, method, params } = JSON.parse(raw);
     if (method === 'watch_unsub') cleanups.push(params);
@@ -116,7 +116,7 @@ for (const mode of ['buffered', 'live', 'completing', 'disconnect']) {
     const probe = Promise.withResolvers();
     function serve(s) {
       const send = msg => s.send(JSON.stringify({ jsonrpc: '2.0', ...msg }));
-      const item = result => send({ params: { subscription: 7, result } });
+      const item = result => send({ method: 'watch_notif', params: { subscription: 7, result } });
       s.on('message', raw => {
         const { id, method, params } = JSON.parse(raw); frames.push([method, ...params]);
         send({ id, result: method === 'watch' ? 7 : true });
@@ -263,7 +263,39 @@ test('a string ID cannot acknowledge a numeric mutation, but a canceled call can
   assert.deepEqual(frames, [['save', 0], ['slow', 1], ['barrier', 2], ['fresh', 3]]);
 });
 
-const notification = { params: { subscription: 7, result: 'unrelated' } };
+test('invalid notification envelopes cannot deliver items or close a live subscription', { timeout: 5000 }, async t => {
+  const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(peer, 'listening');
+  const transport = ws(`ws://127.0.0.1:${peer.address().port}`);
+  t.after(() => { transport.close(); for (const s of peer.clients) s.terminate(); peer.close(); });
+  const [socket] = await once(peer, 'connection');
+  const send = frame => socket.send(JSON.stringify({ jsonrpc: '2.0', ...frame }));
+  socket.on('message', raw => {
+    const { id, method } = JSON.parse(raw);
+    send({ id, result: method === 'watch' ? 7 : true });
+  });
+  const api = commonjs.build_client(transport), events = [];
+  api.watch.subscribe({ on_data: x => events.push(x), on_end: () => events.push('end'), on_error: e => events.push(e) });
+  await api.barrier.query();
+  const params = { subscription: 7, result: 'invalid item' };
+  send({ params });
+  send({ method: 42, params: { ...params, result: { close_stream: 7, count: 0 } } });
+  send({ method: 'unrelated', params });
+  send({ method: 'watch_notif', params: null });
+  send({ method: 'qubit.item', params: { subscription: 7 } });
+  send({ method: 'qubit.item', params: { ...params, subscription: false } });
+  send({ jsonrpc: '1.0', method: 'qubit.item', params });
+  await api.barrier.query();
+  assert.deepEqual(events, []);
+  const marker = { close_stream: 7, count: 0 };
+  send({ method: 'qubit.item', params: { ...params, result: marker } });
+  send({ method: 'watch_notif', params: { ...params, result: null } });
+  send({ method: 'watch_notif', params: { ...params, result: { close_stream: 7, count: 2 } } });
+  await api.barrier.query();
+  assert.deepEqual(events, [marker, null, 'end']);
+});
+
+const notification = { method: 'watch_notif', params: { subscription: 7, result: 'unrelated' } };
 for (const [malformed, frame] of Object.entries({
   'missing error message': id => ({ id, error: { code: -32000 } }),
   'invalid JSON': () => null,
@@ -285,11 +317,11 @@ for (const [malformed, frame] of Object.entries({
       const { id, method } = JSON.parse(raw); frames.push(method);
       if (method === 'watch') {
         first.send(JSON.stringify({ jsonrpc: '2.0', id, result: 7 }));
-        first.send(JSON.stringify({ jsonrpc: '2.0', params: { subscription: 7, result: 'ready' } }));
+        first.send(JSON.stringify({ jsonrpc: '2.0', method: 'watch_notif', params: { subscription: 7, result: 'ready' } }));
       } else if (method === 'save') {
         const fields = frame(id);
         first.send(fields === null ? '{' : JSON.stringify({ jsonrpc: '2.0', ...fields }));
-        first.send(JSON.stringify({ jsonrpc: '2.0', params: { subscription: 7, result: 'stale' } }));
+        first.send(JSON.stringify({ jsonrpc: '2.0', method: 'watch_notif', params: { subscription: 7, result: 'stale' } }));
       }
     });
     const stop = api.watch.subscribe({ on_data: x => { items.push(x); ready.resolve(); }, on_error: terminal.resolve });
@@ -345,7 +377,7 @@ for (const factory of [ws, multi]) {
     next.on('message', raw => {
       const { id, method } = JSON.parse(raw); requests.push(method);
       next.send(JSON.stringify({ jsonrpc: '2.0', id, result: 4 }));
-      next.send(JSON.stringify({ jsonrpc: '2.0', params: { subscription: 4, result: 'fresh item' } }));
+      next.send(JSON.stringify({ jsonrpc: '2.0', method: 'fresh_notif', params: { subscription: 4, result: 'fresh item' } }));
     });
     assert.equal(await fresh, 'fresh item');
     assert.deepEqual(requests, ['first', factory === ws ? 'save' : 'second', 'fresh']);
@@ -373,7 +405,7 @@ for (const factory of [ws, multi]) {
         accepted(); rejected();
         send({ id: sent.rejected, error: { code: -32000, message: 'rejected' } });
         send({ id: sent.accepted, result: 8 });
-        send({ params: { subscription: 8, result: 'late' } });
+        send({ method: 'watch_notif', params: { subscription: 8, result: 'late' } });
       }
     });
     await cleanup.promise;
@@ -428,7 +460,7 @@ for (const factory of [ws, multi]) {
       methods.push(method);
       const send = frame => socket.send(JSON.stringify({ jsonrpc: '2.0', ...frame }));
       send({ id, result: method === 'watch' ? label : true });
-      if (method === 'watch') send({ params: { subscription: label, result: label } });
+      if (method === 'watch') send({ method: 'watch_notif', params: { subscription: label, result: label } });
     }));
     function watch(label, onError) {
       const ready = Promise.withResolvers(), done = Promise.withResolvers(), events = [];
@@ -467,7 +499,7 @@ for (const factory of [ws, multi]) {
     t.after(() => { transport.close(); for (const s of peer.clients) s.terminate(); peer.close(); });
     const [socket] = await once(peer, 'connection');
     const send = msg => socket.send(JSON.stringify({ jsonrpc: '2.0', ...msg }));
-    const item = result => send({ params: { subscription: 7, result } });
+    const item = result => send({ method: 'watch_notif', params: { subscription: 7, result } });
     const decorated = [], frames = [];
     const retired = Promise.withResolvers();
     socket.on('message', raw => {
@@ -519,7 +551,7 @@ for (const mode of ['registration', 'cancellation', 'setup failure']) test(`dela
   t.after(() => { transport.close(); for (const s of peer.clients) s.terminate(); peer.close(); });
   const [socket] = await once(peer, 'connection');
   const send = frame => socket.send(JSON.stringify({ jsonrpc: '2.0', ...frame }));
-  const item = result => send({ params: { subscription: 7, result } });
+  const item = result => send({ method: 'watch_notif', params: { subscription: 7, result } });
   const methods = [];
   socket.on('message', raw => {
     const { id, method, params: [label] } = JSON.parse(raw);
@@ -570,7 +602,7 @@ test('10,000 completed subscriptions release their IDs on one open connection', 
   socket.on('message', raw => {
     const { id, params: [key] } = JSON.parse(raw);
     send({ id, result: key });
-    send({ params: { subscription: key, result: { close_stream: key, count: 0 } } });
+    send({ method: 'watch_notif', params: { subscription: key, result: { close_stream: key, count: 0 } } });
   });
   const api = commonjs.build_client(transport);
   for (let start = 0; start < 10000; start += 100) {

@@ -114,31 +114,39 @@ export function is_rpc_error(error: any): error is RpcError {
   return typeof error?.code === "number" && typeof error.message === "string";
 }
 
-export function parse_response<T>(response: any): RpcResponse<T> | null {
+export function parse_response<T>(response: any): RpcResponse<T> | "ignored-notification" | null {
   try {
     if (typeof response === "string") {
       // biome-ignore lint/style/noParameterAssign: rust-pilled
       response = parse_json(response);
     }
 
+    if (response && typeof response === "object" && ("params" in response || "method" in response)) {
+      if ("id" in response || "result" in response || "error" in response) {
+        throw new Error("mixed RPC reply and notification fields");
+      }
+      const { method, params } = response;
+      const item = method === "qubit.item";
+      if (
+        response.jsonrpc !== "2.0" ||
+        typeof method !== "string" ||
+        (!item && !method.endsWith("_notif")) ||
+        !params ||
+        typeof params !== "object" ||
+        Array.isArray(params) ||
+        !("result" in params) ||
+        !(
+          typeof params.subscription === "string" ||
+          (Number.isSafeInteger(params.subscription) && params.subscription >= 0)
+        )
+      ) {
+        return "ignored-notification";
+      }
+      return { type: "message", id: params.subscription, value: params.result, item };
+    }
+
     if (response?.jsonrpc !== "2.0") {
       throw new Error("invalid value for `jsonrpc`");
-    }
-
-    if (
-      ("params" in response || "method" in response) &&
-      ("id" in response || "result" in response || "error" in response)
-    ) {
-      throw new Error("mixed RPC reply and notification fields");
-    }
-
-    if ("params" in response && "subscription" in response.params && "result" in response.params) {
-      return {
-        type: "message",
-        id: response.params.subscription,
-        value: response.params.result,
-        item: response.method === "qubit.item",
-      };
     }
 
     if ("result" in response && !("error" in response)) {
