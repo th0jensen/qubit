@@ -83,7 +83,7 @@ impl<Ctx> RouterModule<Ctx> for CodegenModule {
 /// All information required to generate the handler type at runtime.
 pub struct HandlerRegister {
     /// Reflected information about the handler.
-    handler: HandlerCodegen,
+    pub(super) handler: HandlerCodegen,
     /// Callback to register dependent types for this handler into the provided [`DependentTypes`]
     /// instance.
     visit_dependent_types: Box<dyn Fn(&mut DependentTypes)>,

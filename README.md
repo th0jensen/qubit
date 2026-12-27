@@ -240,6 +240,12 @@ Serde passes keys such as `"true"` and `"7"` to the map as strings instead of
 decoding them as `bool` or `u64`. Qubit's derives reject these primitive keys on
 flattened `BTreeMap` and `HashMap` fields. Remove `flatten` or use `String` keys.
 
+Serde also buffers internally tagged and untagged enums, and adjacently tagged
+enums when the content arrives before the tag. For `#[qubit::ts]` and
+`#[qubit::rpc_type]` inputs, TypeScript and OpenRPC export reject integer and
+boolean map keys in these payloads. Use `String` keys or an externally tagged
+enum. Response-only enums can still use numeric and boolean keys.
+
 JSON-RPC clients expose wide results as `number | bigint`, including nested fields and
 subscription items. A `u64` can arrive as `7` or `9007199254740993n`. The generator also
 flags results containing `usize` or `isize`, or where numeric metadata is missing.

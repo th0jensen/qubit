@@ -114,6 +114,9 @@ impl<W: Write> Backend<W> for TypeScript {
             node: &'a Node<HandlerCodegen>,
             path: &mut Vec<&'a str>,
         ) -> io::Result<()> {
+            for (name, handler) in &node.items {
+                handler.validate_input(name)?;
+            }
             for (name, child) in &node.children {
                 path.push(name);
                 if node.items.contains_key(name) {

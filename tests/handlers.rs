@@ -320,6 +320,90 @@ fn nested_routers_carry_extra_types_into_each_export() {
 }
 
 #[test]
+fn buffered_map_keys_are_rejected_only_on_input() {
+    use std::collections::{BTreeMap, HashMap};
+
+    type Id = u64;
+    type Ids = BTreeMap<Id, String>;
+    #[rpc_type]
+    #[derive(Clone, serde::Deserialize, serde::Serialize)]
+    #[serde(tag = "kind")]
+    enum Command {
+        Add { nums: Ids },
+    }
+    #[rpc_type]
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct Payload {
+        flags: HashMap<bool, u32>,
+    }
+    #[rpc_type]
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(untagged)]
+    enum Choice<T> {
+        Rows(Vec<T>),
+    }
+    #[rpc_type]
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(tag = "kind", content = "data")]
+    enum Adjacent {
+        Add(#[ts(inline)] BTreeMap<i32, String>),
+    }
+    #[rpc_type]
+    #[derive(serde::Deserialize, serde::Serialize, PartialEq, Eq, Ord, PartialOrd)]
+    struct Key(u64);
+    #[handler(mutation)]
+    fn wrapped(_ctx: (), input: Choice<BTreeMap<Key, String>>) {}
+    #[handler(mutation)]
+    fn internal(_ctx: (), input: Command) {}
+    #[handler(mutation)]
+    fn untagged(_ctx: (), input: Choice<Payload>) {}
+    #[handler(mutation)]
+    fn adjacent(_ctx: (), input: Adjacent) {}
+
+    for router in [
+        handlers!(internal),
+        handlers!(untagged),
+        handlers!(adjacent),
+        handlers!(wrapped),
+    ] {
+        let error = router
+            .as_codegen()
+            .generate_type(TypeScript::new())
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("String keys"), "{error}");
+        #[cfg(feature = "openrpc")]
+        assert_eq!(
+            router.openrpc("Test", "1").unwrap_err().to_string(),
+            error.to_string()
+        );
+    }
+
+    #[rpc_type]
+    #[derive(serde::Deserialize, serde::Serialize)]
+    enum External {
+        Add { nums: Ids },
+    }
+    #[handler(query)]
+    fn supported(
+        _ctx: (),
+        nums: Ids,
+        cmd: External,
+        labels: Choice<BTreeMap<String, u64>>,
+    ) -> Command {
+        Command::Add { nums }
+    }
+    let router = handlers!(supported);
+    let ts = router
+        .as_codegen()
+        .generate_type(TypeScript::new())
+        .unwrap();
+    assert!(ts.contains("export type Command"), "{ts}");
+    #[cfg(feature = "openrpc")]
+    router.openrpc("Test", "1").unwrap();
+}
+
+#[test]
 fn incompatible_flattened_map_leaves_bindings_intact() {
     use std::collections::BTreeMap;
 

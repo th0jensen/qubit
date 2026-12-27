@@ -14,7 +14,7 @@ pub struct Transparent<T>(pub T);
 
 // ts-rs visits only transitive dependencies for inline fields. Containers
 // report their inner types separately through visit_generics, recursively.
-pub struct Inline<T: ?Sized>(std::marker::PhantomData<T>);
+pub struct Inline<T: ?Sized, const BUFFERED: bool = false>(std::marker::PhantomData<T>);
 
 // Forward numeric leaves without exporting named types that were inlined.
 struct InlineNumbers<'a, V>(&'a mut V);
@@ -27,9 +27,9 @@ impl<V: ts_rs::TypeVisitor> ts_rs::TypeVisitor for InlineNumbers<'_, V> {
     }
 }
 
-impl<T: ts_rs::TS + ?Sized> ts_rs::TS for Inline<T> {
-    type WithoutGenerics = Inline<T::WithoutGenerics>;
-    type OptionInnerType = Inline<T::OptionInnerType>;
+impl<T: ts_rs::TS + ?Sized, const B: bool> ts_rs::TS for Inline<T, B> {
+    type WithoutGenerics = Inline<T::WithoutGenerics, B>;
+    type OptionInnerType = Inline<T::OptionInnerType, B>;
     const IS_OPTION: bool = T::IS_OPTION;
 
     fn name(cfg: &ts_rs::Config) -> String {
@@ -47,14 +47,49 @@ impl<T: ts_rs::TS + ?Sized> ts_rs::TS for Inline<T> {
         use ts_rs::TypeVisitor;
 
         T::visit_dependencies(visitor);
+        if B {
+            visitor.visit::<Buffered<T, true>>();
+        }
         let mut numbers = InlineNumbers(visitor);
         numbers.visit::<T>();
         T::visit_generics(&mut numbers);
     }
 }
 
-impl<T: ts_rs::IsOption> ts_rs::IsOption for Inline<T> {
-    type Inner = Inline<T::Inner>;
+impl<T: ts_rs::IsOption, const B: bool> ts_rs::IsOption for Inline<T, B> {
+    type Inner = Inline<T::Inner, B>;
+}
+
+// Mark the start of a buffered subtree without changing its wire type.
+pub struct Buffered<T: ?Sized, const INLINE: bool = false>(std::marker::PhantomData<T>);
+
+impl<T: ts_rs::TS + ?Sized, const INLINE: bool> ts_rs::TS for Buffered<T, INLINE> {
+    type WithoutGenerics = Buffered<ts_rs::Dummy>;
+    type OptionInnerType = Buffered<T::OptionInnerType, INLINE>;
+    const IS_OPTION: bool = T::IS_OPTION;
+    const IS_ENUM: bool = T::IS_ENUM;
+
+    fn name(cfg: &ts_rs::Config) -> String {
+        if INLINE { T::inline(cfg) } else { T::name(cfg) }
+    }
+
+    fn inline(cfg: &ts_rs::Config) -> String {
+        T::inline(cfg)
+    }
+
+    fn visit_generics(visitor: &mut impl ts_rs::TypeVisitor)
+    where
+        Self: 'static,
+    {
+        if !INLINE {
+            visitor.visit::<T>();
+            T::visit_generics(visitor);
+        }
+    }
+}
+
+impl<T: ts_rs::IsOption> ts_rs::IsOption for Buffered<T> {
+    type Inner = Buffered<T::Inner>;
 }
 
 #[cfg(feature = "openrpc")]

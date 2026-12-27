@@ -46,10 +46,18 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
                 item.attrs.push(parse_quote!(#[ts(as = #inner)]));
             }
         }
-        Data::Struct(data) => prepare_fields(&mut data.fields, schema),
+        Data::Struct(data) => prepare_fields(&mut data.fields, schema, false),
         Data::Enum(data) => {
+            // Adjacent tags also buffer when the content precedes the tag.
+            // A single untagged variant makes Serde buffer the whole enum.
+            let buffered = options(&item.attrs, "serde")
+                .any(|m| m.path().is_ident("tag") || m.path().is_ident("untagged"))
+                || data
+                    .variants
+                    .iter()
+                    .any(|v| options(&v.attrs, "serde").any(|m| m.path().is_ident("untagged")));
             for variant in &mut data.variants {
-                prepare_fields(&mut variant.fields, schema);
+                prepare_fields(&mut variant.fields, schema, buffered);
             }
         }
         Data::Union(_) => {}
@@ -107,16 +115,31 @@ fn skips_none(attrs: &[Attribute]) -> bool {
     })
 }
 
-fn prepare_fields(fields: &mut Fields, schema: bool) {
+fn prepare_fields(fields: &mut Fields, schema: bool, buffered: bool) {
     // Only Rust can resolve an alias to the primitive behind it.
     for field in fields.iter_mut() {
-        if has_ts_option(&field.attrs, &["inline"])
-            && !has_ts_option(&field.attrs, &["as", "type", "skip"])
-        {
-            field
-                .attrs
-                .push(parse_quote!(#[ts(as = "::qubit::__private::Inline<_>")]));
+        if has_ts_option(&field.attrs, &["as", "type", "skip", "flatten"]) {
+            continue;
         }
+        let buffered = buffered
+            && !options(&field.attrs, "serde").any(|m| {
+                [
+                    "with",
+                    "deserialize_with",
+                    "flatten",
+                    "skip",
+                    "skip_deserializing",
+                ]
+                .iter()
+                .any(|name| m.path().is_ident(name))
+            });
+        let wrapper = match (has_ts_option(&field.attrs, &["inline"]), buffered) {
+            (true, true) => "::qubit::__private::Inline<_, true>",
+            (true, false) => "::qubit::__private::Inline<_>",
+            (false, true) => "::qubit::__private::Buffered<_>",
+            (false, false) => continue,
+        };
+        field.attrs.push(parse_quote!(#[ts(as = #wrapper)]));
     }
     let Fields::Named(fields) = fields else {
         return;

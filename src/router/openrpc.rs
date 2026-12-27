@@ -61,6 +61,9 @@ impl<Ctx: 'static + Clone + Send + Sync> Router<Ctx> {
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join(".");
+            if handler.openrpc.is_some() {
+                handler.codegen.handler.validate_input(&name)?;
+            }
             let mut insert = |name: String, call| {
                 if entries
                     .insert(name.clone(), (call, handler.openrpc.as_ref()))

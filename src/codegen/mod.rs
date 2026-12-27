@@ -3,7 +3,11 @@
 mod backend;
 mod reflection;
 
-use std::{any::TypeId, collections::HashSet, io::Write};
+use std::{
+    any::TypeId,
+    collections::{HashMap, HashSet},
+    io::Write,
+};
 
 use ts_rs::{TS, TypeVisitor};
 
@@ -12,7 +16,7 @@ pub(crate) use self::reflection::*;
 
 use crate::{
     RegisterableHandler,
-    handler::{marker, response::ResponseValue},
+    handler::{marker, response::ResponseValue, ts::TsTypeTuple},
     reflection::{
         handler::{HandlerKind, HandlerMeta},
         ty::CodegenType,
@@ -146,6 +150,69 @@ pub struct HandlerCodegen {
     return_ty: CodegenType,
     /// ts-rs spells both pointer-sized integers and ordinary floats `number`.
     has_sizes: bool,
+    buffered_map_key: Option<String>,
+}
+
+#[derive(Default)]
+struct InputMaps {
+    // The same map can occur directly and under a buffered enum in one input.
+    seen: HashSet<(TypeId, bool)>,
+    buffered: bool,
+    keys: Vec<String>,
+    aliases: HashMap<String, String>,
+}
+
+impl InputMaps {
+    fn invalid_key(self) -> Option<String> {
+        self.keys.into_iter().find(|key| {
+            // Dependencies can arrive in either order. Resolve newtypes only
+            // after visiting all inputs, with a bound for recursive aliases.
+            let mut ty = key.as_str();
+            for _ in 0..self.aliases.len() {
+                let Some(inner) = self.aliases.get(ty) else {
+                    break;
+                };
+                ty = inner;
+            }
+            matches!(ty, "number" | "bigint" | "boolean")
+        })
+    }
+}
+
+impl TypeVisitor for InputMaps {
+    fn visit<T: TS + ?Sized + 'static>(&mut self) {
+        let parent = self.buffered;
+        let buffered = parent
+            || TypeId::of::<T::WithoutGenerics>()
+                == TypeId::of::<crate::__private::Buffered<ts_rs::Dummy>>();
+        if !self.seen.insert((TypeId::of::<T>(), buffered)) {
+            return;
+        }
+        if buffered {
+            let cfg = ts_rs::Config::default();
+            let body = if T::output_path().is_some() {
+                T::inline(&cfg)
+            } else {
+                T::name(&cfg)
+            };
+            if body.contains(MAP_PREFIX) {
+                for (i, ch) in code_chars(&body) {
+                    if ch == '{'
+                        && let Some(rest) = body[i..].strip_prefix(MAP_PREFIX)
+                        && let Some((key, _)) = rest.split_once(']')
+                    {
+                        self.keys.push(key.to_owned());
+                    }
+                }
+            } else if T::output_path().is_some() {
+                self.aliases.insert(T::name(&cfg), body);
+            }
+        }
+        self.buffered = buffered;
+        T::visit_generics(self);
+        T::visit_dependencies(self);
+        self.buffered = parent;
+    }
 }
 
 #[derive(Default)]
@@ -237,6 +304,18 @@ impl NumericTypes {
 }
 
 impl HandlerCodegen {
+    pub(crate) fn validate_input(&self, name: &str) -> std::io::Result<()> {
+        if let Some(key) = &self.buffered_map_key {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "{name}: Serde buffers enum input and cannot decode `{key}` map keys from strings; use String keys or an externally tagged enum"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// Derive code generation information from a handler.
     pub fn from_handler<F, Ctx, MSig, MValue, MReturn>(meta: &HandlerMeta, _handler: &F) -> Self
     where
@@ -244,7 +323,10 @@ impl HandlerCodegen {
         MValue: marker::ResponseMarker,
         MReturn: marker::HandlerReturnMarker,
     {
+        let mut maps = InputMaps::default();
+        F::Params::visit_tys(&mut maps);
         HandlerCodegen {
+            buffered_map_key: maps.invalid_key(),
             kind: meta.callback_kind(MReturn::IS_STREAM),
             params: ParamVisitor::visit::<F::Params>(meta.param_names).unwrap(),
             return_ty: CodegenType::from_type::<<F::Response as ResponseValue<MValue>>::Value>(),
