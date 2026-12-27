@@ -610,6 +610,18 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
     let precise = Number::from_u128(u128::MAX).is_some();
     let limits = format!("{},{}", i128::MIN, u128::MAX);
     let mut cases = vec![("typed", limits.clone(), Some(limits))];
+    for params in [
+        "0,7.9",
+        "-2e4,0",
+        "0,9.007199254740992e+15",
+        "2.0,0",
+        "0,7E0",
+    ] {
+        cases.push(("typed", params.to_owned(), None));
+    }
+    for params in ["-2,7", "-20000,9007199254740993"] {
+        cases.push(("typed", params.to_owned(), Some(params.to_owned())));
+    }
     for (n, expected) in [
         ("16777217", None),
         ("1e50", None),
@@ -1513,6 +1525,12 @@ async fn strict_typescript_bindings() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static BATCH_WRITES: AtomicUsize = AtomicUsize::new(0);
     static ID_WRITES: AtomicUsize = AtomicUsize::new(0);
+    static WIDE_WRITES: AtomicUsize = AtomicUsize::new(0);
+    #[qubit::handler(mutation)]
+    fn save_wide(_ctx: (), value: u128) -> u128 {
+        WIDE_WRITES.fetch_add(1, Ordering::SeqCst);
+        value
+    }
     #[qubit::handler(mutation)]
     fn save_id(_ctx: (), id: Wrapper<u64>) -> Wrapper<u64> {
         ID_WRITES.fetch_add(1, Ordering::SeqCst);
@@ -1602,6 +1620,7 @@ async fn strict_typescript_bindings() {
         .handler(reading)
         .handler(samples)
         .handler(save_id)
+        .handler(save_wide)
         .handler(metrics)
         .handler(memo)
         .handler(entry)
@@ -1706,6 +1725,7 @@ async fn strict_typescript_bindings() {
     assert_eq!(BATCH_WRITES.load(Ordering::SeqCst), 3);
     // Each client saves a safe box and two exact bigints, never a rounded box.
     assert_eq!(ID_WRITES.load(Ordering::SeqCst), 12);
+    assert_eq!(WIDE_WRITES.load(Ordering::SeqCst), 4);
     assert_eq!(READING_WRITES.load(Ordering::SeqCst), 7);
     // One tagged call, plus an exact offset and its replay per JSON-RPC client.
     assert_eq!(

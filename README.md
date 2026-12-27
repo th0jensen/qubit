@@ -200,6 +200,8 @@ or `.cts` extensions, even when bindings and callers use different module format
 accepts safe numbers or bigint for wide integer arguments and sends ordinary JSON digits.
 Use `9007199254740993n` for an exact argument. Unsafe JavaScript numbers go over the wire
 in exponent notation so integer parameters reject them instead of accepting rounded digits.
+For `i128` and `u128`, send integer digits only. Qubit rejects `7.9` and `-2e4` before
+the handler runs, even though `-2e4` represents the integer `-20000`.
 The same rules apply to boxed numbers such as `Object(7)`, even inside arrays and objects.
 The client rejects `NaN` and infinities before sending the request.
 

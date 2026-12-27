@@ -85,6 +85,20 @@ impl<'de, T: FromPlainHttp + Deserialize<'de>> Deserialize<'de> for Plain<T> {
 
 pub(super) struct Argument<T, const PLAIN_HTTP: bool>(pub T);
 
+// A valid RawValue can still be only partly consumed: serde_json's 128-bit
+// integer readers stop at the first decimal point or exponent.
+fn decode_token<'de, T>(
+    raw: &'de str,
+    decode: impl FnOnce(
+        &mut serde_json::Deserializer<serde_json::de::StrRead<'de>>,
+    ) -> serde_json::Result<T>,
+) -> serde_json::Result<T> {
+    let mut decoder = serde_json::Deserializer::from_str(raw);
+    let value = decode(&mut decoder)?;
+    decoder.end()?;
+    Ok(value)
+}
+
 impl<'de, T: Deserialize<'de> + TS + 'static, const PLAIN_HTTP: bool> Deserialize<'de>
     for Argument<T, PLAIN_HTTP>
 {
@@ -113,8 +127,7 @@ impl<'de, T: Deserialize<'de> + TS + 'static, const PLAIN_HTTP: bool> Deserializ
                 true
             },
         };
-        let decode =
-            |mode| T::deserialize(Guard(&mut serde_json::Deserializer::from_str(raw), mode));
+        let decode = |mode| decode_token(raw, |d| T::deserialize(Guard(d, mode)));
         let argument = decode(mode).map_err(de::Error::custom)?;
         // Serde accepts aliases and positional records that TS does not expose.
         // Replay one suspect integer at a time as a float: integer destinations
@@ -234,20 +247,28 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<'_, D> {
         } else {
             raw
         };
-        let d = &mut serde_json::Deserializer::from_str(raw);
         match raw.as_bytes()[0] {
             b'{' | b'[' if self.1.depth >= 127 => {
                 return Err(de::Error::custom("recursion limit exceeded"));
             }
-            b'{' | b'[' => d.deserialize_any(Guard(v, Mode { depth: self.1.depth + 1, ..self.1 })),
+            b'{' | b'[' => {
+                let mode = Mode {
+                    depth: self.1.depth + 1,
+                    ..self.1
+                };
+                return decode_token(raw, |d| d.deserialize_any(Guard(v, mode)))
+                    .map_err(de::Error::custom);
+            }
             b'-' | b'0'..=b'9' if !(precise && json) => {
                 // Typed i128/u128 fields never use deserialize_any. Other wide
                 // integers become floats by default or private maps with precision.
                 let wide = raw.parse::<u64>().is_err() && raw.parse::<i64>().is_err();
                 // A known f64 can receive the parsed float directly, never
                 // serde_json's private number map. Keep ambiguous shapes out.
-                if precise && (raw == "-0" || wide)
-                    && !(raw.contains(['.', 'e', 'E']) && (self.1.allow_decimal)()) {
+                if precise
+                    && (raw == "-0" || wide)
+                    && !(raw.contains(['.', 'e', 'E']) && (self.1.allow_decimal)())
+                {
                     return Err(de::Error::custom(
                         "ambiguous buffered number; use a concrete numeric field",
                     ));
@@ -268,9 +289,14 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<'_, D> {
                         return v.visit_f64(value);
                     }
                     let n = value as f32;
-                    let rounds = integer && n.abs() >= (1u32 << f32::MANTISSA_DIGITS) as f32
+                    let rounds = integer
+                        && n.abs() >= (1u32 << f32::MANTISSA_DIGITS) as f32
                         && format!("{n:.0}") != digits;
-                    if !value.is_finite() || (self.1.probe.is_none() && (!n.is_finite() || rounds) && !(self.1.check)(raw, value)) {
+                    if !value.is_finite()
+                        || (self.1.probe.is_none()
+                            && (!n.is_finite() || rounds)
+                            && !(self.1.check)(raw, value))
+                    {
                         return Err(de::Error::custom(
                             "lossy buffered number; use a concrete numeric field",
                         ));
@@ -294,11 +320,10 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<'_, D> {
                         "integer outside i64/u64 range; use a typed 128-bit field or arbitrary_precision",
                     ));
                 }
-                d.deserialize_any(v)
             }
-            _ => d.deserialize_any(v),
+            _ => {}
         }
-        .map_err(de::Error::custom)
+        decode_token(raw, |d| d.deserialize_any(v)).map_err(de::Error::custom)
     }
 
     fn deserialize_newtype_struct<V: Visitor<'de>>(

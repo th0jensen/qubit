@@ -15,7 +15,11 @@ for (const id of [7n, large, 18446744073709551615n]) {
 }
 const checkBoxes = async (client: typeof plain | ReturnType<typeof build_client<QubitServer>>) => {
     const rounded = Object(Number("9007199254740993"));
-    for (const call of [() => client.save_id.mutate(rounded), () => client.batch.mutate({ index: rounded, amount: 1 })]) {
+    for (const call of [
+        () => client.save_wide.mutate(rounded),
+        () => client.save_id.mutate(rounded),
+        () => client.batch.mutate({ index: rounded, amount: 1 }),
+    ]) {
         await call().then(
             () => { throw new Error("rounded boxed integer reached mutation"); },
             error => { if (error.code !== -32602) throw error; },
@@ -23,6 +27,7 @@ const checkBoxes = async (client: typeof plain | ReturnType<typeof build_client<
     }
     if (BigInt(await client.save_id.mutate(Object(7))) !== 7n || await client.save_id.mutate(large) !== large)
         throw new Error("wrong boxed or exact integer");
+    if (await client.save_wide.mutate(large) !== large) throw new Error("wrong u128 integer");
 };
 for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${origin}/rpc`)]) {
     const rpc = build_client<QubitServer>(transport);
