@@ -30,7 +30,7 @@ declare const dynamic: Record<string, () => string>;
 const dynamicClient = build_client<Server, typeof dynamic>(http("/rpc"), dynamic);
 dynamicClient.save.mutate() satisfies Promise<boolean>;
 // @ts-expect-error: even a widened plugin dictionary cannot type a write as a local string
-const key: string = dynamicClient.save.mutate();
+dynamicClient.save.mutate() satisfies string;
 // @ts-expect-error: a dynamic plugin dictionary cannot add a mutation to a query
 dynamicClient.search.mutate();
 
