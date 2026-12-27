@@ -403,7 +403,11 @@ fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
                 )
             };
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-            return SubscriptionCloseResponse::Notif(produce.await);
+            return tokio::select! {
+                biased;
+                _ = sink.closed() => SubscriptionCloseResponse::None,
+                summary = produce => SubscriptionCloseResponse::Notif(summary),
+            };
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
             {
                 // Raw registration doesn't send the close marker. Cancel even during
@@ -424,7 +428,30 @@ fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
     let unsub = Box::leak(unsub_method_name.into_boxed_str());
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     module
-        .register_subscription(name, notif, unsub, subscribe)
+        .register_subscription(
+            name,
+            notif,
+            unsub,
+            move |params, pending, ctx, mut extensions| {
+                let shutdown = extensions.remove::<crate::dispatch::native::SubscriptionShutdown>();
+                let task = subscribe(params, pending, ctx, extensions);
+                async move {
+                    // Raw jsonrpsee modules have no Qubit socket lifetime.
+                    let Some(shutdown) = shutdown else {
+                        return task.await;
+                    };
+                    let Some(receiver) = shutdown.0.upgrade() else {
+                        return SubscriptionCloseResponse::None;
+                    };
+                    let mut cancel = (*receiver).clone();
+                    tokio::select! {
+                        biased;
+                        _ = cancel.changed() => SubscriptionCloseResponse::None,
+                        response = task => response,
+                    }
+                }
+            },
+        )
         .unwrap();
     // jsonrpsee's high-level registration spawns on a Tokio runtime.
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

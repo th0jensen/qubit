@@ -24,6 +24,11 @@ use tokio_util::compat::TokioAsyncReadCompatExt;
 
 use super::Dispatch;
 
+// Only subscription tasks should delay socket teardown, not arbitrary copies of
+// request extensions retained by a handler.
+#[derive(Clone)]
+pub(crate) struct SubscriptionShutdown(pub std::sync::Weak<tokio::sync::watch::Receiver<()>>);
+
 /// Requests WebSocket shutdown when dropped, even if other server handles exist.
 /// Keep one guard in the scope that owns the Axum server. Dropping a service
 /// clone won't trigger it. Axum still controls when its listener stops accepting
@@ -144,6 +149,11 @@ pub(crate) async fn serve(
             let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
             let sink = MethodSink::new(tx);
             dispatch.subscriptions = Some((sink.clone(), BoundedSubscriptions::new(1024)));
+            let (cancel, subscriptions) = tokio::sync::watch::channel(());
+            let subscriptions = Arc::new(subscriptions);
+            dispatch
+                .extensions
+                .insert(SubscriptionShutdown(Arc::downgrade(&subscriptions)));
             let dispatch = Arc::new(dispatch);
             // Track accepted calls separately from open subscription sinks. On shutdown
             // they may still have replies to send, even after we stop reading new requests.
@@ -212,12 +222,18 @@ pub(crate) async fn serve(
                 // Keep the original receiver through socket close: ServerHandle::stopped()
                 // resolves when the last receiver drops, not when shutdown is requested.
                 let stopped = tokio::select! { _ = read => false, _ = &mut write => false, _ = stop.clone().shutdown() => true };
+                // Cancel even pre-accept context extraction before draining calls:
+                // the handshake itself may be keeping `pending` alive.
+                drop(subscriptions);
+                let _ = cancel.send(());
                 if stopped {
                     let disconnected = async { while let Some(Ok(_)) = messages.next().await {} };
                     tokio::select! { _ = disconnected => (), _ = write => () }
                 }
             }
             drop(rx);
+            // Release producer resources before the connection permit and StopHandle.
+            cancel.closed().await;
             let _ = sender.close().await;
         });
         return Ok(reply.map(|()| HttpBody::empty()));

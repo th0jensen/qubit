@@ -1,6 +1,116 @@
 use qubit::Router;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+enum End {
+    Unsubscribe,
+    Disconnect,
+    Shutdown,
+    Complete,
+}
+
+#[rstest::rstest]
+#[case::unsubscribe(false, End::Unsubscribe)]
+#[case::disconnect(false, End::Disconnect)]
+#[case::shutdown(false, End::Shutdown)]
+#[case::unsubscribe_during_setup(true, End::Unsubscribe)]
+#[case::disconnect_during_setup(true, End::Disconnect)]
+#[case::shutdown_during_setup(true, End::Shutdown)]
+#[case::complete(false, End::Complete)]
+#[timeout(std::time::Duration::from_secs(5))]
+#[tokio::test]
+async fn native_subscription_lifetime(#[case] setup: bool, #[case] end: End) {
+    use futures::{StreamExt, stream};
+    use serde_json::{Value, json};
+    use std::{sync::Arc, time::Duration};
+    use tokio::sync::{Notify, Semaphore};
+    use tokio_util::compat::TokioAsyncReadCompatExt;
+
+    #[derive(Clone)]
+    struct State {
+        permits: Arc<Semaphore>,
+        started: Arc<Notify>,
+        finish: Arc<Notify>,
+    }
+    #[qubit::handler(subscription)]
+    async fn idle(state: State, setup: bool) -> impl futures::Stream<Item = u32> {
+        let producer = state.permits.try_acquire_owned().unwrap();
+        state.started.notify_one();
+        if setup {
+            std::future::pending::<()>().await;
+        }
+        stream::iter([7]).chain(stream::once(async move {
+            let _producer = producer;
+            state.finish.notified().await;
+            9
+        }))
+    }
+
+    let state = State {
+        permits: Arc::new(Semaphore::new(1)),
+        started: Arc::new(Notify::new()),
+        finish: Arc::new(Notify::new()),
+    };
+    let (service, handle) = Router::new()
+        .handler(idle)
+        .as_rpc(state.clone())
+        .into_service();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(
+        axum::serve(listener, axum::Router::new().fallback_service(service)).into_future(),
+    );
+    let host = addr.to_string();
+    let socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut client = soketto::handshake::Client::new(socket.compat(), &host, "/");
+    client.handshake().await.unwrap();
+    let (mut tx, mut rx) = client.into_builder().finish();
+    let mut receive = async || {
+        let mut buf = vec![];
+        rx.receive_data(&mut buf).await.unwrap();
+        serde_json::from_slice::<Value>(&buf).unwrap()
+    };
+    tx.send_text(&json!({"jsonrpc":"2.0","method":"idle","params":[setup],"id":1}).to_string())
+        .await
+        .unwrap();
+    tx.flush().await.unwrap();
+    let id = receive().await["result"].as_u64().unwrap();
+    state.started.notified().await;
+    if !setup {
+        assert_eq!(receive().await["params"]["result"], 7);
+    }
+    assert_eq!(state.permits.available_permits(), 0);
+    match end {
+        End::Unsubscribe => {
+            tx.send_text(
+                &json!({"jsonrpc":"2.0","method":"idle_unsub","params":[id],"id":2}).to_string(),
+            )
+            .await
+            .unwrap();
+            tx.flush().await.unwrap();
+            assert_eq!(receive().await["result"], true);
+        }
+        End::Shutdown => {
+            server.abort();
+            handle.stop().unwrap();
+            handle.stopped().await;
+            assert_eq!(state.permits.available_permits(), 1);
+        }
+        End::Disconnect => drop((tx, rx)),
+        End::Complete => {
+            state.finish.notify_one();
+            assert_eq!(receive().await["params"]["result"], 9);
+            assert_eq!(
+                receive().await["params"]["result"],
+                json!({"close_stream":id,"count":2})
+            );
+        }
+    }
+    let _released = tokio::time::timeout(Duration::from_secs(1), state.permits.acquire())
+        .await
+        .expect("producer still holds permit")
+        .unwrap();
+}
+
 #[tokio::test]
 async fn websocket_holds_a_shared_connection_slot_until_disconnect() {
     use axum::{
