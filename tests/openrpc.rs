@@ -125,6 +125,71 @@ mod export {
     use serde_json::{Value, json};
 
     #[tokio::test]
+    async fn tagged_struct_schemas_match_each_wire_direction() {
+        #[rpc_type]
+        #[derive(Clone, Serialize, serde::Deserialize)]
+        #[serde(tag = "type", deny_unknown_fields)]
+        struct Tagged {
+            value: u64,
+        }
+        #[rpc_type]
+        #[derive(Clone, Default, Serialize, serde::Deserialize)]
+        #[serde(default, tag = "kind", rename = "wire-name")]
+        struct Permissive {
+            value: u64,
+        }
+        #[handler(query)]
+        fn echo(_ctx: (), strict: Tagged, loose: Permissive) -> (Tagged, Permissive) {
+            (strict, loose)
+        }
+        let router = handlers!(echo);
+        let doc = router.openrpc("Tags", "1").unwrap();
+        let method = &doc["methods"][0];
+        let input =
+            jsonschema::draft7::new(&json!({"components":doc["components"], "type":"array",
+            "items":[method["params"][0]["schema"],method["params"][1]["schema"]]}))
+            .unwrap();
+        let output = jsonschema::draft7::new(
+            &json!({"components":doc["components"], "allOf":[method["result"]["schema"]]}),
+        )
+        .unwrap();
+        let rpc = router.as_rpc(()).into_module();
+        for (params, valid) in [
+            (json!([{"value":1},{"value":2}]), true),
+            (json!([{"value":1},{"value":2,"kind":"ignored"}]), true),
+            (json!([{"value":1,"type":"Tagged"},{"value":2}]), false),
+        ] {
+            let request = json!({"jsonrpc":"2.0","id":1,"method":"echo","params":params});
+            let (reply, _) = rpc.raw_json_request(&request.to_string(), 1).await.unwrap();
+            let reply: Value = serde_json::from_str(reply.get()).unwrap();
+            assert_eq!(input.is_valid(&params), valid, "input: {params}");
+            if !valid {
+                assert_eq!(reply["error"]["code"], -32602);
+                continue;
+            }
+            let result = &reply["result"];
+            assert_eq!(
+                *result,
+                json!([{"type":"Tagged","value":1},{"kind":"wire-name","value":2}])
+            );
+            assert!(
+                output.is_valid(result),
+                "schema rejected response: {result}"
+            );
+            for (i, key) in [(0, "type"), (1, "kind")] {
+                let mut wrong = result.clone();
+                wrong[i].as_object_mut().unwrap().remove(key);
+                assert!(!output.is_valid(&wrong));
+                wrong[i][key] = json!("wrong");
+                assert!(!output.is_valid(&wrong));
+            }
+            let mut extra = result.clone();
+            extra[0]["extra"] = json!(42);
+            assert!(!output.is_valid(&extra));
+        }
+    }
+
+    #[tokio::test]
     async fn integer_value_bounds_match_dispatch() {
         #[rpc_type]
         #[derive(Clone, Serialize, serde::Deserialize)]

@@ -126,17 +126,38 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
         Data::Enum(data) => data.variants.iter_mut().for_each(|v| wrap(&mut v.fields)),
         Data::Union(_) => {}
     }
-    if flattened {
+    // Serde writes the struct name as an extra field but does not read it.
+    // Give only the schema derive this required, serialization-only constant.
+    let original = quote!(#item);
+    let definition = if schema
+        && let Some(tag) = serde_string(&item.attrs, "tag")
+        && let Data::Struct(data) = &mut item.data
+        && let Fields::Named(fields) = &mut data.fields
+    {
+        let value =
+            serde_string(&item.attrs, "rename").unwrap_or_else(|| item.ident.unraw().to_string());
+        // A container-level default cannot read this synthetic field from Self.
+        fields.named.push(parse_quote! {
+            #[schemars(skip_deserializing, rename = #tag, default, extend("const" = #value, "default" = #value))]
+            __qubit_struct_tag: &'static str
+        });
+        Some(quote!(#schema_derive #[::qubit::__private::restore_fields(#original)] #item))
+    } else if flattened {
+        Some(quote!(#schema_derive #original))
+    } else {
+        None
+    };
+    if let Some(definition) = definition {
         return quote! {
             #[derive(::qubit::__private::CheckTypeScriptNames, #ts_rs_path::TS)]
-            #[::qubit::__private::restore_fields(#schema_derive #item)]
+            #[::qubit::__private::restore_fields(#definition)]
             #reflected
         };
     }
     quote! {
         #[derive(::qubit::__private::CheckTypeScriptNames, #ts_rs_path::TS)]
         #schema_derive
-        #item
+        #original
     }
 }
 

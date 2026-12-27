@@ -8,7 +8,7 @@ pub fn check_typescript_names(item: TokenStream) -> TokenStream {
     macros::check_names(syn::parse_macro_input!(item as syn::DeriveInput)).into()
 }
 
-// Only the TS derive should see the metadata wrappers on flattened fields.
+// Restore the next derive's field list after TS or JsonSchema reads its own view.
 #[doc(hidden)]
 #[proc_macro_attribute]
 pub fn restore_fields(original: TokenStream, _: TokenStream) -> TokenStream {
