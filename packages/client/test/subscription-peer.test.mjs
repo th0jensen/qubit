@@ -132,6 +132,39 @@ test('an error for a previous socket resets the replacement without replaying it
   assert.deepEqual(frames, [[0, 'ready'], [1, 'save'], [2, 'fresh']]);
 });
 
+test('a string ID cannot acknowledge a numeric mutation, but a canceled call can receive its late success', { timeout: 5000 }, async t => {
+  const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(peer, 'listening');
+  const transport = ws(`http://127.0.0.1:${peer.address().port}`);
+  t.after(() => { transport.close(); for (const s of peer.clients) s.terminate(); peer.close(); });
+  const api = commonjs.build_client(transport), frames = [];
+  const [first] = await once(peer, 'connection');
+  const canceled = Promise.withResolvers();
+  first.on('message', raw => {
+    const { id, method } = JSON.parse(raw); frames.push([method, id]);
+    if (method === 'slow') canceled.resolve(id);
+    if (method === 'barrier') first.send(JSON.stringify({ jsonrpc: '2.0', id, result: 'still connected' }));
+  });
+  const save = assert.rejects(api.save.mutate(), /cannot correlate RPC reply/);
+  const controller = new AbortController();
+  const slow = assert.rejects(api.slow.query(commonjs.with_signal(controller.signal)), { name: 'AbortError' });
+  const slowID = await canceled.promise;
+  controller.abort(); await slow;
+  first.send(JSON.stringify({ jsonrpc: '2.0', id: slowID, result: 'late' }));
+  assert.equal(await api.barrier.query(), 'still connected');
+  const reconnect = once(peer, 'connection');
+  first.send(JSON.stringify({ jsonrpc: '2.0', id: '0', result: 'wrong type' }));
+  await save;
+  const fresh = api.fresh.query();
+  const [next] = await reconnect;
+  next.on('message', raw => {
+    const { id, method } = JSON.parse(raw); frames.push([method, id]);
+    next.send(JSON.stringify({ jsonrpc: '2.0', id, result: method }));
+  });
+  assert.equal(await fresh, 'fresh');
+  assert.deepEqual(frames, [['save', 0], ['slow', 1], ['barrier', 2], ['fresh', 3]]);
+});
+
 for (const malformed of ['missing error message', 'invalid JSON']) {
   test(`malformed WebSocket reply (${malformed}) cleans up sent work and recovers`, { timeout: 5000 }, async t => {
     const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });

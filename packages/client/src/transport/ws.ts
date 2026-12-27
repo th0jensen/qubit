@@ -24,9 +24,11 @@ export function ws(host: string, socket_options?: SocketOptions) {
         subscriptions.handle(message);
       } else if (message.id !== null && !queued.has(message.id) && awaiting_reply.delete(message.id)) {
         requests.resolve(message);
-      } else if (message.type === "error") {
+      } else {
         // No outstanding request on this socket matches. Never guess or replay a mutation.
-        return new Error("WebSocket disconnected: cannot correlate RPC error", { cause: message.value });
+        return new Error("WebSocket disconnected: cannot correlate RPC reply", {
+          cause: message.type === "error" ? message.value : undefined,
+        });
       }
       return undefined;
     },
