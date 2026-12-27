@@ -71,12 +71,17 @@ jobs:
       - uses: pnpm/setup@v2
         with:
           cache: true
+          runtime: ${{ matrix.dir == 'packages/svelte' && 'node@24' || '' }}
       - name: Build client package
         run: pnpm build
         working-directory: packages/client
         if: ${{ matrix.dir != 'packages/client' }}
       - run: pnpm check
         working-directory: ${{ matrix.dir }}
+      - name: Test Svelte request isolation
+        if: ${{ matrix.dir == 'packages/svelte' }}
+        run: pnpm test
+        working-directory: packages/svelte
 
   clippy:
     strategy:
