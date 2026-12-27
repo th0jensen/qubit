@@ -148,7 +148,7 @@ fn lookup(_ctx: (), page: Option<Page<String>>) -> (Option<Page<String>>, bool) 
     (page, found)
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires TypeScript and a built workspace client"]
 async fn strict_typescript_bindings() {
     #[qubit::handler(query)]
@@ -161,6 +161,16 @@ async fn strict_typescript_bindings() {
         format!("{label}:{type}")
     }
 
+    #[qubit::handler(query)]
+    fn query() -> String {
+        "query handler".into()
+    }
+
+    #[qubit::handler(query)]
+    fn constructor() -> String {
+        "constructor handler".into()
+    }
+
     #[qubit::ts]
     #[derive(serde::Serialize)]
     #[ts(rename = "Array")]
@@ -169,7 +179,17 @@ async fn strict_typescript_bindings() {
     }
 
     let router = Router::new()
-        .nest("catalog", Router::new().handler(lookup))
+        .nest(
+            "catalog",
+            Router::new()
+                .handler(lookup)
+                .handler(query)
+                .handler(constructor)
+                .nest(
+                    "mutate",
+                    Router::new().nest("subscribe", Router::new().handler(set_type)),
+                ),
+        )
         .handler(numbers)
         .handler(set_type)
         .handler(ping);
@@ -187,9 +207,13 @@ async fn strict_typescript_bindings() {
             .quote_style(qubit::ts_format::QuoteStyle::AlwaysSingle)
             .line_width(60);
     });
-    let path = format!("target/strict-bindings-{}.ts", std::process::id());
+    let path = format!("target/strict-bindings-{}.mts", std::process::id());
     std::fs::create_dir_all("target").unwrap();
     router.as_codegen().write_type(&path, backend).unwrap();
+    let (rpc, _handle) = router.as_rpc(()).into_service();
+    let app = axum::Router::new()
+        .nest_service("/rpc", rpc)
+        .nest("/plain", router.as_plain_http(()));
     let shadow = router.nest("lib", Router::new().with_type::<Shadow<u32>>());
     let rejected = shadow.as_codegen().write_type(
         &path,
@@ -205,9 +229,8 @@ async fn strict_typescript_bindings() {
             "{output}\n\
         type Actual = Awaited<ReturnType<QubitServer['numbers']['query']>>;\n\
         export const result: Actual = {result};\n\
-        export const list: number[] = result;\n\
-        declare const api: QubitServer;\n\
-        export const reply: Promise<string> = api.set_type.mutate(7, 'book');\n"
+        export const list: number[] = result;\n{}",
+            include_str!("path-consumer.ts.inc")
         ),
     )
     .unwrap();
@@ -215,7 +238,6 @@ async fn strict_typescript_bindings() {
         .args([
             "packages/client/node_modules/typescript/bin/tsc",
             "--strict",
-            "--noEmit",
             "--noUnusedLocals",
             "--module",
             "esnext",
@@ -227,8 +249,22 @@ async fn strict_typescript_bindings() {
         ])
         .status()
         .unwrap();
-    std::fs::remove_file(path).unwrap();
     assert!(status.success(), "{output}");
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let host = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let consumer = std::path::Path::new(&path).with_extension("mjs");
+    let status = std::process::Command::new("node")
+        .arg(&consumer)
+        .arg(format!("http://{host}"))
+        .status()
+        .unwrap();
+    server.abort();
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(consumer).unwrap();
+    assert!(status.success());
     assert_eq!(
         rejected.unwrap_err().kind(),
         std::io::ErrorKind::InvalidInput
