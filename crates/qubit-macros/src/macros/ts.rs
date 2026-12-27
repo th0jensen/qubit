@@ -135,13 +135,11 @@ fn optional_fields(fields: &mut Fields, schema: bool) {
 pub fn check_names(input: DeriveInput) -> TokenStream {
     let mut check = BindingCheck::default();
     check.visit_derive_input(&input);
-    check
-        .0
-        .map_or_else(TokenStream::new, |err| err.into_compile_error())
+    check.0.into_iter().map(Error::into_compile_error).collect()
 }
 
 #[derive(Default)]
-struct BindingCheck(Option<Error>);
+struct BindingCheck(Vec<Error>);
 
 impl<'ast> Visit<'ast> for BindingCheck {
     fn visit_field(&mut self, field: &'ast syn::Field) {
@@ -151,12 +149,13 @@ impl<'ast> Visit<'ast> for BindingCheck {
             "bool", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128",
             "isize",
         ];
-        if options(&field.attrs, "serde").any(|m| m.path().is_ident("flatten"))
-            && !options(&field.attrs, "serde").any(|m| {
-                ["with", "deserialize_with", "skip", "skip_deserializing"]
-                    .iter()
-                    .any(|name| m.path().is_ident(name))
-            })
+        let serde = options(&field.attrs, "serde").collect::<Vec<_>>();
+        let has = |name: &str| serde.iter().any(|m| m.path().is_ident(name));
+        if has("flatten")
+            && !has("with")
+            && !has("deserialize_with")
+            && !has("skip")
+            && !has("skip_deserializing")
             && let syn::Type::Path(map) = &field.ty
             && let Some(map) = map.path.segments.last()
             && (map.ident == "BTreeMap" || map.ident == "HashMap")
@@ -165,24 +164,38 @@ impl<'ast> Visit<'ast> for BindingCheck {
             && let Some(key) = key.path.segments.last()
             && NON_STRING_KEYS.iter().any(|name| key.ident == *name)
         {
-            self.0 = Some(Error::new_spanned(
+            self.0.push(Error::new_spanned(
                 key,
                 "Serde passes flattened map keys as strings; remove #[serde(flatten)] to nest this map or use String keys",
             ));
         }
-        if field.ident.is_some()
-            && skips_none(&field.attrs)
-            && !has_ts_option(&field.attrs, &["optional"])
+        // A conditional output needs an optional input too. ts-rs handles
+        // default + skip_serializing_if; Option::is_none is handled above.
+        if let Some(skip) = serde
+            .iter()
+            .find(|m| m.path().is_ident("skip_serializing_if"))
         {
-            self.0 = Some(Error::new_spanned(
-                field,
-                "Qubit cannot infer omission after attribute expansion; put #[serde(skip_serializing_if = \"Option::is_none\")] directly on the field or add #[ts(optional)] under the same condition",
-            ));
+            let message = if field.ident.is_none() || has("flatten") {
+                Some(
+                    "Qubit can only model conditional omission on named, non-flattened fields; use a named response field instead",
+                )
+            } else if skips_none(&field.attrs) {
+                (!has_ts_option(&field.attrs, &["optional"])).then_some(
+                    "Qubit cannot infer omission after attribute expansion; put #[serde(skip_serializing_if = \"Option::is_none\")] directly on the field or add #[ts(optional)] under the same condition",
+                )
+            } else {
+                (!has("default")).then_some(
+                    "skip_serializing_if can omit a field required on input; use separate request and response types, or add #[serde(default)] if missing input is valid",
+                )
+            };
+            if let Some(message) = message {
+                self.0.push(Error::new_spanned(skip, message));
+            }
         }
         syn::visit::visit_field(self, field);
     }
 
-    // ts-rs has one declaration per Rust type and ignores directional renames.
+    // ts-rs has one declaration per Rust type for both directions.
     fn visit_attribute(&mut self, attr: &'ast Attribute) {
         if !attr.path().is_ident("serde") {
             return;
@@ -192,12 +205,19 @@ impl<'ast> Visit<'ast> for BindingCheck {
             return;
         };
         for option in options {
-            if let Meta::List(list) = option
+            if option.path().is_ident("skip_serializing")
+                || option.path().is_ident("skip_deserializing")
+            {
+                self.0.push(Error::new_spanned(
+                    option,
+                    "Qubit cannot represent a one-way Serde skip in a shared TypeScript type; use separate request and response types or #[serde(skip)] to omit it in both directions",
+                ));
+            } else if let Meta::List(list) = option
                 && ["rename", "rename_all", "rename_all_fields"]
                     .iter()
                     .any(|name| list.path.is_ident(name))
             {
-                self.0 = Some(Error::new_spanned(
+                self.0.push(Error::new_spanned(
                     list,
                     "directional serde renames are not supported in Qubit TypeScript bindings; use separate request and response types with ordinary serde renames",
                 ));

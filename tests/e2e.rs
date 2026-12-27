@@ -53,6 +53,33 @@ fn memo(_ctx: (), item: Memo) -> Memo {
     item
 }
 
+#[qubit::rpc_type]
+#[derive(serde::Deserialize)]
+struct EntryRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+    secret: String,
+    items: Vec<u32>,
+}
+
+#[qubit::rpc_type]
+#[derive(Clone, serde::Serialize)]
+struct EntryReply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    items: Vec<u32>,
+}
+
+#[qubit::handler(mutation)]
+fn entry(_ctx: (), input: EntryRequest) -> EntryReply {
+    assert_eq!(input.secret, "key");
+    EntryReply {
+        note: input.note,
+        items: input.items,
+    }
+}
+
 #[tokio::test]
 async fn serde_wire_shapes() {
     use axum::{
@@ -74,7 +101,7 @@ async fn serde_wire_shapes() {
         WRITES.fetch_add(1, SeqCst);
         id
     }
-    let router = qubit::handlers!(save_id, memo, wrap, metrics);
+    let router = qubit::handlers!(save_id, memo, wrap, metrics, entry);
     let bindings = router
         .as_codegen()
         .generate_type(TypeScript::new())
@@ -82,6 +109,19 @@ async fn serde_wire_shapes() {
     assert!(bindings.contains("type Wrapper<T> = T"), "{bindings}");
     let plain = router.as_plain_http(());
     let rpc = router.as_rpc(()).into_module();
+    for (request, reply) in [
+        (json!({"secret":"key", "items":[]}), json!({})),
+        (
+            json!({"secret":"key", "items":[7], "note":"ok"}),
+            json!({"items":[7], "note":"ok"}),
+        ),
+    ] {
+        let result: Value = rpc.call("entry", [request]).await.unwrap();
+        assert_eq!(result, reply);
+    }
+    for invalid in [json!({"secret":"key"}), json!({"items":[]})] {
+        assert!(rpc.call::<_, Value>("entry", [invalid]).await.is_err());
+    }
     for (method, value, tagged) in [
         ("save_id", json!(7), json!("i7")),
         ("save_id", json!(u64::MAX), json!("i18446744073709551615")),
@@ -138,6 +178,13 @@ async fn serde_wire_shapes() {
             }
         }
         let schemas = &doc["components"]["schemas"];
+        let request = &schemas["InputEntryRequest"];
+        assert_eq!(request["required"], json!(["secret", "items"]));
+        let reply = &schemas["OutputEntryReply"];
+        assert!(reply.get("required").is_none());
+        assert!(reply["properties"].get("secret").is_none());
+        assert_eq!(reply["properties"]["items"]["type"], "array");
+        assert_eq!(reply["properties"]["note"]["type"], "string");
         let input = &schemas["InputMemo"];
         assert!(input.get("required").is_none());
         assert_eq!(
@@ -1153,6 +1200,7 @@ async fn strict_typescript_bindings() {
         .handler(save_id)
         .handler(metrics)
         .handler(memo)
+        .handler(entry)
         .handler(flags)
         .handler(ledger)
         .handler(positions)

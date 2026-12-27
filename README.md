@@ -381,6 +381,14 @@ generates `note?: string`. Omit the field for `None`. OpenRPC also accepts `null
 on input, but replies leave the field out. Without the skip attribute, the binding
 stays `note: string | null`.
 
+For other predicates, pair `skip_serializing_if` with a field-level `default`
+when callers can omit the field. For example, `#[serde(default, skip_serializing_if = "Vec::is_empty")]`
+on `items: Vec<u32>` generates `items?: Array<number>`. Read `reply.items?.length ?? 0`.
+If requests require `items`, keep it required on the request type and put the
+attributes only on the reply type. Likewise, keep a request-only `secret` off
+the reply type entirely. Qubit's derives reject `skip_serializing` and
+`skip_deserializing`; use `#[serde(skip)]` to omit a field in both directions.
+
 TypeScript has one declaration per Rust type. If a request accepts `inputCount`
 and its reply emits `totalCount`, use separate item types with ordinary serde
 renames, as the inventory example does. The envelope can stay generic:
