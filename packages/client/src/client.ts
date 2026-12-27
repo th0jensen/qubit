@@ -58,9 +58,17 @@ type RpcValue<T, Sizes extends boolean = false> = T extends bigint
     ? true extends Sizes
       ? T | bigint
       : T
-    : T extends object
-      ? { [K in keyof T]: RpcValue<T[K], Sizes> }
-      : T;
+    : T extends (infer Item)[]
+      ? Item[] extends T
+        ? RpcValue<Item, Sizes>[]
+        : RpcFields<T, Sizes>
+      : T extends object
+        ? RpcFields<T, Sizes>
+        : T;
+
+// Map tuples positionally, but defer ordinary array elements above. Mapping
+// JsonValue[] as a tuple eagerly expands its recursive union in TypeScript.
+type RpcFields<T, Sizes extends boolean> = { [K in keyof T]: RpcValue<T[K], Sizes> };
 
 type RpcServer<T> = T extends Query<infer A, infer R, infer S>
   ? Query<RpcValue<A>, RpcValue<R, S>>
