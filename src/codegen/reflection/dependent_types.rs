@@ -17,8 +17,8 @@ pub struct DependentTypes {
     pub definitions: BTreeMap<TypeId, (CodegenType, String, &'static str)>,
     /// Global TypeScript helpers referenced by ts-rs, not declarations to export.
     pub builtins: BTreeSet<&'static str>,
-    /// Concrete forms let TypeScript validate keys hidden by a generic declaration.
-    pub concrete_maps: Vec<fn() -> String>,
+    /// Resolve both generic map declarations and generic aliases used as keys.
+    pub concrete_types: Vec<fn() -> (String, String)>,
 }
 
 impl DependentTypes {
@@ -28,7 +28,7 @@ impl DependentTypes {
             visited_types: BTreeSet::new(),
             definitions: BTreeMap::new(),
             builtins: BTreeSet::new(),
-            concrete_maps: Vec::new(),
+            concrete_types: Vec::new(),
         }
     }
 }
@@ -79,24 +79,23 @@ impl TypeVisitor for DependentTypes {
                 // Vec, its ts-rs aliases, and fixed arrays above the tuple limit.
                 self.builtins.insert("Array");
             }
-
-            // Process dependent types
-            T::visit_dependencies(self);
         }
 
         if visit_generics {
             self.visited_types.insert(type_id);
 
-            if type_id != type_id_no_generics
-                && self
-                    .definitions
-                    .get(&type_id_no_generics)
-                    .is_some_and(|(_, body, _)| body.contains(MAP_PREFIX))
-            {
-                self.concrete_maps.push(|| T::inline(&Config::default()));
+            let concrete = type_id != type_id_no_generics && T::output_path().is_some();
+            if concrete {
+                self.concrete_types.push(|| {
+                    let cfg = Config::default();
+                    (T::name(&cfg), T::inline(&cfg))
+                });
             }
-
-            // Process all generic typGes.
+            // Index<T> can contain Key<T>. Its declaration is shared, but
+            // each instantiation has a different concrete field dependency.
+            if visit_dependencies || concrete {
+                T::visit_dependencies(self);
+            }
             T::visit_generics(self);
         }
     }

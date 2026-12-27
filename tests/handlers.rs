@@ -511,11 +511,29 @@ fn incompatible_flattened_map_leaves_bindings_intact() {
         .generate_type(TypeScript::new())
         .unwrap_err();
     assert!(error.to_string().contains("a,b:c"), "{error}");
+
+    #[qubit::ts]
+    #[derive(serde::Serialize)]
+    struct Generic<T> {
+        name: String,
+        #[serde(flatten)]
+        values: BTreeMap<String, T>,
+    }
+    let valid = Router::<()>::new()
+        .as_codegen()
+        .with_type::<Generic<String>>();
+    valid.generate_type(TypeScript::new()).unwrap();
+    let error = valid
+        .with_type::<Generic<u32>>()
+        .generate_type(TypeScript::new())
+        .unwrap_err();
+    assert!(error.to_string().contains("Generic<number>"), "{error}");
 }
 
 #[test]
 fn unsupported_map_keys_leave_bindings_intact() {
-    #[derive(Clone, serde::Serialize, ts_rs::TS)]
+    use std::collections::BTreeMap;
+    #[derive(Clone, serde::Serialize, ts_rs::TS, PartialEq, Eq, PartialOrd, Ord)]
     struct Composite {
         id: u64,
     }
@@ -546,6 +564,49 @@ fn unsupported_map_keys_leave_bindings_intact() {
         .generate_type(TypeScript::new())
         .unwrap_err();
     assert!(error.to_string().contains("map key `Composite`"), "{error}");
+
+    #[derive(Clone, serde::Serialize, ts_rs::TS, PartialEq, Eq, PartialOrd, Ord)]
+    struct Key<K>(K);
+    #[handler(query)]
+    fn wrapped() -> BTreeMap<Key<Composite>, String> {
+        BTreeMap::from([(Key(Composite { id: 7 }), "label".into())])
+    }
+    assert!(serde_json::to_string(&wrapped()).is_err());
+    #[derive(serde::Serialize, ts_rs::TS)]
+    struct WrappedIndex<K>(BTreeMap<Key<K>, String>);
+    for codegen in [
+        Router::<()>::new().handler(wrapped).as_codegen(),
+        Router::<()>::new()
+            .as_codegen()
+            .with_type::<WrappedIndex<String>>()
+            .with_type::<WrappedIndex<Composite>>(),
+    ] {
+        let error = codegen.generate_type(TypeScript::new()).unwrap_err();
+        assert!(
+            error.to_string().contains("map key `Key<Composite>`"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn unescaped_ts_rs_properties_leave_bindings_intact() {
+    #[derive(serde::Serialize, ts_rs::TS)]
+    struct Raw {
+        #[serde(rename = "abc\"xyz")]
+        field: String,
+    }
+    let path = std::env::temp_dir().join(format!("qubit-quote-{}.ts", std::process::id()));
+    std::fs::write(&path, "previous bindings").unwrap();
+    let result = Router::<()>::new()
+        .with_type::<Raw>()
+        .as_codegen()
+        .write_type(&path, TypeScript::new());
+    let contents = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(contents, "previous bindings");
+    let error = result.unwrap_err();
+    assert!(error.to_string().contains("quote"), "{error}");
 }
 
 #[test]

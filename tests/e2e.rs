@@ -1147,6 +1147,36 @@ fn strict_map_bindings() {
     #[derive(serde::Serialize, ts_rs::TS)]
     struct Named(BTreeMap<K, String>);
 
+    #[qubit::rpc_type]
+    #[derive(Clone, serde::Deserialize, serde::Serialize)]
+    struct Generic<T> {
+        name: String,
+        #[serde(flatten)]
+        values: BTreeMap<String, T>,
+    }
+    #[qubit::ts]
+    #[derive(Clone, serde::Deserialize, serde::Serialize)]
+    struct Quoted {
+        #[serde(rename = "abc\"xyz")]
+        title: String,
+        #[serde(rename = "path\\key")]
+        path: String,
+    }
+    #[qubit::ts]
+    #[derive(Clone, serde::Serialize)]
+    struct Key<T>(T);
+    #[qubit::handler(query)]
+    fn properties(_ctx: (), input: Generic<String>, quoted: Quoted) -> (Generic<String>, Quoted) {
+        (input, quoted)
+    }
+    #[qubit::ts]
+    #[derive(serde::Serialize)]
+    struct ScalarKeys {
+        text: BTreeMap<Key<String>, String>,
+        wide: BTreeMap<Key<u64>, String>,
+        flags: BTreeMap<Key<bool>, String>,
+    }
+
     #[derive(Clone, serde::Serialize, ts_rs::TS)]
     struct Flag(bool);
     #[derive(Clone, serde::Deserialize, serde::Serialize, ts_rs::TS)]
@@ -1195,8 +1225,10 @@ fn strict_map_bindings() {
 
     let router = Router::<()>::new()
         .handler(labels)
+        .handler(properties)
         .handler(totals)
         .handler(flags)
+        .with_type::<ScalarKeys>()
         .with_type::<Sparse>();
     let path = format!("target/map-scope-{}.mts", std::process::id());
     std::fs::create_dir_all("target").unwrap();
@@ -1218,6 +1250,22 @@ fn strict_map_bindings() {
             import { build_client, http, plain_http } from "../packages/client/dist/index.js";
             const rpc = build_client<QubitServer>(http("/rpc"));
             const plain = build_client<QubitServer>(plain_http("/plain"));
+            const quoted = { 'abc"xyz': 'title', 'path\\key': 'value' };
+            const [record, fields] = await rpc.properties.query({ name: 'n', extra: 'v' }, quoted);
+            record.name.toUpperCase();
+            record.extra?.toUpperCase();
+            fields['abc"xyz'].toUpperCase();
+            fields['path\\key'].toUpperCase();
+            // @ts-expect-error The concrete flattened map requires string values.
+            await rpc.properties.query({ name: 'n', extra: 1 }, quoted);
+            // @ts-expect-error The quote is part of the wire name.
+            fields.abcxyz;
+            const scalar: ScalarKeys = { text: { abc: 'a' }, wide: { '18446744073709551615': 'b' }, flags: { true: 'yes' } };
+            scalar.text.abc?.toUpperCase();
+            scalar.wide['18446744073709551615']?.toUpperCase();
+            scalar.flags.false?.toUpperCase();
+            // @ts-expect-error A wrapped boolean is still a finite key.
+            scalar.flags.other;
             const args = [{ count: 1n, extra: 2n }, { total: 3n }, { name: "n", values: { n: 4n } }] as const;
             export const total: number | bigint | undefined = (await rpc.totals.mutate(...args)).extra;
             export const exact: bigint = (await plain.totals.mutate(...args)).count;

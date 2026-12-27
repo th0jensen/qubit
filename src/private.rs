@@ -44,6 +44,12 @@ impl<T: ts_rs::TS + ?Sized, const B: bool> ts_rs::TS for Inline<T, B> {
     }
 
     fn inline_flattened(cfg: &ts_rs::Config) -> String {
+        // ts-rs inlines both map arguments, but declaration parameters like
+        // `T` only have a name. Keep references and visit them below.
+        let name = T::name(cfg);
+        if name.starts_with(crate::codegen::MAP_PREFIX) {
+            return format!("({name})");
+        }
         T::inline_flattened(cfg)
     }
 
@@ -56,6 +62,9 @@ impl<T: ts_rs::TS + ?Sized, const B: bool> ts_rs::TS for Inline<T, B> {
         T::visit_dependencies(visitor);
         if B {
             visitor.visit::<Buffered<T, true>>();
+            if T::name(&ts_rs::Config::default()).starts_with(crate::codegen::MAP_PREFIX) {
+                T::visit_generics(visitor);
+            }
         }
         let mut numbers = InlineNumbers(visitor);
         numbers.visit::<T>();

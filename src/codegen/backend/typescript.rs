@@ -155,8 +155,28 @@ impl<W: Write> Backend<W> for TypeScript {
                 register(import, import_source.as_str())?;
             }
         }
-        for (name, _, source) in codegen.dependent_types.definitions.values() {
+        for (name, body, source) in codegen.dependent_types.definitions.values() {
             register(name.identifier(), *source)?;
+            // A bare ts-rs derive can emit `"abc"xyz"` for a Serde rename.
+            // Reject it before writing even when the formatter is disabled.
+            let mut chars = code_chars(body).peekable();
+            while let Some((start, ch)) = chars.next() {
+                if ch == '"' {
+                    let end = chars.peek().map_or(body.len(), |&(i, _)| i);
+                    if !body[start + 1..end].ends_with('"')
+                        || chars.peek().is_some_and(|&(_, c)| {
+                            c.is_alphanumeric() || matches!(c, '"' | '_' | '$')
+                        })
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!(
+                                "unescaped quote in TypeScript type `{name}`; use #[qubit::ts] or escape the property name with #[ts(rename = ...)]"
+                            ),
+                        ));
+                    }
+                }
+            }
         }
         validate_paths(&codegen.tree, &mut Vec::new())
     }
@@ -171,16 +191,27 @@ impl<W: Write> Backend<W> for TypeScript {
         let source = String::from_utf8(bytes).map_err(std::io::Error::other)?;
         let types = &codegen.dependent_types;
         let source = if source.contains(MAP_PREFIX) {
+            let concrete: Vec<_> = types
+                .concrete_types
+                .iter()
+                .map(|resolve| resolve())
+                .collect();
             let aliases = types
                 .definitions
                 .values()
+                .filter(|(name, _, _)| !name.to_string().contains('<'))
                 .map(|(name, body, _)| (name.identifier(), body.as_str()))
+                .chain(
+                    concrete
+                        .iter()
+                        .map(|(name, body)| (name.as_str(), body.as_str())),
+                )
                 .collect::<BTreeMap<_, _>>();
             for (&name, &body) in &aliases {
                 validate_flattened_maps(name, body, &aliases)?;
             }
-            for concrete in &types.concrete_maps {
-                map_keys(&concrete(), &aliases)?;
+            for (_, body) in &concrete {
+                map_keys(body, &aliases)?;
             }
             map_keys(&source, &aliases)?.unwrap_or(source)
         } else {
@@ -337,7 +368,10 @@ fn map_keys(source: &str, aliases: &BTreeMap<&str, &str>) -> io::Result<Option<S
         }
         let mut ty = key;
         // Only the original reference is local. An alias body resolves globally.
-        if !parameters.split(',').any(|param| param.trim() == key) {
+        if !parameters.split(',').any(|param| {
+            let param = param.trim();
+            !param.is_empty() && key.split(['<', '>', ',', ' ']).any(|part| part == param)
+        }) {
             for _ in 0..aliases.len() {
                 let Some(&body) = aliases.get(ty) else { break };
                 ty = body;

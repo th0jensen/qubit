@@ -172,6 +172,18 @@ fn prepare_fields(fields: &mut Fields, schema: bool, buffered: bool) {
         return;
     };
     for field in &mut fields.named {
+        // ts-rs adds double quotes around non-identifiers but does not escape
+        // their contents. Override only its spelling, not Serde's wire name.
+        let rename = options(&field.attrs, "serde").find(|m| m.path().is_ident("rename"));
+        if !has_ts_option(&field.attrs, &["rename", "skip"])
+            && let Some(Meta::NameValue(rename)) = rename
+            && let syn::Expr::Lit(expr) = rename.value
+            && let syn::Lit::Str(name) = expr.lit
+            && name.value().contains(['"', '\\', '\n', '\r'])
+        {
+            let escaped = name.value().escape_debug().to_string();
+            field.attrs.push(parse_quote!(#[ts(rename = #escaped)]));
+        }
         if !skips_none(&field.attrs) {
             continue;
         }
