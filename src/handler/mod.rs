@@ -375,7 +375,6 @@ fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
                 let mut stream = pin!(into_future(call()).await);
                 while let Some(item) = stream.next().await {
                     let item = serde_json::value::to_raw_value(&item.transform());
-                    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
                     let Ok(item) = item else {
                         // Report only the public error, never the serializer's private cause.
                         return SubscriptionMessage::from(
@@ -387,8 +386,6 @@ fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
                             .unwrap(),
                         );
                     };
-                    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-                    let item = item.unwrap();
                     if sink.send(item).await.is_err() {
                         break;
                     }

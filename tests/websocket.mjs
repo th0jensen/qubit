@@ -25,7 +25,7 @@ test("native RPC normalizes only omitted params before running a mutation", asyn
   }
 });
 
-test("rejecting a subscription preserves its RPC error and keeps the socket usable", async (t) => {
+test("subscription rejection and serialization failure each report one error and keep the socket usable", async (t) => {
   let connections = 0;
   const replies = [];
   class ObservedSocket extends WebSocket {
@@ -55,6 +55,24 @@ test("rejecting a subscription preserves its RPC error and keeps the socket usab
   assert.equal(error.cause.code, -32602);
   assert.deepEqual(error.cause, replies.at(-1).error);
   cancel();
+
+  const start = replies.length;
+  const events = [];
+  await new Promise((resolve) => {
+    api.readings.subscribe({
+      on_data: (item) => events.push(item),
+      on_error: (err) => { events.push(err.cause); resolve(); },
+      on_end: () => { events.push("end"); resolve(); },
+    });
+  });
+  const id = replies[start].result;
+  // Fence the stream frames and confirm the failed subscription was removed.
+  assert.equal(await api.readings_unsub.query(id), false);
+  const failure = { code: -32603, message: "Internal error" };
+  assert.deepEqual(events, [7, failure]);
+  assert.deepEqual(replies.slice(start + 1, -1).map((frame) => frame.params.result), [
+    7, { close_stream: id, count: 1, error: failure },
+  ]);
 
   const items = [];
   const completed = Promise.withResolvers();

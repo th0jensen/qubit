@@ -326,12 +326,30 @@ fn sequence(_ctx: (), start: i32) -> impl futures::Stream<Item = i32> {
     futures::stream::iter([start, start - 1])
 }
 
+#[derive(Clone, qubit::ts_rs::TS)]
+struct Reading(u8);
+
+impl serde::Serialize for Reading {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.0 == 0 {
+            return Err(serde::ser::Error::custom("private sensor failure"));
+        }
+        serializer.serialize_u8(self.0)
+    }
+}
+
+#[qubit::handler(subscription)]
+fn readings(_ctx: ()) -> impl futures::Stream<Item = Reading> {
+    futures::stream::iter([Reading(7), Reading(0), Reading(9)])
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Node.js 24+ and a built workspace client; see CONTRIBUTING.md"]
 async fn websocket_client() {
     let (service, _handle) = Router::new()
         .handler(increment)
         .handler(sequence)
+        .handler(readings)
         .handler(subtract)
         .as_rpc(())
         .into_service();
