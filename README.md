@@ -127,6 +127,20 @@ For zero arguments, omit `params` or send `[]`. Explicit `null` is invalid.
 Notifications have no reply (HTTP 204). The native service limits requests and
 batch replies to 10 MiB. An oversized batch reply does **not** cancel later writes.
 
+## Plain HTTP in this checkout
+
+Mount `axum::Router::new().nest("/plain", router.as_plain_http(ctx))` and use
+`build_client<QubitServer>(plain_http("/plain"))` with the same bindings.
+Mount RPC separately for subscriptions. For `api.catalog.lookup.query("tea")`,
+send `GET /plain/catalog/lookup?args=%5B%22tea%22%5D`. The `args` parameter is one
+URL-encoded JSON array. Omit it for zero arguments. Dots in names also map to slashes.
+
+Mutations use POST with `Content-Type: application/json` and a positional JSON array
+as the body, including `[]` for zero arguments. Success returns the JSON value directly.
+Invalid arguments return 400 with `code` and `message`. Wrong verbs return 405 with `Allow`.
+Pass `with_signal(controller.signal)` last to cancel a call. Cancellation cannot undo a write.
+The client uses JavaScript's JSON number precision. Avoid integers outside the safe range.
+
 ## Examples
 
 Checkout all the examples in the [`examples`](./examples) directory.

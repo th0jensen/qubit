@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
-import { build_client, ws } from '../dist/index.js';
+import { build_client, plain_http, ws } from '../dist/index.js';
 
 const timeout = setTimeout(() => { throw new Error('Native round trip timed out'); }, 10000);
 const sockets = [], requests = [], frames = [];
@@ -31,6 +31,15 @@ async function subscribe(method, ...args) {
 }
 
 try {
+  const base = process.argv[2].replace(/^ws:/, 'http:') + '/plain';
+  const plain = build_client(plain_http(`${base}/?tenant=2&args=stale#client`));
+  assert.equal(await plain.empty.query(), null);
+  assert.equal(await plain.catalog['item.lookup'].query('a+b & #茶'), 'a+b & #茶');
+  assert.equal(await plain.catalog.subtract.mutate(11, 3), 8);
+  await assert.rejects(plain.catalog.subtract.mutate(5), { code: -32602, message: 'Invalid params' });
+  await assert.rejects(plain.catalog.subtract.query(11, 3), /405/);
+  await assert.rejects(plain.events.query(7), { code: -32601 });
+
   await subscribe('events', 'private');
   await subscribe('empty'); // A null unary result is not a subscription ID.
   await subscribe('events', 7);

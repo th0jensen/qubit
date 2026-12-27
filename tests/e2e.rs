@@ -362,13 +362,23 @@ async fn native_client_lifecycle() {
     #[qubit::handler(query)]
     fn empty() {}
 
-    let (service, handle) = Router::new()
+    #[qubit::handler(query, name = "item.lookup")]
+    fn lookup(_ctx: (), name: String) -> String {
+        name
+    }
+    #[qubit::handler(mutation)]
+    async fn subtract(_ctx: (), a: i32, b: i32) -> i32 {
+        a - b
+    }
+    let router = Router::new()
         .handler(events)
         .handler(empty)
-        .as_rpc(())
-        .into_service();
+        .nest("catalog", Router::new().handler(lookup).handler(subtract));
+    let (service, handle) = router.as_rpc(()).into_service();
     let _guard = qubit::ShutdownGuard::new(handle);
-    let app = axum::Router::new().fallback_service(service);
+    let app = axum::Router::new()
+        .nest("/plain", router.as_plain_http(()))
+        .fallback_service(service);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(axum::serve(listener, app).into_future());

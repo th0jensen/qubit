@@ -1,5 +1,5 @@
 import type { Transport } from ".";
-import { type RpcResponse, parse_response } from "../jsonrpc";
+import { type RpcResponse, encode_request, parse_response } from "../jsonrpc";
 import { type SocketOptions, create_socket, create_subscription_manager } from "../util";
 
 const capacity = 1024;
@@ -50,7 +50,7 @@ export function ws(host: string, socket_options?: SocketOptions) {
     signal?.throwIfAborted();
     // Different clients sharing this transport may use the same request ID.
     const wire = next_id++;
-    const data = JSON.stringify({ ...payload, id: wire, "x-qubit-stream": on_ack ? 2 : undefined });
+    const data = encode_request({ ...payload, id: wire, "x-qubit-stream": on_ack ? 2 : undefined });
     if (closed) throw closed;
     signal?.throwIfAborted();
     if (pending.size + cancelled.size >= capacity) throw new Error("WebSocket request capacity exhausted");
