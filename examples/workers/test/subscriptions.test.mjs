@@ -22,7 +22,7 @@ test("Worker acknowledges before sending and never recycles a socket's subscript
   await once(socket, "open");
   const next = async () => JSON.parse((await messages.next()).value[0].data);
   // Reuse the request ID deliberately. It must not determine the stream ID.
-  const call = (method, ...params) => ({ jsonrpc: "2.0", id: 42, method, params });
+  const call = (method, ...params) => ({ jsonrpc: "2.0", id: -42, method, params });
   const send = (message) => socket.send(JSON.stringify(message));
   send([call("watch"), { ...call("countdown", 0), id: 43 }]);
   const batch = await next();
@@ -33,7 +33,7 @@ test("Worker acknowledges before sending and never recycles a socket's subscript
 
   send(call("watch"));
   const first = await next();
-  assert.equal(first.id, 42);
+  assert.equal(first.id, -42);
   assert.ok(Number.isSafeInteger(first.result));
   assert.deepEqual((await next()).params, { subscription: first.result, result: 1 });
   // Both connections may use the same number. Retiring one must leave the other live.
@@ -47,7 +47,7 @@ test("Worker acknowledges before sending and never recycles a socket's subscript
   for (const start of [80, 0]) {
     send(call("countdown", start));
     const { id, result: subscription } = await next();
-    assert.equal(id, 42);
+    assert.equal(id, -42);
     assert.ok(Number.isSafeInteger(subscription) && subscription > previous);
     for (let result = start; result >= 0; result--) {
       assert.deepEqual((await next()).params, { subscription, result });

@@ -115,7 +115,7 @@ test("immediate subscriptions acknowledge once before items, including in a batc
   t.after(() => socket.close());
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
   const frames = [];
-  const call = { jsonrpc: "2.0", id: 1, method: "sequence", params: [7] };
+  const call = { jsonrpc: "2.0", id: -1, method: "sequence", params: [7] };
   const fence = { jsonrpc: "2.0", id: 3, method: "subtract", params: [9, 2] };
   let lastId = 0;
   for (const batch of [false, true, false]) {
@@ -127,7 +127,7 @@ test("immediate subscriptions acknowledge once before items, including in a batc
       frames.push(frame);
       if (frame.params?.result?.close_stream !== undefined) socket.send(JSON.stringify(fence));
     };
-    socket.send(JSON.stringify(batch ? [call, { ...call, id: 2, params: ["bad"] }] : call));
+    socket.send(JSON.stringify(batch ? [call, { ...call, id: -2, params: ["bad"] }] : call));
     await done.promise;
     const [ack, ...items] = frames;
     assert.equal(Array.isArray(ack), batch, JSON.stringify(frames));
@@ -135,7 +135,7 @@ test("immediate subscriptions acknowledge once before items, including in a batc
     assert.equal(accepted.id, call.id);
     if (batch) {
       assert.equal(ack.length, 2);
-      assert.equal(ack[1].id, 2);
+      assert.equal(ack[1].id, -2);
       assert.equal(ack[1].error.code, -32602);
     }
     const id = accepted.result;

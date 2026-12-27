@@ -10,7 +10,7 @@ use jsonrpsee::{
 };
 use wasm_bindgen_futures::spawn_local;
 
-use crate::dispatch::Dispatch;
+use crate::dispatch::{Dispatch, Reply};
 
 /// Worker WebSocket methods shared across connections in one isolate.
 pub struct SocketRpc(pub(crate) Methods);
@@ -63,24 +63,16 @@ impl WorkerSocket {
         spawn_local(async move {
             let (sink, _) = dispatch.subscriptions.as_ref().unwrap();
             let handle = async {
+                let error = |code| Some(Reply::new(MethodResponse::error(Id::Null, code), None));
                 let reply = match serde_json::from_str::<crate::dispatch::Call>(&input) {
                     Ok(call) if input.trim_start().starts_with('{') && call.id.is_some() => {
-                        dispatch.call(call).await
+                        dispatch.request(call, false, false).await
                     }
-                    Err(e) if !e.is_data() => {
-                        MethodResponse::error(Id::Null, ErrorCode::ParseError)
-                    }
-                    _ => MethodResponse::error(Id::Null, ErrorCode::InvalidRequest),
+                    Err(e) if !e.is_data() => error(ErrorCode::ParseError),
+                    _ => error(ErrorCode::InvalidRequest),
                 };
-                // PendingSubscriptionSink sends its own acceptance or rejection.
-                if reply.is_method_call() {
-                    let success = reply.is_success();
-                    let (json, notify, _) = reply.into_parts();
-                    if sink.send(json).await.is_ok()
-                        && let Some(n) = notify
-                    {
-                        n.notify(success);
-                    }
+                if let Some(reply) = reply {
+                    reply.send(sink).await;
                 }
             };
             select(pin!(sink.closed()), pin!(handle)).await;

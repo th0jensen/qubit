@@ -24,7 +24,7 @@ test("Worker HTTP executes notifications once and replies only to calls and inva
   assert.equal(rejected.id, "write");
   assert.equal(rejected.error?.code, -32601);
   for (const encode of [false, true]) {
-    for (const id of ["100%", "a%2Fb", "a+b & input=שלום"]) {
+    for (const id of [-1, "-1", "100%", "a%2Fb", "a+b & input=שלום"]) {
       const res = await get({ ...read, id }, encode);
       assert.equal(res.status, 200);
       assert.deepEqual(await res.json(), { jsonrpc: "2.0", id, result: 42 });
@@ -32,8 +32,8 @@ test("Worker HTTP executes notifications once and replies only to calls and inva
     // Literal percent signs must reach parameter validation, not fail URL decoding.
     const invalid = await get({ ...read, params: ["100%", 9] }, encode);
     assert.equal((await invalid.json()).error.code, -32602);
-    const batch = await (await get([note, write, read, { ...write, id: null }], encode)).json();
-    assert.deepEqual(batch, [rejected, { jsonrpc: "2.0", id: 2, result: 42 }, { ...rejected, id: null }]);
+    const batch = await (await get([note, write, read, { ...write, id: null }, { ...write, id: -2 }], encode)).json();
+    assert.deepEqual(batch, [rejected, { jsonrpc: "2.0", id: 2, result: 42 }, { ...rejected, id: null }, { ...rejected, id: -2 }]);
   }
   const duplicate = await fetch(`${url}?input=${encodeURIComponent(JSON.stringify(read))}&%69nput=${encodeURIComponent(JSON.stringify(write))}`);
   assert.equal(duplicate.status, 400);

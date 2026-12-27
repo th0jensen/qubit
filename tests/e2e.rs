@@ -1089,7 +1089,7 @@ async fn native_http_counts_whitespace_toward_the_body_limit() {
 }
 
 #[tokio::test]
-async fn unsupported_request_ids_are_not_notifications() {
+async fn request_ids_round_trip_without_confusing_invalid_ids_and_notifications() {
     use axum::{body::Body, http::Request};
     use serde_json::{Value, json};
     use tower::ServiceExt;
@@ -1104,15 +1104,34 @@ async fn unsupported_request_ids_are_not_notifications() {
         json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid request"}});
     let batch = json!([
         call(json!(-1)), {"jsonrpc":"2.0","method":"api.ping"},
+        {"jsonrpc":"2.0","method":"missing","id":i64::MIN}, call(json!(1)),
         call(json!(null)), call(json!(false)), call(json!("-1")),
         call(json!([])), call(json!({})), call(json!(1.5)), call(json!(u64::MAX))
     ]);
     let expected = json!([
-        invalid, {"jsonrpc":"2.0","id":null,"result":true}, invalid,
+        {"jsonrpc":"2.0","id":-1,"result":true},
+        {"jsonrpc":"2.0","id":i64::MIN,"error":{"code":-32601,"message":"Method not found"}},
+        {"jsonrpc":"2.0","id":1,"result":true},
+        {"jsonrpc":"2.0","id":null,"result":true}, invalid,
         {"jsonrpc":"2.0","id":"-1","result":true}, invalid, invalid, invalid,
         {"jsonrpc":"2.0","id":u64::MAX,"result":true}
     ]);
-    for (input, expected) in [(call(json!(-1)), invalid), (batch, expected)] {
+    for (input, expected) in [
+        (
+            call(json!(-1)),
+            json!({"jsonrpc":"2.0","id":-1,"result":true}),
+        ),
+        (
+            call(json!(i64::MIN)),
+            json!({"jsonrpc":"2.0","id":i64::MIN,"result":true}),
+        ),
+        (
+            json!({"jsonrpc":"2.0","method":"api.ping","id":-7,"params":null}),
+            json!({"jsonrpc":"2.0","id":-7,"error":{"code":-32602,"message":"Invalid params"}}),
+        ),
+        (call(json!(false)), invalid),
+        (batch, expected),
+    ] {
         let input = input.to_string();
         #[cfg(feature = "workers")]
         assert_eq!(

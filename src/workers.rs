@@ -64,14 +64,11 @@ impl Dispatch {
         let Ok(call) = serde_json::from_str::<Call>(raw.get()) else {
             return Some(error(ErrorCode::InvalidRequest));
         };
-        let expects_reply = call.id.is_some();
-        let reply = self.call(call).await;
-        let success = reply.is_success();
-        let (json, notify, _) = reply.into_parts();
-        if let Some(n) = notify {
-            n.notify(success);
+        let reply = self.request(call, false, false).await?;
+        if let Some(n) = reply.notify {
+            n.notify(reply.code.is_none());
         }
-        expects_reply.then_some(json)
+        Some(reply.json)
     }
 }
 

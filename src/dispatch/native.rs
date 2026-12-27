@@ -9,18 +9,21 @@ use futures::{
 use http::{Method, Request, StatusCode, header};
 use hyper_util::rt::TokioIo;
 use jsonrpsee::{
-    BatchResponseBuilder, BoundedSubscriptions, ConnectionId, MethodResponse, MethodSink, Methods,
+    BoundedSubscriptions, ConnectionId, MethodResponse, MethodSink, Methods,
     core::{TEN_MB_SIZE_BYTES as LIMIT, http_helpers::read_header_value},
     server::{
         ConnectionGuard, HttpBody, HttpResponse, StopHandle,
         http::{content_type_is_json, response},
     },
-    types::{ErrorCode, Id, error::reject_too_big_request},
+    types::{
+        ErrorCode, Id,
+        error::{reject_too_big_batch_response, reject_too_big_request},
+    },
 };
 use serde_json::value::RawValue;
 use tokio_util::compat::TokioAsyncReadCompatExt;
 
-use super::Dispatch;
+use super::{Dispatch, Reply};
 
 // Only subscription tasks should delay socket teardown, not arbitrary copies of
 // request extensions retained by a handler.
@@ -53,63 +56,13 @@ impl Drop for ShutdownGuard {
 }
 
 impl Dispatch {
-    async fn message(
-        &self,
-        data: &[u8],
-        streams: &mut Vec<tokio::sync::mpsc::Receiver<Box<RawValue>>>,
-        overloaded: bool,
-    ) -> MethodResponse {
-        let mut entry = async |data: &[u8], batch: bool| {
+    async fn message(&self, data: &[u8], overloaded: bool) -> Option<Reply> {
+        let error = |code| Some(Reply::new(MethodResponse::error(Id::Null, code), None));
+        let entry = async |data: &[u8], batch: bool| {
             if batch && !data.starts_with(b"{") {
-                MethodResponse::error(Id::Null, ErrorCode::InvalidRequest)
+                error(ErrorCode::InvalidRequest)
             } else if let Ok(call) = serde_json::from_slice::<super::Call>(data) {
-                // Only the synchronous unsubscribe callback may run on the reader.
-                if overloaded
-                    && !matches!(
-                        self.methods.method(&call.method),
-                        Some(jsonrpsee::MethodCallback::Unsubscription(_))
-                    )
-                {
-                    return match call.id {
-                        Some(id) => MethodResponse::error(id, ErrorCode::ServerIsBusy),
-                        None => MethodResponse::notification(),
-                    };
-                }
-                // Only an absent id denotes a notification. A present null still needs a reply.
-                if call.id.is_some() {
-                    if batch
-                        && let Some((_, limit)) = &self.subscriptions
-                        && matches!(
-                            self.methods.method(&call.method),
-                            Some(jsonrpsee::MethodCallback::Subscription(_))
-                        )
-                    {
-                        // jsonrpsee both sends and returns the handshake. Keep its sent
-                        // copy in the only slot so items wait for the batch response.
-                        let (tx, rx) = tokio::sync::mpsc::channel(1);
-                        let mut dispatch = self.clone();
-                        dispatch.subscriptions = Some((MethodSink::new(tx), limit.clone()));
-                        let reply = dispatch.call(call).await;
-                        if reply.is_subscription() && reply.is_success() {
-                            streams.push(rx);
-                        }
-                        return reply;
-                    }
-                    self.call(call).await
-                } else {
-                    // Subscription callbacks send their own handshake, even without a request id.
-                    if matches!(
-                        self.methods.method(&call.method),
-                        Some(
-                            jsonrpsee::MethodCallback::Sync(_)
-                                | jsonrpsee::MethodCallback::Async(_)
-                                | jsonrpsee::MethodCallback::Unsubscription(_)
-                        )
-                    ) {
-                        self.call(call).await;
-                    }
-                    MethodResponse::notification().with_extensions(self.extensions.clone())
-                }
+                self.request(call, batch, overloaded).await
             } else {
                 // prepare_error treats an undecodable id as a syntax error, even in valid JSON.
                 let (id, _) = jsonrpsee::prepare_error(data);
@@ -118,29 +71,46 @@ impl Dispatch {
                 } else {
                     ErrorCode::ParseError
                 };
-                MethodResponse::error(id, code)
+                Some(Reply::new(MethodResponse::error(id, code), None))
             }
         };
         match data.trim_ascii_start().first() {
             Some(b'[') => {
                 let Ok(entries) = serde_json::from_slice::<Vec<&RawValue>>(data) else {
-                    return MethodResponse::error(Id::Null, ErrorCode::ParseError);
+                    return error(ErrorCode::ParseError);
                 };
-                let mut batch = BatchResponseBuilder::new_with_limit(self.response_limit);
-                let empty = entries.is_empty();
+                if entries.is_empty() {
+                    return error(ErrorCode::InvalidRequest);
+                }
+                let mut batch = String::from("[");
+                let mut extensions = http::Extensions::new();
+                let mut streams = Vec::new();
                 for raw in entries {
-                    let reply = entry(raw.get().as_bytes(), true).await;
-                    if !reply.is_notification()
-                        && let Err(error) = batch.append(reply)
-                    {
-                        return error;
+                    let Some(reply) = entry(raw.get().as_bytes(), true).await else {
+                        continue;
+                    };
+                    // Account for the comma or closing bracket after the restored ID.
+                    if batch.len() + reply.json.get().len() + 1 > self.response_limit {
+                        let error = reject_too_big_batch_response(self.response_limit);
+                        return Some(Reply::new(MethodResponse::error(Id::Null, error), None));
                     }
+                    extensions.extend(reply.extensions);
+                    streams.extend(reply.streams);
+                    batch.push_str(reply.json.get());
+                    batch.push(',');
                 }
-                if !empty && batch.is_empty() {
-                    MethodResponse::notification().with_extensions(self.extensions.clone())
-                } else {
-                    MethodResponse::from_batch(batch.finish())
+                if batch.len() == 1 {
+                    return None;
                 }
+                batch.pop();
+                batch.push(']');
+                Some(Reply {
+                    json: RawValue::from_string(batch).expect("valid batch"),
+                    extensions,
+                    streams,
+                    code: None,
+                    notify: None,
+                })
             }
             // Scalars fail Call deserialization, then entry distinguishes valid
             // JSON from malformed input just as it does for invalid objects.
@@ -248,8 +218,9 @@ pub(crate) async fn serve(
                     // Reserve before spawning. Waiting here would prevent the reader
                     // from seeing unsubscribe and disconnect while all slots are held.
                     let Ok(slot) = pending.clone().try_reserve_owned() else {
-                        let reply = dispatch.message(&data, &mut Vec::new(), true).await;
-                        if !reply.is_notification() && sink.send(reply.into_json()).await.is_err() {
+                        if let Some(reply) = dispatch.message(&data, true).await
+                            && sink.send(reply.json).await.is_err()
+                        {
                             break;
                         }
                         continue;
@@ -259,34 +230,8 @@ pub(crate) async fn serve(
                     let pending = (slot, call_stop.clone());
                     tokio::spawn(async move {
                         let _pending = pending;
-                        let mut streams = Vec::new();
-                        let reply = dispatch.message(&data, &mut streams, false).await;
-                        // Standalone subscriptions send their own handshake.
-                        let batch = reply.is_batch();
-                        if reply.is_method_call() || batch {
-                            let success = reply.is_success();
-                            let (json, notify, _) = reply.into_parts();
-                            if sink.send(json).await.is_err() {
-                                return;
-                            }
-                            if let Some(n) = notify {
-                                n.notify(success);
-                            }
-                            // An oversized batch returns a single error instead. Drop
-                            // its receivers so unacknowledged producers are cancelled.
-                            if batch {
-                                for mut stream in streams {
-                                    let sink = sink.clone();
-                                    tokio::spawn(async move {
-                                        let _handshake = stream.recv().await;
-                                        while let Some(item) = stream.recv().await {
-                                            if sink.send(item).await.is_err() {
-                                                break;
-                                            }
-                                        }
-                                    });
-                                }
-                            }
+                        if let Some(reply) = dispatch.message(&data, false).await {
+                            reply.send(&sink).await;
                         }
                     });
                 }
@@ -378,17 +323,19 @@ pub(crate) async fn serve(
         }
         bytes.extend_from_slice(&chunk);
     }
-    let reply = dispatch.message(&bytes, &mut Vec::new(), false).await;
-    if reply.is_notification() {
+    let Some(reply) = dispatch.message(&bytes, false).await else {
         let mut ack = HttpResponse::new(HttpBody::empty());
         *ack.status_mut() = http::StatusCode::NO_CONTENT;
-        *ack.extensions_mut() = reply.into_parts().2;
-        Ok(ack)
-    } else if reply.as_error_code() == Some(ErrorCode::ParseError.code())
+        *ack.extensions_mut() = dispatch.extensions;
+        return Ok(ack);
+    };
+    if reply.code == Some(ErrorCode::ParseError.code())
         && !matches!(bytes.trim_ascii_start().first(), Some(b'{' | b'['))
     {
         Ok(response::malformed())
     } else {
-        Ok(response::from_method_response(reply))
+        let mut response = response::ok_response(String::from(Box::<str>::from(reply.json)));
+        *response.extensions_mut() = reply.extensions;
+        Ok(response)
     }
 }

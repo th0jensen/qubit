@@ -274,7 +274,7 @@ async fn websocket_overload_preserves_ids_and_allows_cleanup() {
             {"jsonrpc":"2.0","method":"bump","id":null},
             {"jsonrpc":"2.0","method":"bump"},
             {"jsonrpc":"2.0","method":"idle_unsub","params":[sub],"id":4},
-            {"jsonrpc":"2.0","method":"idle","id":5}
+            {"jsonrpc":"2.0","method":"idle","id":-5}
         ]))
         .await;
         let busy = &error["error"];
@@ -283,7 +283,7 @@ async fn websocket_overload_preserves_ids_and_allows_cleanup() {
             json!([
                 {"jsonrpc":"2.0","id":null,"error":busy},
                 {"jsonrpc":"2.0","id":4,"result":true},
-                {"jsonrpc":"2.0","id":5,"error":busy}
+                {"jsonrpc":"2.0","id":-5,"error":busy}
             ])
         );
         assert_eq!(state.calls.load(Ordering::SeqCst), 0);
