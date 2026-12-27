@@ -7,6 +7,20 @@ const names = { "18446744073709551615": "exact" };
 const positions = { 9007199254740991: 1, "9007199254740992": 2, "9007199254740993": 3 };
 for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${origin}/rpc`)]) {
     const rpc = build_client<QubitServer>(transport);
+    const saved: number | bigint = await rpc.save_id.mutate(7n);
+    if (saved !== 7) throw new Error("wrong scalar reply");
+    const omitted = await rpc.memo.mutate({ other: null });
+    const present = await rpc.memo.mutate({ note: "ok", other: null });
+    const note: string | undefined = present.note;
+    if ("note" in omitted || omitted.other !== null || note !== "ok") throw new Error("wrong memo shape");
+    if (false) {
+        // @ts-expect-error A transparent value has no object wrapper.
+        await rpc.save_id.mutate({ value: 7n });
+        // @ts-expect-error A skipped field can be absent.
+        omitted.note.toUpperCase();
+        // @ts-expect-error Ordinary nullable fields remain required.
+        await rpc.memo.mutate({});
+    }
     const ledger = await rpc.ledger.query(names);
     if (maxSize >= large) {
         const entries = await rpc.positions.query(positions);
@@ -85,6 +99,10 @@ for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${or
     }
 }
 const plain = build_client<QubitServer>(plain_http(`${origin}/plain`));
+const saved: bigint = await plain.save_id.mutate(7n);
+if (saved !== 7n) throw new Error("wrong tagged scalar reply");
+if ("note" in await plain.memo.mutate({ other: null }) ||
+    (await plain.memo.mutate({ note: "ok", other: null })).note !== "ok") throw new Error("wrong tagged memo shape");
 if (maxSize >= large) {
     const entry: number = (await plain.positions.query(positions))["9007199254740993"];
     if (entry !== 3) throw new Error("wrong plain usize key");

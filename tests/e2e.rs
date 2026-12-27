@@ -13,6 +13,103 @@ struct Batch {
     amount: f64,
 }
 
+#[qubit::rpc_type]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(transparent)]
+struct CustomerId {
+    value: u64,
+}
+
+#[qubit::rpc_type]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+struct Memo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+    other: Option<String>,
+}
+
+#[qubit::handler(mutation)]
+fn memo(_ctx: (), item: Memo) -> Memo {
+    item
+}
+
+#[tokio::test]
+async fn serde_wire_shapes() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use serde_json::{Value, json};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use tower::ServiceExt;
+
+    static WRITES: AtomicUsize = AtomicUsize::new(0);
+    #[qubit::handler(mutation)]
+    fn save_id(_ctx: (), id: CustomerId) -> CustomerId {
+        WRITES.fetch_add(1, SeqCst);
+        id
+    }
+    let router = qubit::handlers!(save_id, memo);
+    let plain = router.as_plain_http(());
+    let rpc = router.as_rpc(()).into_module();
+    for (method, value, tagged) in [
+        ("save_id", json!(7), json!("i7")),
+        ("save_id", json!(u64::MAX), json!("i18446744073709551615")),
+        ("memo", json!({"other":null}), json!({"other":null})),
+        (
+            "memo",
+            json!({"note":"ok","other":null}),
+            json!({"note":"sok","other":null}),
+        ),
+    ] {
+        let writes = usize::from(method == "save_id");
+        let before = WRITES.load(SeqCst);
+        let result: Value = rpc.call(method, [value.clone()]).await.unwrap();
+        assert_eq!(WRITES.load(SeqCst) - before, writes);
+        assert_eq!(result, value);
+        for (accept, expected) in [
+            ("application/json", &value),
+            ("application/vnd.qubit.tagged+json", &tagged),
+        ] {
+            let before = WRITES.load(SeqCst);
+            let req = Request::post(format!("/{method}"))
+                .header("content-type", "application/json")
+                .header("accept", accept)
+                .body(Body::from(format!("[{value}]")))
+                .unwrap();
+            let res = plain.clone().oneshot(req).await.unwrap();
+            assert_eq!(WRITES.load(SeqCst) - before, writes);
+            assert_eq!(res.status(), 200, "{method} {value} {accept}");
+            let payload: Value =
+                serde_json::from_slice(&to_bytes(res.into_body(), 1024).await.unwrap()).unwrap();
+            assert_eq!(&payload, expected);
+        }
+    }
+    #[cfg(feature = "openrpc")]
+    {
+        let doc = router.openrpc("Serde", "1").unwrap();
+        let id = &doc["methods"][1];
+        for schema in [&id["params"][0]["schema"], &id["result"]["schema"]] {
+            assert_eq!(schema["type"], "integer");
+            assert_eq!(schema["format"], "uint64");
+        }
+        let schemas = &doc["components"]["schemas"];
+        let input = &schemas["InputMemo"];
+        assert!(input.get("required").is_none());
+        assert_eq!(
+            input["properties"]["note"]["type"],
+            json!(["string", "null"])
+        );
+        let output = &schemas["OutputMemo"];
+        assert_eq!(output["required"], json!(["other"]));
+        assert_eq!(output["properties"]["note"]["type"], "string");
+        assert_eq!(
+            output["properties"]["other"]["type"],
+            json!(["string", "null"])
+        );
+    }
+}
+
 #[tokio::test]
 async fn float_arguments_are_checked_before_writing() {
     use axum::{
@@ -921,6 +1018,12 @@ async fn strict_typescript_bindings() {
 
     use std::sync::atomic::{AtomicUsize, Ordering};
     static BATCH_WRITES: AtomicUsize = AtomicUsize::new(0);
+    static ID_WRITES: AtomicUsize = AtomicUsize::new(0);
+    #[qubit::handler(mutation)]
+    fn save_id(_ctx: (), id: CustomerId) -> CustomerId {
+        ID_WRITES.fetch_add(1, Ordering::SeqCst);
+        id
+    }
     #[qubit::handler(mutation)]
     fn batch(_ctx: (), row: Batch) -> String {
         BATCH_WRITES.fetch_add(1, Ordering::SeqCst);
@@ -1003,6 +1106,8 @@ async fn strict_typescript_bindings() {
             Router::new().nest("query", Router::new().handler(query)),
         )
         .handler(numbers)
+        .handler(save_id)
+        .handler(memo)
         .handler(flags)
         .handler(ledger)
         .handler(positions)
@@ -1101,6 +1206,7 @@ async fn strict_typescript_bindings() {
     assert!(status.success());
     // One valid batch per HTTP, WebSocket and multi client.
     assert_eq!(BATCH_WRITES.load(Ordering::SeqCst), 3);
+    assert_eq!(ID_WRITES.load(Ordering::SeqCst), 4);
     assert_eq!(
         rejected.unwrap_err().kind(),
         std::io::ErrorKind::InvalidInput

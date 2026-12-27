@@ -23,20 +23,11 @@ pub fn handler(attrs: TokenStream, item: TokenStream) -> TokenStream {
 /// See [`ts_rs::TS`] for available attributes.
 #[proc_macro_attribute]
 pub fn ts(attr: TokenStream, item: TokenStream) -> TokenStream {
-    macros::ts(attr.into(), item.into()).into()
+    macros::ts(attr.into(), syn::parse_macro_input!(item), false).into()
 }
 
 /// Derive TypeScript and serde-aware JSON Schema through Qubit's re-exports.
 #[proc_macro_attribute]
 pub fn rpc_type(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let item = proc_macro2::TokenStream::from(item);
-    macros::ts(
-        attr.into(),
-        quote::quote! {
-            #[derive(::qubit::__private::schemars::JsonSchema)]
-            #[schemars(crate = "::qubit::__private::schemars")]
-            #item
-        },
-    )
-    .into()
+    macros::ts(attr.into(), syn::parse_macro_input!(item), true).into()
 }

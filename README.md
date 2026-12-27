@@ -368,6 +368,13 @@ derives. Without `openrpc`, the same group and types require only TypeScript sup
 External types or custom serializers still need an accurate `JsonSchema` implementation
 or a schema override on the containing field. Context types never need a schema.
 
+With `#[qubit::ts]` or `#[qubit::rpc_type]`, a single-field `#[serde(transparent)]`
+struct uses the inner value directly. For example, pass `7n` for a wrapped `u64`,
+not `{ value: 7n }`. On a named `note: Option<String>` field, `#[serde(skip_serializing_if = "Option::is_none")]`
+generates `note?: string`. Omit the field for `None`. OpenRPC also accepts `null`
+on input, but replies leave the field out. Without the skip attribute, the binding
+stays `note: string | null`.
+
 TypeScript has one declaration per Rust type. If a request accepts `inputCount`
 and its reply emits `totalCount`, use separate item types with ordinary serde
 renames, as the inventory example does. The envelope can stay generic:
