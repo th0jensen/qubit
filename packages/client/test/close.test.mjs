@@ -35,7 +35,6 @@ for (const phase of ['connecting', 'open', 'backoff']) {
 
     transport.close();
     transport.close();
-    unsubscribe();
     peer.dispatchEvent(new Event('open'));
     peer.message({ id: 0, result: 'late' });
     t.mock.timers.tick(60_000);
@@ -44,6 +43,7 @@ for (const phase of ['connecting', 'open', 'backoff']) {
     await Promise.all([mutation, api.lookup.query()].map(p => assert.rejects(p, /closed/i)));
     assert.equal(errors.length, 1);
     assert.match(errors[0].message, /closed/i);
+    unsubscribe(); // Stopping after the close error must not terminate twice.
     assert.throws(() => transport.subscribe('id', () => {}), /closed/i);
     assert.equal(peer.sent.length, { connecting: 0, open: 3, backoff: 1 }[phase]);
     assert.equal(peer.closes, phase === 'backoff' ? 0 : 1);

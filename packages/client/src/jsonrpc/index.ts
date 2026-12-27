@@ -2,7 +2,7 @@ import { isInteger, parse, stringify } from "lossless-json";
 
 // Local routing metadata survives object spread in decorators but never enters JSON.
 export const subscription_rpc = Symbol.for("@qubit-rs/client/subscription-rpc");
-export type SubscriptionScope = { owner?: WebSocket; stopping?: boolean };
+export type SubscriptionScope = { owner?: WebSocket; stopping?: boolean; setup_signal?: AbortSignal };
 
 export type RpcRequest = {
   [subscription_rpc]?: SubscriptionScope;
@@ -55,7 +55,7 @@ export type RpcSubscriptionMessage<T> = {
 
 export type RpcResponse<T> =
   | { type: "ok"; id: string | number; value: T }
-  | { type: "error"; id: string | number; value: RpcError }
+  | { type: "error"; id: string | number | null; value: RpcError }
   | RpcSubscriptionMessage<T>;
 
 export function parse_response<T>(response: any): RpcResponse<T> | null {
@@ -86,18 +86,16 @@ export function parse_response<T>(response: any): RpcResponse<T> | null {
       };
     }
 
-    if (typeof response?.id !== "number" && typeof response?.id !== "string" && response?.id !== null) {
-      throw new Error("missing `id` field from response");
-    }
-
     if ("result" in response && !("error" in response)) {
+      if (typeof response.id !== "number" && typeof response.id !== "string") throw new Error("missing response ID");
       return { type: "ok", id: response.id, value: response.result };
     }
 
     if ("error" in response && !("result" in response)) {
       if (typeof response.error?.code === "number" && typeof response.error?.message === "string") {
         // TODO: Validate error.data field when it's decided
-        return { type: "error", id: response.id, value: response.error };
+        const id = typeof response.id === "number" || typeof response.id === "string" ? response.id : null;
+        return { type: "error", id, value: response.error };
       }
       throw new Error("malformed error object in response");
     }

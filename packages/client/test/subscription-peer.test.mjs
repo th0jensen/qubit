@@ -34,6 +34,71 @@ test('manual cleanup uses the subscribed method after accessing a sibling on the
 });
 
 for (const factory of [ws, multi]) {
+  test(`${factory.name}: a null-ID error fails the connection without replaying sent work`, { timeout: 5000 }, async t => {
+    const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(peer, 'listening');
+    const transport = factory(`http://127.0.0.1:${peer.address().port}`);
+    t.after(() => { transport.close(); for (const s of peer.clients) s.terminate(); peer.close(); });
+    const api = commonjs.build_client(transport), requests = [];
+    const failure = { code: -32007, message: 'Server is busy' };
+    const [first] = await once(peer, 'connection');
+    first.on('message', raw => {
+      const { id, method } = JSON.parse(raw); requests.push(method);
+      if (requests.length === 2) {
+        first.send(JSON.stringify({ jsonrpc: '2.0', id: null, error: failure }));
+        first.send(JSON.stringify({ jsonrpc: '2.0', id, result: 'stale reply' }));
+      }
+    });
+    const streamError = method => new Promise(resolve => api[method].subscribe({ on_error: resolve }));
+    const reconnect = once(peer, 'connection');
+    const errors = await Promise.all([streamError('first'), factory === ws
+      ? api.save.mutate().then(() => assert.fail('unexpected reply'), e => e) : streamError('second')]);
+    for (const error of errors) {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /disconnected/i);
+      assert.deepEqual(error.cause, failure);
+    }
+    const fresh = new Promise((resolve, reject) => api.fresh.subscribe({ on_data: resolve, on_error: reject }));
+    const [next] = await reconnect;
+    next.on('message', raw => {
+      const { id, method } = JSON.parse(raw); requests.push(method);
+      next.send(JSON.stringify({ jsonrpc: '2.0', id, result: 4 }));
+      next.send(JSON.stringify({ jsonrpc: '2.0', params: { subscription: 4, result: 'fresh item' } }));
+    });
+    assert.equal(await fresh, 'fresh item');
+    assert.deepEqual(requests, ['first', factory === ws ? 'save' : 'second', 'fresh']);
+  });
+
+  test(`${factory.name}: stop drops queued setup and cleans up only accepted sent setup`, { timeout: 5000 }, async t => {
+    const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(peer, 'listening');
+    const transport = factory(`http://127.0.0.1:${peer.address().port}`);
+    t.after(() => { transport.close(); for (const s of peer.clients) s.terminate(); peer.close(); });
+    const api = commonjs.build_client(transport), frames = [], events = [];
+    function watch(label) {
+      return api.watch.subscribe(label, { on_data: x => events.push(x), on_error: e => events.push(e), on_end: () => events.push(label) });
+    }
+    const queued = watch('queued'); queued(); queued();
+    const accepted = watch('accepted'), rejected = watch('rejected');
+    const [socket] = await once(peer, 'connection');
+    const cleanup = Promise.withResolvers(), sent = {};
+    const send = frame => socket.send(JSON.stringify({ jsonrpc: '2.0', ...frame }));
+    socket.on('message', raw => {
+      const { id, method, params: [label] } = JSON.parse(raw); frames.push([method, label]);
+      if (method === 'watch_unsub') { send({ id, result: true }); cleanup.resolve(); return; }
+      sent[label] = id;
+      if (label === 'rejected') {
+        accepted(); rejected();
+        send({ id: sent.rejected, error: { code: -32000, message: 'rejected' } });
+        send({ id: sent.accepted, result: 8 });
+        send({ params: { subscription: 8, result: 'late' } });
+      }
+    });
+    await cleanup.promise;
+    assert.deepEqual(frames, [['watch', 'accepted'], ['watch', 'rejected'], ['watch_unsub', 8]]);
+    assert.deepEqual(events, ['queued', 'accepted', 'rejected']);
+  });
+
   test(`${factory.name}: buffered items and legacy terminals survive delayed setup`, { timeout: 5000 }, async t => {
     const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await once(peer, 'listening');

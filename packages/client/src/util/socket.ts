@@ -6,8 +6,8 @@ export type SocketOptions = {
 
 export function create_socket(
   host: string,
-  on_message: (message: RpcResponse<unknown>) => void,
-  on_disconnect: (queued: ReadonlyMap<string | number, string>) => void,
+  on_message: (message: RpcResponse<unknown>, queued: ReadonlyMap<string | number, string>) => Error | undefined,
+  on_disconnect: (queued: ReadonlyMap<string | number, string>, error?: Error) => void,
   options?: SocketOptions,
 ) {
   /** Track whether the socket has been opened. */
@@ -33,11 +33,10 @@ export function create_socket(
       next_timeout = 0.5; // Reset timeout
 
       // Run through the items in the queue and send them off
-      for (const payload of queue.values()) {
+      for (const [id, payload] of queue) {
+        queue.delete(id);
         current.send(payload);
       }
-
-      queue.clear();
     });
 
     current.addEventListener("message", (e) => {
@@ -45,16 +44,21 @@ export function create_socket(
       const message = parse_response(e.data);
 
       if (message) {
-        on_message(message);
+        const error = on_message(message, queue);
+        if (error) {
+          disconnect(error);
+          current.close();
+        }
       }
     });
 
-    current.addEventListener("close", () => {
+    current.addEventListener("close", () => disconnect());
+    function disconnect(error?: Error) {
       if (current !== socket) return;
       socket = undefined;
       // Start attempting to re-open the socket
       socket_open = false;
-      on_disconnect(queue);
+      on_disconnect(queue, error);
 
       retry = setTimeout(() => {
         retry = undefined;
@@ -66,7 +70,7 @@ export function create_socket(
 
         // TODO: Re-subscribe to subscriptions
       }, next_timeout * 1000);
-    });
+    }
   }
 
   new_socket();

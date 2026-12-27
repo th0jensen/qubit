@@ -137,8 +137,19 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
     },
     subscribe: (method, ...args: unknown[]) => {
       const { on_data, on_error, on_end } = get_handlers(args.pop() as StreamHandler<unknown>);
-      const stream = client.for_subscription?.() ?? client;
-      const setup = send(method, stream.mutate, args)
+      const controller = new AbortController();
+      const stream = client.for_subscription?.(controller.signal) ?? client;
+      let ended = false;
+      let cleanup: (() => void) | undefined;
+      function finish(error?: Error) {
+        if (ended) return;
+        ended = true;
+        controller.abort();
+        cleanup?.();
+        if (error) on_error(error);
+        else on_end();
+      }
+      send(method, stream.mutate, args)
         .then((subscription_id) => {
           let count = 0;
           let required_count: number | null = null;
@@ -180,7 +191,7 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
 
               if (count === required_count) {
                 // The expected amount of messages have been recieved, so it is safe to terminate the connection
-                unsubscribe();
+                finish(terminal_error);
               }
             },
             (error) => {
@@ -190,29 +201,22 @@ export function build_client(client: Transport, plugins?: Plugins): unknown {
               queueMicrotask(() => on_error(error));
             },
           );
-          return () => {
+          cleanup = () => {
             remove();
             if (required_count === null) {
               // Manual stop ends the stream locally. A failed remote cleanup cannot end it again.
               const unsubscribe_method = [...method.slice(0, -1), `${method.at(-1)}_unsub`];
               send(unsubscribe_method, stream.query, [subscription_id]).catch(() => {});
             }
-            if (terminal_error) on_error(terminal_error);
-            else on_end();
           };
+          // Stop can win while awaiting the ID or replaying buffered data.
+          if (ended) cleanup();
         })
         .catch((error) => {
-          on_error(subscription_error(error));
+          if (!ended) finish(subscription_error(error));
         });
 
-      let ended = false;
-      const unsubscribe = () => {
-        if (ended) return;
-        ended = true;
-        setup.then((cleanup) => cleanup?.());
-      };
-
-      return unsubscribe;
+      return () => finish();
     },
   });
 }

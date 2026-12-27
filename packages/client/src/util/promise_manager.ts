@@ -29,6 +29,7 @@ export function create_promise_manager() {
 
     /** Resolve a response based on an ID */
     resolve: (response: RpcResponse<unknown>) => {
+      if (response.id === null) return;
       const handler = promises.get(response.id);
       if (handler) {
         promises.delete(response.id);

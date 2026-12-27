@@ -17,17 +17,29 @@ export function ws(host: string, socket_options?: SocketOptions) {
   // Create a WS client
   const socket = create_socket(
     host,
-    (message) => {
+    (message, queued) => {
       if (message.type === "message") {
         subscriptions.handle(message);
-      } else if ("id" in message) {
+      } else if (
+        message.type === "error" &&
+        (typeof message.id !== "number" ||
+          !Number.isSafeInteger(message.id) ||
+          message.id < 0 ||
+          message.id >= next_wire_id ||
+          queued.has(message.id))
+      ) {
+        // The peer did not identify a call we issued. Its outcome (and that of
+        // other in-flight calls) is unknown; never guess or replay a mutation.
+        return new Error("WebSocket disconnected: cannot correlate RPC error", { cause: message.value });
+      } else {
         requests.resolve(message);
       }
+      return undefined;
     },
-    (queued) => {
-      subscriptions.clear(new Error("WebSocket disconnected"));
+    (queued, error) => {
+      subscriptions.clear(error ?? new Error("WebSocket disconnected"));
       subscriptions = create_subscription_manager();
-      requests.reject_all(new Error("WebSocket disconnected before a reply was received"), queued);
+      requests.reject_all(error ?? new Error("WebSocket disconnected before a reply was received"), queued);
     },
     socket_options,
   );
@@ -40,6 +52,8 @@ export function ws(host: string, socket_options?: SocketOptions) {
     if (closed) throw closed;
     signal?.throwIfAborted();
     const scope = payload[subscription_rpc];
+    const setup_signal = scope?.stopping ? undefined : scope?.setup_signal;
+    setup_signal?.throwIfAborted();
     // Independent callers can reuse an ID. Only this socket owns the wire namespace.
     const wire_id = next_wire_id++;
     const result = requests.wait_for(
@@ -58,6 +72,10 @@ export function ws(host: string, socket_options?: SocketOptions) {
       requests.reject(wire_id, signal?.reason);
     };
     signal?.addEventListener("abort", abort, { once: true });
+    const stop_setup = () => {
+      if (socket.discard(wire_id)) requests.reject(wire_id, setup_signal?.reason);
+    };
+    setup_signal?.addEventListener("abort", stop_setup, { once: true });
     try {
       const data = encode_request({
         ...payload,
@@ -69,6 +87,7 @@ export function ws(host: string, socket_options?: SocketOptions) {
         throw new Error("WebSocket disconnected");
       }
       if (scope?.stopping && !subscriptions.can_unsubscribe(scope)) throw new Error("Subscription ID was reused");
+      setup_signal?.throwIfAborted();
       if (!closed && !signal?.aborted) socket.send(wire_id, data);
     } catch (error) {
       requests.reject(wire_id, error);
@@ -77,6 +96,7 @@ export function ws(host: string, socket_options?: SocketOptions) {
       return { ...(await result), id };
     } finally {
       signal?.removeEventListener("abort", abort);
+      setup_signal?.removeEventListener("abort", stop_setup);
     }
   };
 
@@ -101,8 +121,8 @@ export function ws(host: string, socket_options?: SocketOptions) {
     query: send_request,
     mutate: send_request,
     subscribe,
-    for_subscription(this: Transport) {
-      const scope: SubscriptionScope = {};
+    for_subscription(this: Transport, setup_signal?: AbortSignal) {
+      const scope: SubscriptionScope = { setup_signal };
       return {
         mutate: (id, payload, signal) => this.mutate(id, { ...payload, [subscription_rpc]: scope }, signal),
         subscribe: (id, on_data, on_disconnect) => {
