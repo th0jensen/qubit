@@ -10,6 +10,7 @@ export function create_socket(
   const queue = new Map<number, string>();
   let active: WebSocket | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
   let delay = 500;
   let retire: () => void;
 
@@ -53,6 +54,7 @@ export function create_socket(
 
   function disconnect(error: Error) {
     retire();
+    if (closed) return;
     timer = setTimeout(connect, delay);
     delay = Math.min(30000, delay * 2);
     on_disconnect(error);
@@ -73,6 +75,7 @@ export function create_socket(
     disconnect,
     queue,
     close() {
+      closed = true;
       clearTimeout(timer);
       queue.clear();
       retire();
