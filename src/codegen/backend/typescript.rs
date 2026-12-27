@@ -231,7 +231,13 @@ fn map_keys(source: &str, aliases: &BTreeMap<&str, &str>) -> io::Result<Option<S
             ty = body;
         }
         match ty {
-            "string" | "number" => continue,
+            "string" => continue,
+            // ts-rs spells usize, isize and narrower integers alike. Preserve
+            // numeric lookups and allow exact keys beyond MAX_SAFE_INTEGER.
+            "number" => {
+                output.push_str(&source[copied..end]);
+                output.push_str(" | `${bigint}`");
+            }
             "bigint" | "boolean" => {
                 output.push_str(&source[copied..start]);
                 output.push_str(&format!("`${{{key}}}`"));
@@ -253,7 +259,7 @@ fn map_keys(source: &str, aliases: &BTreeMap<&str, &str>) -> io::Result<Option<S
                 // A generic key's concrete type is known only at the use site.
                 output.push_str(&source[copied..end]);
                 output.push_str(
-                    " as key extends bigint | boolean ? `${key}` : key & (string | number)",
+                    " as key extends bigint | boolean ? `${key}` : number extends key ? number | `${bigint}` : key & (string | number)",
                 );
             }
         }

@@ -185,8 +185,10 @@ Use `9007199254740993n` for an exact argument. Unsafe JavaScript numbers go over
 in exponent notation so integer parameters reject them instead of accepting rounded digits.
 
 For maps keyed by `u64`, `i64`, `u128` or `i128`, use the exact integer string as the
-object key, for example `{ "18446744073709551615": "book" }`. Map values follow the
-same numeric rules as other fields.
+object key, for example `{ "18446744073709551615": "book" }`. For `usize` and `isize`,
+numeric lookups still work in the safe range. Outside it, use strings like
+`entries["9007199254740993"]` because JavaScript rounds the numeric key before lookup.
+Map values follow the same numeric rules as other fields.
 
 JSON-RPC clients expose wide results as `number | bigint`, including nested fields and
 subscription items. A `u64` can arrive as `7` or `9007199254740993n`. The generator also

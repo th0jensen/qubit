@@ -252,6 +252,7 @@ async fn strict_typescript_bindings() {
     struct Ledger {
         rows: Vec<HashMap<AccountId, u64>>,
         index: Index<u128>,
+        offsets: Vec<Index<isize>>,
         #[serde(rename = "{ [key in bigint]: bigint }")]
         label: String,
     }
@@ -261,8 +262,14 @@ async fn strict_typescript_bindings() {
         Ledger {
             rows: vec![HashMap::from([(AccountId(i64::MIN), u64::MAX)])],
             index: Index(BTreeMap::from([(u128::MAX, u64::MAX)])),
+            offsets: vec![Index(BTreeMap::from([(isize::MIN + 1, u64::MAX), (-7, 7)]))],
             label: names[&u64::MAX].clone(),
         }
+    }
+
+    #[qubit::handler(query)]
+    fn positions(_ctx: (), entries: BTreeMap<usize, u32>) -> BTreeMap<usize, u32> {
+        entries
     }
 
     #[qubit::handler(query)]
@@ -353,6 +360,7 @@ async fn strict_typescript_bindings() {
         )
         .handler(numbers)
         .handler(ledger)
+        .handler(positions)
         .handler(wide)
         .handler(size)
         .handler(counts)
