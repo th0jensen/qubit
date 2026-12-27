@@ -1,6 +1,5 @@
-// A type-only hint: JSON-RPC may decode a pointer-sized `number` as bigint.
-declare const sizes: unique symbol;
-export type SizeHint<S extends boolean> = { readonly [sizes]?: S };
+// A well-known symbol keeps the type-only hint shared across ESM and CommonJS declarations.
+export type SizeHint<S extends boolean> = { readonly [Symbol.toStringTag]?: `@qubit-rs/client/sizes:${S}` };
 
 export type { Query } from "./query";
 export type { Mutation } from "./mutation";
