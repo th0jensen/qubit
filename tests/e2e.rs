@@ -1696,6 +1696,26 @@ async fn only_opted_in_errors_leave_the_result_envelope() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Node.js 24+ and a built workspace client"]
 async fn typescript_client_errors() {
+    struct Denied;
+    impl qubit::FromRequestExtensions<()> for Denied {
+        async fn from_request_extensions(
+            _: (),
+            _: qubit::Extensions,
+        ) -> Result<Self, qubit::RpcError> {
+            Err(qubit::RpcError {
+                code: qubit::ErrorCode::ServerError(-32001),
+                message: "Access denied".into(),
+                data: Some(serde_json::json!({
+                    "id": 9007199254740993u64,
+                    "rows": [{"id": -9007199254740993i64, "count": 7, "label": "i42"}]
+                })),
+            })
+        }
+    }
+    #[qubit::handler(query)]
+    fn restricted(_ctx: Denied) -> bool {
+        unreachable!()
+    }
     #[qubit::handler(mutation)]
     fn echo_f32(_ctx: (), value: f32) -> f32 {
         value
@@ -1924,6 +1944,7 @@ async fn typescript_client_errors() {
         values
     }
     let router = page_router()
+        .handler(restricted)
         .handler(ping)
         .handler(aliases)
         .handler(ambiguous)

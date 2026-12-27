@@ -88,6 +88,35 @@ test('plain HTTP sends positional arguments and aborts only the selected call', 
   }
 });
 
+test('plain HTTP errors preserve integer tokens without applying success tags', async () => {
+  const body = '{"code":-32602,"message":"invalid","data":[9007199254740991,9007199254740992,-9007199254740993,1.25,1e20,"i7","snote"]}';
+  const api = build_client(plain_http('/plain', { fetch: async () => new Response(body, {
+    status: 400, headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  }) }));
+  await assert.rejects(api.save.mutate(), error => {
+    assert.deepEqual(error, {
+      code: -32602, message: 'invalid', data: [9007199254740991, 9007199254740992n, -9007199254740993n, 1.25, 1e20, 'i7', 'snote'],
+    });
+    return true;
+  });
+});
+
+test('plain HTTP keeps malformed error responses separate from RPC errors', async () => {
+  const statusError = /Plain HTTP request failed: 502/;
+  for (const [type, body, expected] of [
+    ['application/json', '{', SyntaxError],
+    ['application/json', 'null', statusError],
+    ['application/json', '{"code":"-32000","message":"bad"}', statusError],
+    ['application/json', '{"code":-32000,"data":9007199254740993}', statusError],
+    ['text/plain', '{"code":-32000,"message":"bad"}', statusError],
+  ]) {
+    const api = build_client(plain_http('/plain', { fetch: async () => new Response(body, {
+      status: 502, headers: { 'Content-Type': type },
+    }) }));
+    await assert.rejects(api.lookup.query(), expected);
+  }
+});
+
 test('plain GET and POST preserve bigint argument tokens inside mixed objects', async () => {
   const wire = [];
   const api = build_client(plain_http('/plain', { fetch: async (url, init) => {

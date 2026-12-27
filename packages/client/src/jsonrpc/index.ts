@@ -63,19 +63,27 @@ export type RpcResponse<T> =
   | { type: "error"; id: string | number | null; value: RpcError }
   | RpcSubscriptionMessage<T>;
 
+export function parse_json(text: string): unknown {
+  return parse(text, null, {
+    parseNumber(token) {
+      const value = Number(token);
+      // Decimal and exponent notation denote floats, even when the value is integral.
+      return !Number.isSafeInteger(value) && isInteger(token) ? BigInt(token) : value;
+    },
+    // Match JSON.parse when a peer repeats an object key.
+    onDuplicateKey: ({ newValue }) => newValue,
+  });
+}
+
+export function is_rpc_error(error: any): error is RpcError {
+  return typeof error?.code === "number" && typeof error.message === "string";
+}
+
 export function parse_response<T>(response: any): RpcResponse<T> | null {
   try {
     if (typeof response === "string") {
       // biome-ignore lint/style/noParameterAssign: rust-pilled
-      response = parse(response, null, {
-        parseNumber(token) {
-          const value = Number(token);
-          // Decimal and exponent notation denote floats, even when the value is integral.
-          return !Number.isSafeInteger(value) && isInteger(token) ? BigInt(token) : value;
-        },
-        // Match JSON.parse when a peer repeats an object key.
-        onDuplicateKey: ({ newValue }) => newValue,
-      });
+      response = parse_json(response);
     }
 
     if (response?.jsonrpc !== "2.0") {
@@ -104,7 +112,7 @@ export function parse_response<T>(response: any): RpcResponse<T> | null {
     }
 
     if ("error" in response && !("result" in response)) {
-      if (typeof response.error?.code === "number" && typeof response.error?.message === "string") {
+      if (is_rpc_error(response.error)) {
         // TODO: Validate error.data field when it's decided
         const id = typeof response.id === "number" || typeof response.id === "string" ? response.id : null;
         return { type: "error", id, value: response.error };

@@ -1,5 +1,5 @@
 import type { HttpOptions, Transport } from ".";
-import { type RpcRequest, type RpcResponse, encode_request } from "../jsonrpc";
+import { type RpcRequest, type RpcResponse, encode_request, is_rpc_error, parse_json } from "../jsonrpc";
 
 const accept = "application/vnd.qubit.tagged+json";
 
@@ -47,8 +47,8 @@ export function plain_http(base: string, options?: HttpOptions) {
           });
     if (!response.ok) {
       if (response.headers.get("Content-Type")?.startsWith("application/json")) {
-        const error = await response.json();
-        if (typeof error?.code === "number" && typeof error.message === "string") {
+        const error = parse_json(await response.text());
+        if (is_rpc_error(error)) {
           return { type: "error", id, value: error };
         }
       }

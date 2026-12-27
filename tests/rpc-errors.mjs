@@ -48,6 +48,25 @@ for (const [path, transport] of [["rpc", http], ["plain", plain_http]]) {
   });
 }
 
+test("plain HTTP preserves nested integers in ordinary JSON errors", async () => {
+  const api = build_client(plain_http(`${process.env.QUBIT_TEST_ORIGIN}/plain`, {
+    async fetch(url, init) {
+      const response = await fetch(url, init);
+      assert.equal(response.status, 500);
+      assert.equal(response.headers.get("content-type"), "application/json");
+      assert.match(await response.clone().text(), /"id":9007199254740993\b/);
+      return response;
+    },
+  }));
+  await assert.rejects(api.restricted.query(), error => {
+    assert.deepEqual(error, {
+      code: -32001, message: "Access denied",
+      data: { id: 9007199254740993n, rows: [{ id: -9007199254740993n, count: 7, label: "i42" }] },
+    });
+    return true;
+  });
+});
+
 test("plain HTTP accepts base query parameters alongside positional arguments", async () => {
   const base = `${process.env.QUBIT_TEST_ORIGIN}/plain?tenant=2`;
   const api = build_client(plain_http(base));
