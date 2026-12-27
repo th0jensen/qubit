@@ -108,32 +108,14 @@ fn skips_none(attrs: &[Attribute]) -> bool {
 }
 
 fn prepare_fields(fields: &mut Fields, schema: bool) {
-    // Inline primitives have no transitive dependencies. Keep their Rust
-    // identity visible to visitors without changing the emitted `number`.
+    // Only Rust can resolve an alias to the primitive behind it.
     for field in fields.iter_mut() {
         if has_ts_option(&field.attrs, &["inline"])
             && !has_ts_option(&field.attrs, &["as", "type", "skip"])
-            && let syn::Type::Path(path) = &field.ty
-            && let Some(segment) = path.path.segments.last()
-            && matches!(
-                segment.ident.to_string().as_str(),
-                "usize"
-                    | "isize"
-                    | "NonZeroUsize"
-                    | "NonZeroIsize"
-                    | "f32"
-                    | "f64"
-                    | "u8"
-                    | "u16"
-                    | "u32"
-                    | "i8"
-                    | "i16"
-                    | "i32"
-            )
         {
             field
                 .attrs
-                .push(parse_quote!(#[ts(as = "::qubit::__private::Transparent<_>")]));
+                .push(parse_quote!(#[ts(as = "::qubit::__private::Inline<_>")]));
         }
     }
     let Fields::Named(fields) = fields else {

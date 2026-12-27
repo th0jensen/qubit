@@ -13,6 +13,23 @@ struct Batch {
     amount: f64,
 }
 
+type Rate = f32;
+type Offset = usize;
+
+#[qubit::rpc_type]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
+enum InlineChoice {
+    A {
+        id: u32,
+        #[ts(inline)]
+        n: Rate,
+        #[ts(inline)]
+        offset: Offset,
+    },
+    B(String),
+}
+
 #[qubit::rpc_type]
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(transparent)]
@@ -470,6 +487,14 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
         let MixedScale::Pair { x, y } = row;
         format!("{x:?}:{y:?}")
     }
+    #[qubit::handler(mutation)]
+    fn inline_choice(_ctx: (), row: InlineChoice) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        match row {
+            InlineChoice::A { id, n, offset } => format!("{id}:{n}:{offset}"),
+            InlineChoice::B(value) => value,
+        }
+    }
     let router = Router::new()
         .handler(save)
         .handler(nested)
@@ -484,6 +509,7 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
         .handler(scale)
         .handler(scales)
         .handler(mixed_scale)
+        .handler(inline_choice)
         .handler(ledger);
     let (service, _handle) = router.as_rpc(()).into_service();
     let app = axum::Router::new().fallback_service(service);
@@ -493,6 +519,17 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
     let precise = Number::from_u128(u128::MAX).is_some();
     let limits = format!("{},{}", i128::MIN, u128::MAX);
     let mut cases = vec![("typed", limits.clone(), Some(limits))];
+    for (n, expected) in [
+        ("16777217", None),
+        ("1e50", None),
+        ("16777218", Some("16777217:16777218:9")),
+    ] {
+        cases.push((
+            "inline_choice",
+            format!(r#"{{"id":16777217,"n":{n},"offset":9}}"#),
+            expected.map(str::to_owned),
+        ));
+    }
     for (method, x, y, expected) in [
         ("scale", "16777217", "7", Some("16777217.0:7.0")),
         ("scale", "1", "1e50", Some("1.0:1e50")),
@@ -1143,6 +1180,13 @@ async fn strict_typescript_bindings() {
         (point, others)
     }
 
+    static CHOICE_WRITES: AtomicUsize = AtomicUsize::new(0);
+    #[qubit::handler(mutation)]
+    fn replay_choice(_ctx: (), row: InlineChoice) -> InlineChoice {
+        CHOICE_WRITES.fetch_add(1, Ordering::SeqCst);
+        row
+    }
+
     #[qubit::handler(query)]
     fn wide() -> u64 {
         7
@@ -1259,6 +1303,7 @@ async fn strict_typescript_bindings() {
         )
         .handler(numbers)
         .handler(points)
+        .handler(replay_choice)
         .handler(save_id)
         .handler(metrics)
         .handler(memo)
@@ -1362,6 +1407,11 @@ async fn strict_typescript_bindings() {
     // One valid batch per HTTP, WebSocket and multi client.
     assert_eq!(BATCH_WRITES.load(Ordering::SeqCst), 3);
     assert_eq!(ID_WRITES.load(Ordering::SeqCst), 4);
+    // One tagged call, plus an exact offset and its replay per JSON-RPC client.
+    assert_eq!(
+        CHOICE_WRITES.load(Ordering::SeqCst),
+        if usize::BITS == 64 { 7 } else { 1 }
+    );
     assert_eq!(
         rejected.unwrap_err().kind(),
         std::io::ErrorKind::InvalidInput

@@ -57,7 +57,22 @@ for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${or
     );
     const count: number = await rpc.narrow.mutate(7, echoedSize, 1.25);
     if (count !== 7 || echoedSize !== size) throw new Error("wrong size echo");
+    for (const n of [16777217, 1e50]) {
+        await rpc.replay_choice.mutate({ id: 7, n, offset: 9 }).then(
+            () => { throw new Error("lossy inline float"); },
+            error => { if (error.code !== -32602) throw error; },
+        );
+    }
     if (maxSize >= large) {
+        const choice = await rpc.replay_choice.mutate({ id: 7, n: 16777218, offset: large });
+        if (typeof choice === "string") throw new Error("wrong variant");
+        const { offset } = choice;
+        // @ts-expect-error An aliased usize needs narrowing before arithmetic.
+        if (false) offset + 1;
+        if (offset !== large) throw new Error("wrong inline offset");
+        const replay = await rpc.replay_choice.mutate(choice);
+        if (typeof replay === "string" || replay.offset !== large || replay.n !== 16777218)
+            throw new Error("rounded inline alias");
         const n = await rpc.echo_size.mutate(large, with_signal(new AbortController().signal));
         const offsets = await rpc.offsets.query(-large, { item: [[n, -large]] });
         const again = await rpc.offsets.query(offsets.item[0][1], offsets);
@@ -110,6 +125,12 @@ for (const transport of [http(`${origin}/rpc`), ws(`${origin}/rpc`), multi(`${or
     }
 }
 const plain = build_client<QubitServer>(plain_http(`${origin}/plain`));
+const local = await plain.replay_choice.mutate({ id: 7, n: 3, offset: 9 });
+if (typeof local === "string" || local.offset + 1 !== 10) throw new Error("wrong tagged alias");
+if (false) {
+    // @ts-expect-error Tagged offsets stay numbers through aliases.
+    await plain.replay_choice.mutate({ id: 7, n: 3, offset: large });
+}
 const wrapped: Wrapper<bigint> = 7n;
 const saved: bigint = await plain.save_id.mutate(wrapped);
 if (saved !== 7n) throw new Error("wrong tagged scalar reply");
