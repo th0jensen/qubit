@@ -1145,7 +1145,9 @@ async fn request_ids_round_trip_without_confusing_invalid_ids_and_notifications(
         call(json!(-1)), {"jsonrpc":"2.0","method":"api.ping"},
         {"jsonrpc":"2.0","method":"missing","id":i64::MIN}, call(json!(1)),
         call(json!(null)), call(json!(false)), call(json!("-1")),
-        call(json!([])), call(json!({})), call(json!(1.5)), call(json!(u64::MAX))
+        call(json!([])), call(json!({})), call(json!(1.5)),
+        {"jsonrpc":"2.0","method":42,"id":1}, {"jsonrpc":"2.0","method":42,"id":-1},
+        call(json!(u64::MAX))
     ]);
     let expected = json!([
         {"jsonrpc":"2.0","id":-1,"result":true},
@@ -1153,12 +1155,26 @@ async fn request_ids_round_trip_without_confusing_invalid_ids_and_notifications(
         {"jsonrpc":"2.0","id":1,"result":true},
         {"jsonrpc":"2.0","id":null,"result":true}, invalid,
         {"jsonrpc":"2.0","id":"-1","result":true}, invalid, invalid, invalid,
-        {"jsonrpc":"2.0","id":u64::MAX,"result":true}
+        invalid, invalid, {"jsonrpc":"2.0","id":u64::MAX,"result":true}
     ]);
     // Construct the wire token directly: json!(-0) would already be zero.
     let raw = |id| format!(r#"{{"jsonrpc":"2.0","method":"api.ping","id":{id}}}"#);
     let zero = json!({"jsonrpc":"2.0","id":0,"result":true});
     for (input, expected) in [
+        (
+            r#"{"jsonrpc":"2.0","method":42,"id":-1}"#.into(),
+            invalid.clone(),
+        ),
+        (
+            r#"{"jsonrpc":"2.0","method":42,"id":1}"#.into(),
+            invalid.clone(),
+        ),
+        (
+            r#"{"jsonrpc":"1.0","method":"api.ping","id":"x"}"#.into(),
+            invalid.clone(),
+        ),
+        (r#"{"jsonrpc":"2.0","id":0}"#.into(), invalid.clone()),
+        (r#"{"jsonrpc":"2.0","method":42}"#.into(), invalid.clone()),
         (raw("-0"), zero.clone()),
         (raw("0"), zero),
         (

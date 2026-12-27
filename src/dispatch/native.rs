@@ -63,15 +63,11 @@ impl Dispatch {
                 error(ErrorCode::InvalidRequest)
             } else if let Ok(call) = serde_json::from_slice::<super::Call>(data) {
                 self.request(call, batch, overloaded).await
+            } else if batch || serde_json::from_slice::<&RawValue>(data).is_ok() {
+                // Only a valid request envelope establishes a response ID.
+                error(ErrorCode::InvalidRequest)
             } else {
-                // prepare_error treats an undecodable id as a syntax error, even in valid JSON.
-                let (id, _) = jsonrpsee::prepare_error(data);
-                let code = if batch || serde_json::from_slice::<&RawValue>(data).is_ok() {
-                    ErrorCode::InvalidRequest
-                } else {
-                    ErrorCode::ParseError
-                };
-                Some(Reply::new(MethodResponse::error(id, code), None))
+                error(ErrorCode::ParseError)
             }
         };
         match data.trim_ascii_start().first() {
