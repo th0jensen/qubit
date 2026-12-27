@@ -84,6 +84,13 @@ export function parse_response<T>(response: any): RpcResponse<T> | null {
       throw new Error("invalid value for `jsonrpc`");
     }
 
+    if (
+      ("params" in response || "method" in response) &&
+      ("id" in response || "result" in response || "error" in response)
+    ) {
+      throw new Error("mixed RPC reply and notification fields");
+    }
+
     if ("params" in response && "subscription" in response.params && "result" in response.params) {
       return {
         type: "message",

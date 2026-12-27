@@ -165,7 +165,15 @@ test('a string ID cannot acknowledge a numeric mutation, but a canceled call can
   assert.deepEqual(frames, [['save', 0], ['slow', 1], ['barrier', 2], ['fresh', 3]]);
 });
 
-for (const malformed of ['missing error message', 'invalid JSON']) {
+const notification = { params: { subscription: 7, result: 'unrelated' } };
+for (const [malformed, frame] of Object.entries({
+  'missing error message': id => ({ id, error: { code: -32000 } }),
+  'invalid JSON': () => null,
+  'error with notification': id => ({ id, error: { code: -32000, message: 'failed' }, ...notification }),
+  'result with notification': () => ({ result: true, ...notification }),
+  'notification with ID': id => ({ id, ...notification }),
+  'reply with method': id => ({ id, result: true, method: 'watch_notif' }),
+})) {
   test(`malformed WebSocket reply (${malformed}) cleans up sent work and recovers`, { timeout: 5000 }, async t => {
     const peer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await once(peer, 'listening');
@@ -181,7 +189,8 @@ for (const malformed of ['missing error message', 'invalid JSON']) {
         first.send(JSON.stringify({ jsonrpc: '2.0', id, result: 7 }));
         first.send(JSON.stringify({ jsonrpc: '2.0', params: { subscription: 7, result: 'ready' } }));
       } else if (method === 'save') {
-        first.send(malformed === 'invalid JSON' ? '{' : JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32000 } }));
+        const fields = frame(id);
+        first.send(fields === null ? '{' : JSON.stringify({ jsonrpc: '2.0', ...fields }));
         first.send(JSON.stringify({ jsonrpc: '2.0', params: { subscription: 7, result: 'stale' } }));
       }
     });
