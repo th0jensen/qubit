@@ -8,6 +8,7 @@ use jsonrpsee::{
     BoundedSubscriptions, ConnectionId, MethodResponse, MethodSink, Methods,
     types::{ErrorCode, Id},
 };
+use serde_json::value::RawValue;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::dispatch::{Dispatch, Reply};
@@ -68,7 +69,9 @@ impl WorkerSocket {
                     Ok(call) if input.trim_start().starts_with('{') && call.id.is_some() => {
                         dispatch.request(call, false, false).await
                     }
-                    Err(e) if !e.is_data() => error(ErrorCode::ParseError),
+                    Err(_) if serde_json::from_str::<&RawValue>(&input).is_err() => {
+                        error(ErrorCode::ParseError)
+                    }
                     _ => error(ErrorCode::InvalidRequest),
                 };
                 if let Some(reply) = reply {

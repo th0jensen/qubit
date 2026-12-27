@@ -24,6 +24,15 @@ test("Worker acknowledges before sending and never recycles a socket's subscript
   // Reuse the request ID deliberately. It must not determine the stream ID.
   const call = (method, ...params) => ({ jsonrpc: "2.0", id: -42, method, params });
   const send = (message) => socket.send(JSON.stringify(message));
+  for (const invalid of [{ ...call("active"), method: 42 }, { ...call("active"), jsonrpc: "1.0" }]) {
+    const complete = JSON.stringify(invalid);
+    for (const [frame, code] of [[complete.slice(0, -1), -32700], [complete, -32600]]) {
+      socket.send(frame);
+      const reply = await next();
+      assert.equal(reply.id, null);
+      assert.equal(reply.error.code, code);
+    }
+  }
   send([call("watch"), { ...call("countdown", 0), id: 43 }]);
   const batch = await next();
   assert.equal(batch.id, null);
