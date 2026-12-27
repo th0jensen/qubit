@@ -2,7 +2,7 @@ import { type SignalOption, take_signal } from "./call_options";
 import type { Mutation, Query, Subscription } from "./handler";
 import type { StreamHandler, StreamHandlers } from "./handler/subscription";
 import { create_payload } from "./jsonrpc";
-import { type Handlers, type Plugins, create_path_builder } from "./path_builder";
+import { type Handlers, type PluginKey, type Plugins, create_path_builder, operations } from "./path_builder";
 import type { Transport } from "./transport";
 
 // ESM and CommonJS clients can use the same transport, even when the transport is frozen.
@@ -92,7 +92,7 @@ type ProxyClient<TServer, TPlugins extends Plugins> = AtEdge<
     [K in keyof TServer & ("query" | "mutate")]: TServer[K] extends (...args: infer A) => infer R
       ? (...args: [...A, SignalOption]) => R
       : never;
-  } & TPlugins,
+  } & { [K in keyof TPlugins as PluginKey<K>]: TPlugins[K] },
   { [K in keyof TServer]: ProxyClient<TServer[K], TPlugins> }
 > &
   TServer;
@@ -117,6 +117,10 @@ export function build_client<Server, TPlugins extends Plugins>(
   plugins: TPlugins,
 ): Client<Server, Handlers<TPlugins>>;
 export function build_client(client: Transport, plugins?: Plugins): unknown {
+  for (const name of operations) {
+    if (plugins && Object.hasOwn(plugins, name)) throw new TypeError(`Reserved plugin name: ${name}`);
+  }
+
   async function send(
     method: string[],
     sender: Transport["query"],

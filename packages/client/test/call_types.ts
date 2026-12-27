@@ -18,6 +18,22 @@ const extended = build_client<Server, typeof plugins>(http("/rpc"), plugins);
 extended.search.key() satisfies string;
 extended.search.query({ signal: "green" }, with_signal(signal)) satisfies Promise<number[]>;
 
+const mutatePlugin = { mutate: () => "plugin key" };
+// @ts-expect-error: a plugin cannot change the apparent return type of a real write
+build_client<Server, typeof mutatePlugin>(http("/rpc"), mutatePlugin);
+// @ts-expect-error: reserved keys are rejected even with inferred plugins
+build_client(http("/rpc"), { query: () => "plugin key" });
+// @ts-expect-error: the subscription operation is also reserved
+build_client(http("/rpc"), { ...plugins, subscribe: () => "plugin key" });
+
+declare const dynamic: Record<string, () => string>;
+const dynamicClient = build_client<Server, typeof dynamic>(http("/rpc"), dynamic);
+dynamicClient.save.mutate() satisfies Promise<boolean>;
+// @ts-expect-error: even a widened plugin dictionary cannot type a write as a local string
+const key: string = dynamicClient.save.mutate();
+// @ts-expect-error: a dynamic plugin dictionary cannot add a mutation to a query
+dynamicClient.search.mutate();
+
 const payload = { jsonrpc: "2.0" as const, id: 1, method: "ping", params: [] };
 http("/rpc").query(1, payload);
 multi("/rpc").mutate(1, payload);

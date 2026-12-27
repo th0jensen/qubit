@@ -5,6 +5,22 @@ import { text } from 'node:stream/consumers';
 import test from 'node:test';
 import { build_client, http, plain_http, with_signal } from '../dist/index.js';
 
+test('reserved plugin names fail before any operation can dispatch', async () => {
+  const calls = [];
+  const transport = http('/rpc', { fetch: async (_, init) => {
+    const { id, method } = JSON.parse(init.body); calls.push(method);
+    return Response.json({ jsonrpc: '2.0', id, result: true });
+  } });
+  for (const name of ['query', 'mutate', 'subscribe']) {
+    assert.throws(() => build_client(transport, { [name]: () => 'plugin key' }), new RegExp(`reserved.*${name}`, 'i'));
+  }
+  const api = build_client(transport, { key: path => path.join('/') });
+  assert.equal(api.catalog.mutate.key(), 'catalog/mutate');
+  assert.deepEqual(calls, []);
+  assert.equal(await api.catalog.mutate.mutate(), true);
+  assert.deepEqual(calls, ['catalog.mutate']);
+});
+
 for (const factory of [plain_http, http]) {
   test(`${factory.name}: a saved namespace keeps repeated, sibling and concurrent calls independent`, async t => {
     const writes = [];
