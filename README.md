@@ -240,6 +240,11 @@ to preserve their digits in `Value` and `Number`. With that feature, Serde can m
 buffered numbers for maps in untagged enums and flattened fields. Qubit rejects ambiguous
 decimals, exponents, `-0` and out-of-range integers there. Use concrete numeric fields.
 
+In `Value`, maps and buffered objects, Qubit rejects the key `$serde_json::private::RawValue`
+and, with arbitrary precision, `$serde_json::private::Number` before the handler runs.
+Serde can interpret these objects as scalars. Use a typed `Box<serde_json::value::RawValue>`
+field when you need the original JSON text.
+
 For maps keyed by `u64`, `i64`, `u128` or `i128`, use the exact integer string as the
 object key, for example `{ "18446744073709551615": "book" }`. For `usize` and `isize`,
 numeric lookups still work in the safe range. Outside it, use strings like

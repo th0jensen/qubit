@@ -691,6 +691,25 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
         WRITES.fetch_add(1, Ordering::SeqCst);
         value.to_string()
     }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    struct Document {
+        #[ts(type = "unknown")]
+        raw: Box<serde_json::value::RawValue>,
+    }
+    #[qubit::handler(mutation)]
+    fn document(_ctx: (), doc: Document) -> String {
+        WRITES.fetch_add(1, Ordering::SeqCst);
+        doc.raw.get().to_owned()
+    }
+    #[derive(serde::Deserialize, ts_rs::TS)]
+    struct Extra {
+        #[serde(flatten)]
+        data: Value,
+    }
+    #[qubit::handler(mutation)]
+    fn extra(_ctx: (), row: Extra) -> String {
+        save((), row.data)
+    }
     #[qubit::handler(mutation)]
     fn nested(_ctx: (), page: Page<Vec<Option<Number>>>) -> String {
         WRITES.fetch_add(1, Ordering::SeqCst);
@@ -705,6 +724,7 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
     #[serde(tag = "kind")]
     enum Payment {
         Json { data: Value },
+        Payload(Value),
         Transfer { amount: f32 },
         Refund { amount: f64 },
         Account { id: u64 },
@@ -714,7 +734,7 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
     fn pay(_ctx: (), payment: Payment) -> String {
         WRITES.fetch_add(1, Ordering::SeqCst);
         match payment {
-            Payment::Json { data } => data.to_string(),
+            Payment::Json { data } | Payment::Payload(data) => data.to_string(),
             Payment::Transfer { amount } => format!("transfer:{amount:.2}"),
             Payment::Refund { amount } => format!("refund:{amount:.2}"),
             Payment::Account { id } => format!("account:{id}"),
@@ -872,6 +892,8 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
     }
     let router = Router::new()
         .handler(save)
+        .handler(document)
+        .handler(extra)
         .handler(nested)
         .handler(typed)
         .handler(pay)
@@ -897,6 +919,37 @@ async fn integer_arguments_are_exact_or_rejected_before_writing() {
     let precise = Number::from_u128(u128::MAX).is_some();
     let limits = format!("{},{}", i128::MIN, u128::MAX);
     let mut cases = vec![("typed", limits.clone(), Some(limits))];
+    for object in [
+        r#"{"$serde_json::private::RawValue":"7"}"#,
+        r#"{"\u0024serde_json::private::RawValue":"18446744073709551617"}"#,
+    ] {
+        cases.push(("save", object.into(), None));
+        cases.push(("extra", object.into(), None));
+        cases.push(("save", format!(r#"{{"rows":[{object}]}}"#), None));
+        cases.push(("pay", format!(r#"{{"kind":"Json","data":{object}}}"#), None));
+        cases.push((
+            "document",
+            format!(r#"{{"raw":{object}}}"#),
+            Some(object.into()),
+        ));
+    }
+    let number = r#"{"$serde_json::private::Number":"7"}"#;
+    cases.push(("save", number.into(), (!precise).then(|| number.into())));
+    cases.push((
+        "pay",
+        r#"{"kind":"Payload","$serde_json::private::RawValue":"7"}"#.into(),
+        None,
+    ));
+    let ordinary = r#"{"label":"$serde_json::private::RawValue"}"#;
+    cases.push(("save", ordinary.into(), Some(ordinary.into())));
+    cases.push(("extra", ordinary.into(), Some(ordinary.into())));
+    let wide = r#"{"$amount":18446744073709551617}"#;
+    cases.push(("save", wide.into(), precise.then(|| wide.into())));
+    cases.push((
+        "document",
+        r#"{"raw":[7, 1.25, "text"]}"#.into(),
+        Some(r#"[7, 1.25, "text"]"#.into()),
+    ));
     for params in [
         "0,7.9",
         "-2e4,0",

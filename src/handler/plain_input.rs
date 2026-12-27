@@ -109,6 +109,7 @@ impl<'de, T: Deserialize<'de> + TS + 'static, const PLAIN_HTTP: bool> Deserializ
         let candidates = RefCell::new(Vec::new());
         let mode = Mode {
             plain: PLAIN_HTTP,
+            private_keys: raw.contains("\"$") || raw.contains("\"\\u0024"),
             depth: 0,
             probe: None,
             allow_decimal: &|| widths().allow_decimal,
@@ -158,6 +159,7 @@ impl<'de, T: Deserialize<'de> + TS + 'static, const PLAIN_HTTP: bool> Deserializ
 #[derive(Clone, Copy)]
 struct Mode<'a> {
     plain: bool,
+    private_keys: bool,
     depth: u8,
     probe: Option<*const u8>,
     allow_decimal: &'a dyn Fn() -> bool,
@@ -172,6 +174,32 @@ pub(super) fn unsafe_integer(token: &str) -> bool {
 }
 
 impl Mode<'_> {
+    // Serde can strip an enum tag or flatten fields before Value classifies
+    // the first remaining key. Check decoded wire keys, never synthetic maps
+    // from genuine RawValue or arbitrary-precision number tokens.
+    fn checked_map<'de, V: Visitor<'de>, E: de::Error>(
+        self,
+        raw: &'de str,
+        v: V,
+    ) -> Result<V::Value, E> {
+        if self.depth >= 127 {
+            return Err(E::custom("recursion limit exceeded"));
+        }
+        let keys: std::collections::HashMap<String, de::IgnoredAny> =
+            serde_json::from_str(raw).map_err(E::custom)?;
+        if keys.contains_key("$serde_json::private::RawValue")
+            || Number::from_u128(u128::MAX).is_some()
+                && keys.contains_key("$serde_json::private::Number")
+        {
+            return Err(E::custom("reserved serde_json object key"));
+        }
+        let mode = Mode {
+            depth: self.depth + 1,
+            ..self
+        };
+        decode_token(raw, |d| d.deserialize_map(Guard(v, mode))).map_err(E::custom)
+    }
+
     // Bindings::prepare appends e0 so unsafe integers cannot enter usize.
     // Once Serde identifies a float or JSON destination, use the original digits.
     fn original_number(self, raw: &str) -> &str {
@@ -236,9 +264,7 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<'_, D> {
         let id = typeid::of::<V::Value>();
         let precise = Number::from_u128(u128::MAX).is_some();
         let json = id == typeid::of::<Number>() || id == typeid::of::<Value>();
-        // Plain JSON needs a recursive walk even with arbitrary precision:
-        // a nested integer may carry the router's e0 marker.
-        if precise && json && !self.1.plain {
+        if precise && json && !self.1.plain && !self.1.private_keys {
             return self.0.deserialize_any(v);
         }
         let raw = <&RawValue>::deserialize(self.0)?.get();
@@ -248,6 +274,7 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<'_, D> {
             raw
         };
         match raw.as_bytes()[0] {
+            b'{' if self.1.private_keys => return self.1.checked_map(raw, v),
             b'{' | b'[' if self.1.depth >= 127 => {
                 return Err(de::Error::custom("recursion limit exceeded"));
             }
@@ -354,6 +381,10 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<'_, D> {
         self.0.deserialize_tuple_struct(name, len, Guard(v, self.1))
     }
     fn deserialize_map<V: Visitor<'de>>(self, v: V) -> Result<V::Value, D::Error> {
+        if self.1.private_keys {
+            let raw = <&RawValue>::deserialize(self.0)?;
+            return self.1.checked_map(raw.get(), v);
+        }
         self.0.deserialize_map(Guard(v, self.1))
     }
     fn deserialize_struct<V: Visitor<'de>>(
