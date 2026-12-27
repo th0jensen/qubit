@@ -232,8 +232,9 @@ impl Dispatch {
             Some(MethodCallback::Unsubscription(cb)) if self.subscriptions.is_some() => {
                 cb(id, params, self.conn, response_limit, ext)
             }
-            Some(_) => return error(ErrorCode::InternalError.into()),
-            None => return error(ErrorCode::MethodNotFound.into()),
+            Some(MethodCallback::Subscription(_) | MethodCallback::Unsubscription(_)) | None => {
+                return error(ErrorCode::MethodNotFound.into());
+            }
         };
         if !expects_reply || (response.is_subscription() && stream.is_none()) {
             return None;

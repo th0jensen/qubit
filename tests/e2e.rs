@@ -309,6 +309,12 @@ async fn websocket_limits_reconnect_and_guard_drain() {
         .into_service();
     let guard = qubit::ShutdownGuard::new(handle.clone());
     let app = axum::Router::new().fallback_service(service);
+    for m in ["idle", "idle_unsub"] {
+        let batch = json!([{"jsonrpc":"2.0","method":m}, {"jsonrpc":"2.0","method":m,"id":7}]);
+        let (_, replies) = rpc(&app, http::Method::POST, batch).await;
+        assert_eq!(replies.as_array().unwrap().len(), 1);
+        assert_eq!(replies[0]["error"]["code"], -32601);
+    }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(axum::serve(listener, app.clone()).into_future());
