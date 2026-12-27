@@ -6,7 +6,7 @@ pub mod ts;
 use futures::{Stream, StreamExt};
 use jsonrpsee::{
     DisconnectError, RpcModule, SubscriptionCloseResponse, SubscriptionMessage,
-    types::{Params, ResponsePayload},
+    types::{ErrorCode, Params, ResponsePayload},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -14,6 +14,7 @@ use ts_rs::TS;
 
 use std::pin::pin;
 
+use self::response::UnaryResponse;
 use self::{ctx::FromRequestExtensions, response::ResponseValue, ts::TsTypeTuple};
 
 /// A handler suitable for use with Qubit.
@@ -31,6 +32,12 @@ pub trait QubitHandler<Ctx, MSig>: 'static + Send + Sync + Clone {
     /// Call the handler with the provided `Ctx` and [`Params`]. The handler implementation
     /// must deserialise the parameters as required.
     fn call(&self, ctx: Self::Ctx, params: Params) -> Self::Return;
+
+    /// Unary dispatch uses this fallible entry point. Existing custom handlers
+    /// keep their `call` implementation by default.
+    fn try_call(&self, ctx: Self::Ctx, params: Params) -> Result<Self::Return, ErrorCode> {
+        Ok(self.call(ctx, params))
+    }
 }
 
 macro_rules! impl_handlers {
@@ -53,23 +60,21 @@ macro_rules! impl_handlers {
             type Params = ($($($params,)*)?);
             type Return = R;
 
-            fn call(
+            fn call(&self, ctx: Self::Ctx, params: Params) -> Self::Return {
+                <Self as QubitHandler<Ctx, (($($ctx, $($params,)*)?), R)>>::try_call(self, ctx, params)
+                    .expect("invalid handler parameters")
+            }
+
+            fn try_call(
                 &self,
                 #[allow(unused)] ctx: Self::Ctx,
-                #[allow(unused)] params: Params
-            ) -> Self::Return {
+                params: Params
+            ) -> Result<Self::Return, ErrorCode> {
+                // jsonrpsee includes the deserializer's diagnostic in error.data.
                 #[allow(non_snake_case)]
-                let ($($($params,)*)?) = match impl_handlers!(parse_impl params -> [$($($params,)*)?]) {
-                    Ok(params) => params,
-                    Err(e) => {
-                        // TODO: Something
-                        dbg!(e);
-                        panic!("fukc");
-                    }
-                };
-
-                // Call the handler, optionally with the context and any parameters.
-                self($(ctx, $($params,)*)?)
+                let ($($($params,)*)?) = impl_handlers!(parse_impl params -> [$($($params,)*)?])
+                    .map_err(|_| ErrorCode::InvalidParams)?;
+                Ok(self($(ctx, $($params,)*)?))
             }
         }
     };
@@ -140,16 +145,18 @@ pub trait RegisterableHandler<
 
 /// Register any handler that directly returns a [`ResponseValue`]. This will generally be the
 /// simplest of handlers, without any streaming or futures.
-impl<Ctx, T, MSig, MValue> RegisterableHandler<Ctx, MSig, MValue, marker::MResponse<MValue>> for T
+impl<Ctx, T, MSig, MValue, Mode> RegisterableHandler<Ctx, MSig, MValue, marker::MResponse<Mode>>
+    for T
 where
     Ctx: 'static + Clone + Send + Sync,
     MValue: marker::ResponseMarker,
+    Mode: marker::ResponseMarker,
     T: QubitHandler<Ctx, MSig>,
-    T::Return: ResponseValue<MValue>,
+    T::Return: UnaryResponse<MValue, Mode>,
 {
     /// The response is whatever is returned from the handler (plus any additional processing from
     /// [`ResponseValue::transform`]).
-    type Response = T::Return;
+    type Response = <T::Return as UnaryResponse<MValue, Mode>>::Success;
 
     /// These handlers will be registered using [`RpcModule::register_blocking_method`], so that
     /// the handler can be run on a new thread without blocking the server.
@@ -170,8 +177,10 @@ where
                                     return ResponsePayload::error(e);
                                 }
                             };
-                        let result = handler.call(ctx, params);
-                        ResponsePayload::success(result.transform())
+                        match handler.try_call(ctx, params) {
+                            Ok(value) => value.into_payload(),
+                            Err(code) => ResponsePayload::error(code),
+                        }
                     }
                 },
             )
@@ -181,17 +190,18 @@ where
 
 /// Register any handler that returns a [`Future`] which outputs a [`ResponseValue`]. This
 /// implementation covers `async` handlers.
-impl<Ctx, T, MSig, MValue>
-    RegisterableHandler<Ctx, MSig, MValue, marker::MFuture<marker::MResponse<MValue>>> for T
+impl<Ctx, T, MSig, MValue, Mode>
+    RegisterableHandler<Ctx, MSig, MValue, marker::MFuture<marker::MResponse<Mode>>> for T
 where
     Ctx: 'static + Clone + Send + Sync,
     MValue: marker::ResponseMarker,
+    Mode: marker::ResponseMarker,
     T: QubitHandler<Ctx, MSig>,
     T::Return: Future + Send,
-    <T::Return as Future>::Output: ResponseValue<MValue>,
+    <T::Return as Future>::Output: UnaryResponse<MValue, Mode>,
 {
     /// The response will be the `await`ed value of the returned future.
-    type Response = <T::Return as Future>::Output;
+    type Response = <<T::Return as Future>::Output as UnaryResponse<MValue, Mode>>::Success;
 
     /// These handlers will be registered using [`RpcModule::register_async_method`].
     fn register(self, module: &mut RpcModule<Ctx>, method_name: String) {
@@ -211,8 +221,10 @@ where
                                     return ResponsePayload::error(e);
                                 }
                             };
-                        let result = f.call(ctx, params).await;
-                        ResponsePayload::success(result.transform())
+                        match f.try_call(ctx, params) {
+                            Ok(future) => future.await.into_payload(),
+                            Err(code) => ResponsePayload::error(code),
+                        }
                     }
                 },
             )
