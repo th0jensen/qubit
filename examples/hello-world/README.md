@@ -1,23 +1,21 @@
 # Hello, world!
 
-The simplest Qubit setup possible.
+This example uses the Rust crate and TypeScript client from this checkout. To use the published packages instead, follow [Getting Started](../../README.md#getting-started).
 
-In one terminal, start the server.
+Start in the repository root with stable Rust, Node.js 24 or newer, and the pnpm version in the root `package.json`. Build the workspace client once, then start the server from the example directory so it generates `bindings.ts` next to `index.ts`:
 
 ```sh
+pnpm install --frozen-lockfile
+pnpm --filter @qubit-rs/client build
+cd examples/hello-world
 cargo run
 ```
 
-In another terminal, install TypeScript dependencies, and run the client!
+Leave the server running. In another terminal, from the repository root:
 
 ```sh
-corepack enable # if not enabled
-pnpm i
-pnpm start
+pnpm --filter hello-world check
+pnpm --filter hello-world start
 ```
 
-## Note
-
-The TypeScript client has some additional dependencies in order to get it up and running quickly,
-namely `ws`. This is not required for clients that are running in the web browser due to
-`WebSocket` existing, however in Node this is not the case.
+The client prints `received from server: Hello, world!` after an HTTP query. Stop the server with Ctrl+C.

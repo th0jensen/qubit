@@ -1,0 +1,11 @@
+error: duplicate Serde field `id`: `x` and `id` need distinct wire names
+ --> tests/ui/duplicate-wire-fields.rs:5:5
+  |
+5 |     id: u32,
+  |     ^^
+
+error: duplicate Serde field `userId`: `user_id` and `other` need distinct wire names
+  --> tests/ui/duplicate-wire-fields.rs:14:9
+   |
+14 |         other: String,
+   |         ^^^^^

@@ -106,7 +106,7 @@ impl AttributesBuilder {
     fn parse(&mut self, meta: ParseNestedMeta) -> Result<(), AttributesParseError> {
         if let Some(ident) = meta.path.get_ident() {
             // Try match the ident against a handler kind.
-            if let Ok(kind) = HandlerKind::try_from(ident.to_string().as_str()) {
+            if let Ok(kind) = ident.to_string().parse::<HandlerKind>() {
                 // Prevent redefining handler kind if it's already been passed.
                 if self.kind.is_some() {
                     return Err(AttributesParseError::KindProvided(ident.span()));
@@ -178,10 +178,10 @@ pub enum HandlerKind {
     Subscription,
 }
 
-impl TryFrom<&str> for HandlerKind {
-    type Error = ();
+impl std::str::FromStr for HandlerKind {
+    type Err = ();
 
-    fn try_from(s: &str) -> Result<Self, Self::Error> {
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         Ok(match s {
             "query" => Self::Query,
             "mutation" => Self::Mutation,

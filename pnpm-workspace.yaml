@@ -6,6 +6,9 @@ packages:
     - examples/chat-room-react
     - examples/counter
     - examples/hello-world
+    - examples/workers
 allowBuilds:
   '@biomejs/biome': true
   esbuild: true
+  sharp: false
+  workerd: true

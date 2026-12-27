@@ -1,25 +1,11 @@
 //! Anything related to runtime reflection of handlers.
-use std::{any::TypeId, collections::BTreeMap};
-
-use lazy_static::lazy_static;
-use linkme::distributed_slice;
-
-use crate::QubitHandler;
-
 /// The key to runtime handler reflection. In order to 'smuggle' information from the proc-macro
 /// back into the runtime, information needs to be stored in the binary. [`linkme`] is used to
 /// create a slice of function pointers, which can be added at compile time as the
-/// [`crate::handler`] proc-macro is expanded.
-#[distributed_slice]
-pub static HANDLER_DEFINITIONS: [fn() -> (TypeId, HandlerMeta)];
-
-lazy_static! {
-    /// Runtime utility to easily lookup [`HandlerMeta`] for a [`TypeId`].
-    static ref HANDLER_DEFINITIONS_MAP: BTreeMap<TypeId, HandlerMeta> = HANDLER_DEFINITIONS
-        .into_iter()
-        .map(|def_fn| def_fn())
-        .collect();
-}
+/// [`macro@crate::handler`] proc-macro is expanded.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[linkme::distributed_slice]
+pub static HANDLER_DEFINITIONS: [fn() -> (std::any::TypeId, HandlerMeta)];
 
 /// Kind of the handler. This will correspond with the method the user must call from
 /// TypeScript.
@@ -32,7 +18,7 @@ pub enum HandlerKind {
 
 /// Static metadata associated with handler.
 ///
-/// This should be generated with the [`handler`](crate::handler) macro.
+/// This should be generated with the [`handler`](macro@crate::handler) macro.
 #[derive(Clone, Debug)]
 pub struct HandlerMeta {
     /// Kind of the handler.
@@ -44,12 +30,28 @@ pub struct HandlerMeta {
 }
 
 impl HandlerMeta {
-    /// Lookup the [`HandlerMeta`] of a handler. If the handler is not found (such as if it wasn't
-    /// registered with [`crate::handler`], then this method will panic).
+    pub(crate) fn callback_kind(&self, is_stream: bool) -> HandlerKind {
+        if is_stream {
+            HandlerKind::Subscription
+        } else if self.kind == HandlerKind::Mutation {
+            HandlerKind::Mutation
+        } else {
+            HandlerKind::Query
+        }
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    /// Look up the [`HandlerMeta`] of a handler. Panics if the handler was not
+    /// registered with [`macro@crate::handler`].
     pub(crate) fn of<F, Ctx, MSig>(#[allow(unused)] handler: &F) -> &'static Self
     where
-        F: QubitHandler<Ctx, MSig>,
+        F: crate::QubitHandler<Ctx, MSig>,
     {
+        use std::{any::TypeId, collections::BTreeMap};
+        lazy_static::lazy_static! {
+            static ref HANDLER_DEFINITIONS_MAP: BTreeMap<TypeId, HandlerMeta> =
+                HANDLER_DEFINITIONS.iter().map(|def| def()).collect();
+        }
         HANDLER_DEFINITIONS_MAP.get(&TypeId::of::<F>()).unwrap()
     }
 }

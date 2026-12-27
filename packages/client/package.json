@@ -18,7 +18,8 @@
   "type": "module",
   "scripts": {
     "build": "tsup ./src/index.ts",
-    "check": "tsc"
+    "check": "tsc",
+    "test": "pnpm build && node --test test/*.test.mjs"
   },
   "files": [
     "dist"
@@ -45,7 +46,8 @@
   "license": "MIT",
   "devDependencies": {
     "tsup": "^8.5.1",
-    "typescript": "^5.7.2"
+    "typescript": "^5.7.2",
+    "ws": "8.21.3"
   },
   "tsup": {
     "format": [
@@ -54,5 +56,8 @@
     ],
     "splitting": true,
     "dts": true
+  },
+  "dependencies": {
+    "lossless-json": "^4.3.4"
   }
 }

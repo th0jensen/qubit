@@ -19,6 +19,20 @@ This is required to coordinate CI for releasing. Following this, open a PR into
 that a given pull request will be merged. It is recommended to open an issue or
 discussion post to discuss the proposed changes before working on them.
 
+### Test the client against the Rust server
+
+From the repository root, with stable Rust, Node.js 24 or newer, and pnpm installed:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm --filter @qubit-rs/client test
+cargo test --locked --test e2e --test websocket -- --include-ignored
+```
+
+The first test command builds the client and runs its transport tests. The second starts a Rust
+server on a free loopback port and checks unary errors over JSON-RPC and plain HTTP, then
+subscription rejection and recovery on one WebSocket. No separate server is needed.
+
 ## I have a question
 
 Create a new [discussion post](https://github.com/andogq/qubit/discussions/new?category=q-a).

@@ -1,0 +1,17 @@
+error: Qubit cannot represent a one-way Serde skip in a shared TypeScript type; use separate request and response types or #[serde(skip)] to omit it in both directions
+ --> tests/ui/directional-skip.rs:3:13
+  |
+3 |     #[serde(skip_serializing)]
+  |             ^^^^^^^^^^^^^^^^
+
+error: skip_serializing_if can omit a field required on input; use separate request and response types, or add #[serde(default)] if missing input is valid
+ --> tests/ui/directional-skip.rs:5:13
+  |
+5 |     #[serde(skip_serializing_if = "Vec::is_empty")]
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: Qubit cannot represent a one-way Serde skip in a shared TypeScript type; use separate request and response types or #[serde(skip)] to omit it in both directions
+ --> tests/ui/directional-skip.rs:7:29
+  |
+7 |     #[cfg_attr(all(), serde(skip_deserializing))]
+  |                             ^^^^^^^^^^^^^^^^^^
