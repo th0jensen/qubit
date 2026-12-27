@@ -1,7 +1,7 @@
 //! Decode at Qubit's wire boundary: serde's `Option` otherwise erases explicit JSON null.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod native;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", all(test, feature = "workers")))]
 pub(crate) mod worker;
 
 #[cfg(not(target_arch = "wasm32"))]

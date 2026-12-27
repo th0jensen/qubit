@@ -1,13 +1,12 @@
 use qubit::{Router, TypeScript};
 use serde_json::{Value, json};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 #[tokio::test]
 async fn unary_decode_errors_are_private_and_do_not_write() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-
     struct Checked;
     impl<'de> serde::Deserialize<'de> for Checked {
         fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
@@ -197,10 +196,6 @@ async fn rpc(app: &axum::Router, method: http::Method, body: impl ToString) -> (
 async fn native_envelopes_and_get_batches_protect_writes() {
     const GET: http::Method = http::Method::GET;
     const POST: http::Method = http::Method::POST;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
     type Count = Arc<AtomicUsize>;
     #[qubit::handler(mutation)]
     fn bump(count: Count) -> usize {
@@ -277,7 +272,7 @@ async fn native_envelopes_and_get_batches_protect_writes() {
 
 #[tokio::test]
 async fn websocket_limits_reconnect_and_guard_drain() {
-    use std::{sync::Arc, time::Duration};
+    use std::time::Duration;
     use tokio::{
         net::{TcpListener, TcpStream},
         sync::Notify,
@@ -382,7 +377,6 @@ async fn websocket_limits_reconnect_and_guard_drain() {
 #[tokio::test]
 #[ignore = "requires Node and a built packages/client"]
 async fn native_client_lifecycle() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     static WRITES: AtomicUsize = AtomicUsize::new(0);
 
     #[qubit::handler(subscription)]
