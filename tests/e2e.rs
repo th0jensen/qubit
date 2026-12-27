@@ -650,6 +650,14 @@ fn lookup(_ctx: (), page: Option<Page<String>>) -> (Option<Page<String>>, bool) 
     (page, found)
 }
 
+#[qubit::handler(mutation)]
+fn flags(
+    _ctx: (),
+    values: std::collections::BTreeMap<bool, String>,
+) -> std::collections::BTreeMap<bool, String> {
+    values
+}
+
 #[test]
 #[ignore = "requires TypeScript and a built workspace client"]
 fn strict_map_bindings() {
@@ -661,6 +669,24 @@ fn strict_map_bindings() {
     struct K(u64);
     #[derive(serde::Serialize, ts_rs::TS)]
     struct Named(BTreeMap<K, String>);
+
+    #[derive(Clone, serde::Serialize, ts_rs::TS)]
+    struct Flag(bool);
+    #[derive(Clone, serde::Deserialize, serde::Serialize, ts_rs::TS)]
+    enum Color {
+        Red,
+        Blue,
+    }
+    #[derive(Clone, serde::Serialize, ts_rs::TS)]
+    struct Shade(Color);
+    #[derive(Clone, serde::Serialize, ts_rs::TS)]
+    struct Sparse {
+        aliases: BTreeMap<Flag, String>,
+        colors: BTreeMap<Color, String>,
+        shades: BTreeMap<Shade, String>,
+        generic: Index<bool>,
+        palette: Index<Color>,
+    }
 
     #[qubit::handler(query)]
     fn labels() -> Index<String> {
@@ -690,7 +716,11 @@ fn strict_map_bindings() {
         input
     }
 
-    let router = Router::<()>::new().handler(labels).handler(totals);
+    let router = Router::<()>::new()
+        .handler(labels)
+        .handler(totals)
+        .handler(flags)
+        .with_type::<Sparse>();
     let path = format!("target/map-scope-{}.mts", std::process::id());
     std::fs::create_dir_all("target").unwrap();
     for export in [false, true] {
@@ -706,27 +736,48 @@ fn strict_map_bindings() {
             )
             .unwrap();
         assert!(!bindings.contains("@ts-nocheck"));
-        bindings.push_str("\ndeclare const api: QubitServer; export const label: string = (await api.labels.query()).title;\n");
+        bindings.push_str("\ndeclare const api: QubitServer; export const label: string | undefined = (await api.labels.query()).title;\n");
         bindings.push_str(r#"
             import { build_client, http, plain_http } from "../packages/client/dist/index.js";
             const rpc = build_client<QubitServer>(http("/rpc"));
             const plain = build_client<QubitServer>(plain_http("/plain"));
             const args = [{ count: 1n, extra: 2n }, { total: 3n }, { name: "n", values: { n: 4n } }] as const;
-            export const total: number | bigint = (await rpc.totals.mutate(...args)).extra;
+            export const total: number | bigint | undefined = (await rpc.totals.mutate(...args)).extra;
             export const exact: bigint = (await plain.totals.mutate(...args)).count;
+            const sparse: Sparse = { aliases: { true: "on" }, colors: {}, shades: {}, generic: {}, palette: { Red: "red" } };
+            sparse.aliases.true?.toUpperCase();
+            // @ts-expect-error An alias does not require both boolean keys.
+            sparse.aliases.false.toUpperCase();
+            // @ts-expect-error A generic map can omit a boolean key.
+            sparse.generic.true.toUpperCase();
+            // @ts-expect-error Generic enum keys can also be absent.
+            sparse.palette.Blue.toUpperCase();
+            // @ts-expect-error A newtype around an enum is still sparse.
+            sparse.shades.Red.toUpperCase();
+            // @ts-expect-error Optional keys must still belong to the enum.
+            sparse.colors.Green;
+            const empty = await rpc.flags.mutate({});
+            const partial = await plain.flags.mutate({ true: "on" });
+            // @ts-expect-error JSON-RPC does not supply missing entries.
+            empty.true.toUpperCase();
+            // @ts-expect-error Neither does plain HTTP.
+            partial.false.toUpperCase();
+            // @ts-expect-error An entry, when present, is a string.
+            await rpc.flags.mutate({ true: 42 });
             // @ts-expect-error Dynamic entries still require integers.
             await rpc.totals.mutate({ count: 1, invalid: "text" }, {}, args[2]);
             // @ts-expect-error The plain client still requires bigint entries.
             await plain.totals.mutate({ count: 1n, invalid: 2 }, {}, args[2]);
         "#);
         if export {
-            bindings.push_str("declare const named: Named; export const id: string = named['18446744073709551615'];\n");
+            bindings.push_str("declare const named: Named; export const id: string | undefined = named['18446744073709551615'];\n");
         }
         std::fs::write(&path, &bindings).unwrap();
         let status = std::process::Command::new("node")
             .args([
                 "packages/client/node_modules/typescript/bin/tsc",
                 "--strict",
+                "--noUncheckedIndexedAccess",
                 "--noEmit",
                 "--module",
                 "esnext",
@@ -898,6 +949,7 @@ async fn strict_typescript_bindings() {
             Router::new().nest("query", Router::new().handler(query)),
         )
         .handler(numbers)
+        .handler(flags)
         .handler(ledger)
         .handler(positions)
         .handler(wide)

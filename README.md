@@ -226,6 +226,10 @@ numeric lookups still work in the safe range. Outside it, use strings like
 `entries["9007199254740993"]` because JavaScript rounds the numeric key before lookup.
 Map values follow the same numeric rules as other fields.
 
+Maps can be empty or contain only some keys. Generated bindings mark boolean, enum
+and generic map entries optional. Check for a missing entry before using it, for
+example `flags.false?.toUpperCase()`.
+
 JSON-RPC clients expose wide results as `number | bigint`, including nested fields and
 subscription items. A `u64` can arrive as `7` or `9007199254740993n`. The generator also
 flags results containing `usize` or `isize`, or where inline, overridden or repeated fields

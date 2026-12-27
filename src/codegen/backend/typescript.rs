@@ -363,7 +363,7 @@ fn map_keys(source: &str, aliases: &BTreeMap<&str, &str>) -> io::Result<Option<S
             }
             // Unit enum keys already form a valid union of string literals.
             _ if code_chars(ty).all(|(_, c)| matches!(c, '"' | '\'' | '`' | ' ' | '|')) => {
-                continue;
+                output.push_str(&source[copied..end]);
             }
             _ => {
                 // A generic key's concrete type is known only at the use site.
@@ -374,6 +374,12 @@ fn map_keys(source: &str, aliases: &BTreeMap<&str, &str>) -> io::Result<Option<S
             }
         }
         copied = end;
+        // A map need not contain every possible key. ts-rs already marks
+        // direct enums optional, but not aliases, booleans or generic keys.
+        if !matches!(ty, "number" | "bigint") && source[end..].starts_with("]:") {
+            output.push_str("]?");
+            copied += 1;
+        }
     }
     if copied == 0 {
         return Ok(None);

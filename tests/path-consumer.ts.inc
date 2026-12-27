@@ -4,6 +4,14 @@ declare const process: { argv: string[] };
 const plugins = { lookup: (path: string[]) => path.join("/") };
 for (const transport of [http(`${process.argv[2]}/rpc`), plain_http(`${process.argv[2]}/plain`)]) {
     const api = build_client<QubitServer, typeof plugins>(transport, plugins);
+    const empty = await api.flags.mutate({});
+    const flags = await api.flags.mutate({ true: "on" });
+    if (Object.keys(empty).length || flags.true?.toUpperCase() !== "ON" || flags.false !== undefined)
+        throw new Error("wrong sparse flag entries");
+    if (false) {
+        // @ts-expect-error Even without noUncheckedIndexedAccess, the key may be absent.
+        flags.false.toUpperCase();
+    }
     const catalog = api.catalog;
     const archived: string = await api.archive.query.query.query();
     if (archived !== "query handler") throw new Error("wrong sibling namespace");
