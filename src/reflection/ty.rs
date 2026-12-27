@@ -4,10 +4,41 @@ use std::fmt::Display;
 
 use ts_rs::{Config, TS};
 
+use crate::codegen::code_chars;
+
+// Ignore delimiters inside nested types, quoted names and field docs.
+pub(crate) fn top_level_parts(text: &str, separator: char) -> impl Iterator<Item = &str> {
+    let mut depth = 0usize;
+    let mut start = 0;
+    code_chars(text)
+        .chain([(text.len(), separator)])
+        .filter_map(move |(i, ch)| {
+            match ch {
+                '{' | '[' | '(' | '<' => depth += 1,
+                '}' | ']' | ')' | '>' => depth = depth.saturating_sub(1),
+                _ if ch == separator && depth == 0 => {
+                    let part = text[start..i].trim();
+                    start = i + 1;
+                    return Some(part);
+                }
+                _ => {}
+            }
+            None
+        })
+}
+
+pub(crate) fn parameter_names(list: &str) -> impl Iterator<Item = &str> {
+    let inner = list
+        .strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+        .unwrap_or("");
+    top_level_parts(inner, ',').filter_map(|param| param.split([' ', '=']).find(|s| !s.is_empty()))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CodegenType {
     name: String,
-    parameters: String,
+    pub(crate) parameters: String,
 }
 
 impl CodegenType {
@@ -24,12 +55,17 @@ impl CodegenType {
             .unwrap()
             .strip_prefix(&name)
             .unwrap();
-        let (parameters, definition) = rest.split_once('=').expect("valid TS declaration");
+        // Defaults can contain both `=` and commas before the alias body.
+        let parameters = top_level_parts(rest, '=').next().unwrap();
+        let definition = rest.trim_start()[parameters.len()..]
+            .trim_start()
+            .strip_prefix('=')
+            .expect("valid TS declaration");
 
         // Process the definition.
         let definition = definition.strip_suffix(';').unwrap().trim().to_string();
 
-        let parameters = parameters.trim().to_string();
+        let parameters = parameters.to_string();
         (
             Self { name, parameters },
             definition,
@@ -43,10 +79,7 @@ impl CodegenType {
     }
 
     pub(crate) fn parameters(&self) -> impl Iterator<Item = &str> {
-        self.parameters
-            .split_once('<')
-            .into_iter()
-            .flat_map(|(_, params)| params.trim_end_matches('>').split(',').map(str::trim))
+        parameter_names(&self.parameters)
     }
 
     pub fn from_type<T: TS + 'static + ?Sized>() -> Self {

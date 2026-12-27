@@ -159,7 +159,7 @@ enum Internal {
 
 #[qubit::rpc_type]
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
-#[serde(tag = "kind", content = "data")]
+#[serde(tag = "tag\\b", content = "data\\n")]
 enum Adjacent {
     #[serde(rename = "\u{8}\u{c}\x007")]
     Control(String),
@@ -217,13 +217,13 @@ async fn serde_wire_shapes() {
     for (method, value, tagged) in [
         (
             "variants",
-            json!(["in_Progress", "a\\b", {"kind":"line\n\r\t","text":"v"}, {"kind":"\u{8}\u{c}\x007","data":"v"}]),
-            json!(["sin_Progress", "sa\\b", {"kind":"sline\n\r\t","text":"sv"}, {"kind":"s\u{8}\u{c}\x007","data":"sv"}]),
+            json!(["in_Progress", "a\\b", {"kind":"line\n\r\t","text":"v"}, {"tag\\b":"\u{8}\u{c}\x007","data\\n":"v"}]),
+            json!(["sin_Progress", "sa\\b", {"kind":"sline\n\r\t","text":"sv"}, {"tag\\b":"s\u{8}\u{c}\x007","data\\n":"sv"}]),
         ),
         (
             "variants",
-            json!(["a\\b", {"say\"hi":"v"}, {"kind":"line\n\r\t","text":"v"}, {"kind":"\u{8}\u{c}\x007","data":"v"}]),
-            json!(["sa\\b", {"say\"hi":"sv"}, {"kind":"sline\n\r\t","text":"sv"}, {"kind":"s\u{8}\u{c}\x007","data":"sv"}]),
+            json!(["a\\b", {"say\"hi":"v"}, {"kind":"line\n\r\t","text":"v"}, {"tag\\b":"\u{8}\u{c}\x007","data\\n":"v"}]),
+            json!(["sa\\b", {"say\"hi":"sv"}, {"kind":"sline\n\r\t","text":"sv"}, {"tag\\b":"s\u{8}\u{c}\x007","data\\n":"sv"}]),
         ),
         ("save_id", json!(7), json!("i7")),
         ("save_id", json!(u64::MAX), json!("i18446744073709551615")),
@@ -267,7 +267,14 @@ async fn serde_wire_shapes() {
     #[cfg(feature = "openrpc")]
     {
         let doc = router.openrpc("Serde", "1").unwrap();
-        for name in ["a\\b", "say\"hi", "line\n\r\t", "\u{8}\u{c}\x007"] {
+        for name in [
+            "a\\b",
+            "say\"hi",
+            "line\n\r\t",
+            "\u{8}\u{c}\x007",
+            "tag\\b",
+            "data\\n",
+        ] {
             assert!(
                 doc["components"]["schemas"]
                     .to_string()
@@ -1301,6 +1308,12 @@ fn strict_map_bindings() {
     #[qubit::ts]
     #[derive(Clone, serde::Serialize)]
     struct Key<T>(T);
+    #[qubit::ts]
+    #[derive(serde::Serialize)]
+    struct Defaults<T = Vec<(u32, String)>, Array = String> {
+        items: T,
+        values: Vec<Array>,
+    }
     #[qubit::ts(rename = "User")]
     #[derive(serde::Serialize)]
     struct Person {
@@ -1403,6 +1416,7 @@ fn strict_map_bindings() {
         .handler(flags)
         .with_type::<ScalarKeys>()
         .with_type::<Scoped<String>>()
+        .with_type::<Defaults>()
         .with_type::<Local<Person>>()
         .with_type::<Local<String>>()
         .with_type::<Library>()
@@ -1439,7 +1453,7 @@ fn strict_map_bindings() {
             const status: External = 'in_Progress';
             // @ts-expect-error Serde preserves the underscore.
             const incorrect: External = 'inProgress';
-            await rpc.variants.mutate(['a\\b', { 'say"hi': 'v' }, { kind: 'line\n\r\t', text: 'v' }, { kind: '\b\f\u00007', data: 'v' }]);
+            await rpc.variants.mutate(['a\\b', { 'say"hi': 'v' }, { kind: 'line\n\r\t', text: 'v' }, { 'tag\\b': '\b\f\u00007', 'data\\n': 'v' }]);
             // @ts-expect-error A backspace is not a literal backslash followed by b.
             const wrong: External = 'a\b';
             const quoted = { 'abc"xyz': 'title', 'path\\key': 'value', '': 'empty' };
@@ -1456,6 +1470,10 @@ fn strict_map_bindings() {
             scoped.values.push(2);
             // @ts-expect-error The parameter only controls the item and optional empty key.
             scoped.values.push('wrong');
+            const defaults: Defaults = { items: [[1, 'a']], values: ['b'] };
+            // @ts-expect-error Array defaults to string, not number.
+            defaults.values.push(1);
+            const custom: Defaults<number, boolean> = { items: 1, values: [true] };
             // @ts-expect-error The concrete flattened map requires string values.
             await rpc.properties.query({ name: 'n', extra: 1 }, quoted);
             // @ts-expect-error The quote is part of the wire name.

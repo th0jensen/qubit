@@ -28,6 +28,8 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
         }
     });
     item.attrs.insert(0, parse_quote!(#[ts(#attr)]));
+    escape_name(&mut item.attrs, "tag");
+    escape_name(&mut item.attrs, "content");
     match &mut item.data {
         Data::Struct(data)
             if options(&item.attrs, "serde").any(|m| m.path().is_ident("transparent")) =>
@@ -96,7 +98,7 @@ pub fn ts(attr: TokenStream, mut item: DeriveInput, schema: bool) -> TokenStream
                     let name = rule.apply_to_variant(&variant.ident.unraw().to_string());
                     variant.attrs.push(parse_quote!(#[ts(rename = #name)]));
                 } else {
-                    escape_rename(&mut variant.attrs);
+                    escape_name(&mut variant.attrs, "rename");
                 }
                 prepare_fields(&mut variant.fields, schema, buffered);
             }
@@ -196,14 +198,15 @@ fn serde_string(attrs: &[Attribute], key: &str) -> Option<String> {
 
 // ts-rs supplies the surrounding double quotes but interpolates the name
 // verbatim. Escape only the TS literal, leaving Serde and schemars untouched.
-fn escape_rename(attrs: &mut Vec<Attribute>) {
-    if let Some(name) = serde_string(attrs, "rename")
-        && !has_ts_option(attrs, &["rename", "skip"])
+fn escape_name(attrs: &mut Vec<Attribute>, key: &str) {
+    if let Some(name) = serde_string(attrs, key)
+        && !has_ts_option(attrs, &[key, "skip"])
     {
         let quoted = serde_json::to_string(&name).unwrap();
         let escaped = &quoted[1..quoted.len() - 1];
         if escaped != name {
-            attrs.push(parse_quote!(#[ts(rename = #escaped)]));
+            let key = quote::format_ident!("{key}");
+            attrs.push(parse_quote!(#[ts(#key = #escaped)]));
         }
     }
 }
@@ -301,7 +304,7 @@ fn prepare_fields(fields: &mut Fields, schema: bool, buffered: bool) {
         return;
     };
     for field in &mut fields.named {
-        escape_rename(&mut field.attrs);
+        escape_name(&mut field.attrs, "rename");
         if !skips_none(&field.attrs) {
             continue;
         }

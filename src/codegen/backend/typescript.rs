@@ -11,7 +11,10 @@ use crate::{
         Backend, BackendStage, HandlerBackend, HandlerCodegen, MAP_PREFIX, QUBIT_HEADER,
         TypeBackend, code_chars, count_references,
     },
-    reflection::{handler::HandlerKind, ty::CodegenType},
+    reflection::{
+        handler::HandlerKind,
+        ty::{CodegenType, parameter_names, top_level_parts},
+    },
     util::Node,
 };
 
@@ -414,27 +417,6 @@ fn validate_flattened_maps(
     Ok(())
 }
 
-// Separators inside quoted names, tuples and inline field types belong to the field.
-fn top_level_parts(text: &str, separator: char) -> impl Iterator<Item = &str> {
-    let mut depth = 0usize;
-    let mut start = 0;
-    code_chars(text)
-        .chain([(text.len(), separator)])
-        .filter_map(move |(i, ch)| {
-            match ch {
-                '{' | '[' | '(' | '<' => depth += 1,
-                '}' | ']' | ')' | '>' => depth = depth.saturating_sub(1),
-                _ if ch == separator && depth == 0 => {
-                    let part = text[start..i].trim();
-                    start = i + 1;
-                    return Some(part);
-                }
-                _ => {}
-            }
-            None
-        })
-}
-
 // ts-rs renders maps as mapped types. JSON object keys are strings, even when
 // their Rust type is a wide integer. Leave values and standalone aliases alone.
 fn map_keys(source: &str, aliases: &BTreeMap<&str, &str>) -> io::Result<Option<String>> {
@@ -446,10 +428,8 @@ fn map_keys(source: &str, aliases: &BTreeMap<&str, &str>) -> io::Result<Option<S
         if ch == 'e'
             && let Some(header) = source[i..].strip_prefix("export type ")
         {
-            parameters = header
-                .split_once(" = ")
-                .and_then(|(name, _)| name.split_once('<'))
-                .map_or("", |(_, params)| params.trim_end_matches('>'));
+            let name = top_level_parts(header, '=').next().unwrap();
+            parameters = name.find('<').map_or("", |start| &name[start..]);
         }
         if ch != '{' || !source[i..].starts_with(MAP_PREFIX) {
             continue;
@@ -469,10 +449,9 @@ fn map_keys(source: &str, aliases: &BTreeMap<&str, &str>) -> io::Result<Option<S
         }
         let mut ty = key;
         // Only the original reference is local. An alias body resolves globally.
-        if !parameters.split(',').any(|param| {
-            let param = param.trim();
-            !param.is_empty() && key.split(['<', '>', ',', ' ']).any(|part| part == param)
-        }) {
+        if !parameter_names(parameters)
+            .any(|param| key.split(['<', '>', ',', ' ']).any(|part| part == param))
+        {
             ty = resolve_alias(key, aliases);
         }
         match ty {
@@ -641,35 +620,41 @@ impl<W: Write> TypeBackend<W> for TypeScript {
         definition: &str,
         writer: &mut W,
     ) -> std::io::Result<()> {
-        write!(writer, "export type {name} = ")?;
-        let mut copied = 0;
-        let mut previous = None;
-        for (i, ch) in code_chars(definition) {
-            if ch.is_whitespace() || definition[i..].starts_with("/*") {
-                continue;
-            }
-            // ts-rs treats the empty string as a valid unquoted identifier.
-            if matches!(previous, Some('{' | ','))
-                && (ch == ':' || definition[i..].starts_with("?:"))
-            {
-                write!(writer, "{}\"\"", &definition[copied..i])?;
-                copied = i;
-            }
-            // A bare `Array` can be the user's parameter. Only an applied
-            // `Array<T>` in that same declaration refers to the global helper.
-            if ch == '<' {
-                let helper = definition[..i]
-                    .rsplit(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '$' | '.'))
-                    .next()
-                    .unwrap();
-                if matches!(helper, "Array" | "Record") && name.parameters().any(|p| p == helper) {
-                    let start = i - helper.len();
-                    write!(writer, "{}globalThis.", &definition[copied..start])?;
-                    copied = start;
+        write!(writer, "export type {}", name.identifier())?;
+        // A helper can be shadowed in a default as well as in the body.
+        for (definition, suffix) in [(name.parameters.as_str(), " = "), (definition, ";\n")] {
+            let mut copied = 0;
+            let mut previous = None;
+            for (i, ch) in code_chars(definition) {
+                if ch.is_whitespace() || definition[i..].starts_with("/*") {
+                    continue;
                 }
+                // ts-rs treats the empty string as a valid unquoted identifier.
+                if matches!(previous, Some('{' | ','))
+                    && (ch == ':' || definition[i..].starts_with("?:"))
+                {
+                    write!(writer, "{}\"\"", &definition[copied..i])?;
+                    copied = i;
+                }
+                // A bare `Array` can be the user's parameter. Only an applied
+                // `Array<T>` in that same declaration refers to the global helper.
+                if ch == '<' {
+                    let helper = definition[..i]
+                        .rsplit(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '$' | '.'))
+                        .next()
+                        .unwrap();
+                    if matches!(helper, "Array" | "Record")
+                        && name.parameters().any(|p| p == helper)
+                    {
+                        let start = i - helper.len();
+                        write!(writer, "{}globalThis.", &definition[copied..start])?;
+                        copied = start;
+                    }
+                }
+                previous = Some(ch);
             }
-            previous = Some(ch);
+            write!(writer, "{}{suffix}", &definition[copied..])?;
         }
-        writeln!(writer, "{};", &definition[copied..])
+        Ok(())
     }
 }
