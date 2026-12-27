@@ -17,6 +17,13 @@ export type RpcRequest = {
 export function encode_request(value: unknown): string {
   const json = stringify(value, null, undefined, [
     {
+      // The default encoder turns nonfinite numbers into null, which can clear an optional field.
+      test: (n) => (typeof n === "number" || n instanceof Number) && !Number.isFinite(Number(n)),
+      stringify: () => {
+        throw new TypeError("RPC number arguments must be finite");
+      },
+    },
+    {
       test: (n) => typeof n === "number" && Number.isInteger(n) && !Number.isSafeInteger(n),
       stringify: (n) => (n as number).toExponential(),
     },

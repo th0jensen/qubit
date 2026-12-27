@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
 import test from 'node:test';
 import commonjs from '../dist/index.cjs';
-import { build_client, multi, with_signal, ws } from '../dist/index.js';
+import { build_client, http, multi, plain_http, with_signal, ws } from '../dist/index.js';
 
 function sockets(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -18,6 +18,51 @@ function sockets(t) {
     }
   }
   return { WebSocket, instances };
+}
+
+for (const factory of [http, plain_http, ws, multi]) {
+  test(`${factory.name}: reject nonfinite arguments without dispatching or leaving calls pending`, async t => {
+    const fixture = sockets(t);
+    const sent = [];
+    const fetch = async (url, init) => {
+      const params = new URL(url).searchParams;
+      const raw = init.body ?? params.get('args') ?? decodeURIComponent(params.get('input'));
+      sent.push(raw);
+      if (factory === plain_http) return Response.json(true, { headers: { 'Content-Type': init.headers.accept } });
+      return Response.json({ jsonrpc: '2.0', id: JSON.parse(raw).id, result: true });
+    };
+    const transport = factory('http://example.test', { fetch, ...fixture, http: { fetch }, ws: fixture });
+    t.after(() => transport.close?.());
+    const api = build_client(transport);
+    const [peer] = fixture.instances;
+    if (peer) {
+      peer.send = raw => {
+        sent.push(raw);
+        peer.message({ id: JSON.parse(raw).id, result: true });
+      };
+      peer.dispatchEvent(new Event('open'));
+    }
+    const { signal } = new AbortController();
+    const error = { name: 'TypeError', message: /finite/ };
+    for (const value of [NaN, Infinity, -Infinity]) {
+      await assert.rejects(api.save.mutate(value, with_signal(signal)), error);
+      await assert.rejects(api.save.mutate({ rows: [{ value }] }), error);
+      await assert.rejects(api.read.query([value]), error);
+    }
+    await assert.rejects(api.save.mutate({ value: Object(Infinity) }), error);
+    await assert.rejects(api.save.mutate({ toJSON: () => NaN }), error);
+    if (peer) {
+      const failure = await new Promise(resolve => api.watch.subscribe({ value: Infinity }, { on_error: resolve }));
+      assert.match(failure.message, /finite/);
+    }
+    assert.deepEqual(sent, []);
+    assert.equal(getEventListeners(signal, 'abort').length, 0);
+    assert.equal(await api.save.mutate(null), true);
+    assert.equal(await api.read.query([7, -1.25, 9007199254740993n]), true);
+    assert.equal(sent.length, 2);
+    assert.match(sent[0], /\[null\]/);
+    assert.match(sent[1], /\[7,-1\.25,9007199254740993\]/);
+  });
 }
 
 for (const phase of ['connecting', 'open', 'backoff']) {
