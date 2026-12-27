@@ -110,11 +110,17 @@ export function build_client<Server, TPlugins extends Plugins>(
     },
     subscribe: (method, ...args: unknown[]) => {
       const { on_data, on_error, on_end } = get_handlers(args.pop() as StreamHandler<unknown>);
-      const p = send(method, client.mutate, args);
+      const report_error = (error: Error | { message: string }) => {
+        on_error(error instanceof Error ? error : Object.assign(new Error(error?.message), error));
+      };
+      // Setup and early unsubscribe share one acknowledgement. Report a
+      // rejection once and never send an unsubscribe for a failed request.
+      const p = send(method, client.mutate, args).catch(report_error);
 
       const transport_unsubscribe = sync_promise(async () => {
         // Get the response of the request
         const subscription_id = await p;
+        if (subscription_id === undefined) return () => {};
 
         let count = 0;
         let required_count: number | null = null;
@@ -157,8 +163,9 @@ export function build_client<Server, TPlugins extends Plugins>(
         // Send an unsubscribe message so the server knows we're not interested in the subscription
         const unsubscribe_method = method.slice(0, -1);
         const subscription_id = await p;
+        if (subscription_id === undefined) return;
         unsubscribe_method.push(`${method.at(-1)}_unsub`);
-        send(unsubscribe_method, client.query, [subscription_id]);
+        send(unsubscribe_method, client.query, [subscription_id]).catch(report_error);
 
         // Allow the transport to clean up
         transport_unsubscribe();

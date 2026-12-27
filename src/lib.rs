@@ -1,4 +1,5 @@
 mod codegen;
+mod dispatch;
 mod error;
 mod handler;
 mod reflection;
@@ -14,7 +15,8 @@ pub use self::{
     router::Router,
 };
 
-pub use jsonrpsee::Extensions;
+pub use dispatch::native::ShutdownGuard;
+pub use jsonrpsee::{Extensions, server::ServerHandle};
 
 #[doc(hidden)]
 #[path = "./private.rs"]

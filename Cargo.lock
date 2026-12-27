@@ -366,7 +366,7 @@ dependencies = [
  "swc_ecma_parser",
  "swc_eq_ignore_macros",
  "text_lines",
- "thiserror 2.0.20",
+ "thiserror",
  "unicode-width",
  "url",
 ]
@@ -1095,7 +1095,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
- "thiserror 2.0.20",
+ "thiserror",
  "tokio",
  "tower",
  "tracing",
@@ -1120,7 +1120,7 @@ dependencies = [
  "serde",
  "serde_json",
  "soketto",
- "thiserror 2.0.20",
+ "thiserror",
  "tokio",
  "tokio-stream",
  "tokio-util",
@@ -1137,7 +1137,7 @@ dependencies = [
  "http",
  "serde",
  "serde_json",
- "thiserror 2.0.20",
+ "thiserror",
 ]
 
 [[package]]
@@ -1447,10 +1447,12 @@ name = "qubit"
 version = "1.0.0-beta.3"
 dependencies = [
  "axum",
+ "base64",
  "derive_more",
  "futures",
  "http",
  "hyper",
+ "hyper-util",
  "jsonrpsee",
  "lazy_static",
  "linkme",
@@ -1458,10 +1460,11 @@ dependencies = [
  "rstest",
  "serde",
  "serde_json",
- "serde_qs",
+ "soketto",
  "static_assertions",
- "thiserror 2.0.20",
+ "thiserror",
  "tokio",
+ "tokio-util",
  "tower",
  "tracing",
  "trait-variant",
@@ -1477,7 +1480,7 @@ dependencies = [
  "quote",
  "rstest",
  "syn 2.0.119",
- "thiserror 2.0.20",
+ "thiserror",
  "trybuild",
  "ts-rs-macros 11.1.0",
 ]
@@ -1762,17 +1765,6 @@ dependencies = [
  "itoa",
  "serde",
  "serde_core",
-]
-
-[[package]]
-name = "serde_qs"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd34f36fe4c5ba9654417139a9b3a20d2e1de6012ee678ad14d240c22c78d8d6"
-dependencies = [
- "percent-encoding",
- "serde",
- "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -2133,31 +2125,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "1.0.69"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
-dependencies = [
- "thiserror-impl 1.0.69",
-]
-
-[[package]]
-name = "thiserror"
 version = "2.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec86235f5fcc2a73650310756d2ac5b138a5780bbbdfae3eeccec992c435ba4f"
 dependencies = [
- "thiserror-impl 2.0.20",
-]
-
-[[package]]
-name = "thiserror-impl"
-version = "1.0.69"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
+ "thiserror-impl",
 ]
 
 [[package]]
@@ -2428,7 +2400,7 @@ dependencies = [
  "semver",
  "serde_json",
  "smol_str",
- "thiserror 2.0.20",
+ "thiserror",
  "tokio",
  "ts-rs-macros 12.0.1",
  "url",

@@ -5,7 +5,7 @@ pub mod ts;
 
 use futures::{Stream, StreamExt};
 use jsonrpsee::{
-    DisconnectError, RpcModule, SubscriptionCloseResponse, SubscriptionMessage,
+    RpcModule, SubscriptionCloseResponse, SubscriptionMessage,
     types::{ErrorCode, Params, ResponsePayload},
 };
 use serde::Deserialize;
@@ -232,9 +232,7 @@ where
     }
 }
 
-/// Register any handler that returns a [`Stream`] containing items implementing [`ResponseValue`].
-/// This implementation will only handle [`Stream`]s which are directly returned from a handler
-/// (not async handlers).
+/// Register a subscription that returns a [`Stream`] directly.
 impl<Ctx, T, MValue, MSig> RegisterableHandler<Ctx, MSig, MValue, marker::MStream<MValue>> for T
 where
     Ctx: 'static + Clone + Send + Sync,
@@ -247,66 +245,14 @@ where
     /// produced multiple times.
     type Response = <T::Return as Stream>::Item;
 
-    /// These handlers will be registered usig [`RpcModule::register_subscription`].
     fn register(self, module: &mut RpcModule<Ctx>, method_name: String) {
-        let notif_method_name = format!("{method_name}_notif");
-        let unsub_method_name = format!("{method_name}_unsub");
-
-        module
-            .register_subscription(
-                Box::leak(method_name.into_boxed_str()),
-                Box::leak(notif_method_name.into_boxed_str()),
-                Box::leak(unsub_method_name.into_boxed_str()),
-                move |params, pending, ctx, extensions| {
-                    let f = self.clone();
-
-                    async move {
-                        let ctx =
-                            match Self::Ctx::from_request_extensions((*ctx).clone(), extensions)
-                                .await
-                            {
-                                Ok(ctx) => ctx,
-                                Err(e) => {
-                                    pending.reject(e).await;
-                                    return SubscriptionCloseResponse::None;
-                                }
-                            };
-
-                        let sink = pending.accept().await.unwrap();
-
-                        // Track the number of items emitted through the subscription
-                        let mut count = 0;
-                        let subscription_id = sink.subscription_id();
-
-                        let mut stream = pin!(f.call(ctx, params));
-
-                        while let Some(item) = stream.next().await {
-                            let item = serde_json::value::to_raw_value(&item.transform()).unwrap();
-                            if let Some(DisconnectError(..)) = sink.send(item).await.err() {
-                                break;
-                            };
-
-                            count += 1;
-                        }
-
-                        // Notify that stream is closing
-                        SubscriptionCloseResponse::Notif(SubscriptionMessage::from(
-                            serde_json::value::to_raw_value(
-                                &json!({ "close_stream": subscription_id, "count": count }),
-                            )
-                            .unwrap(),
-                        ))
-                    }
-                },
-            )
-            .unwrap();
+        register_subscription(module, method_name, self, |stream| {
+            std::future::ready(stream)
+        });
     }
 }
 
-// TODO: Combine the duplicated `register_subscription` logic between sync and async streams.
-
-/// Register any handler that returns a [`Future`] that outputs a [`Stream`] containing items
-/// implementing [`ResponseValue`]. This implementation only supports async handlers.
+/// Register a subscription whose [`Future`] resolves to a [`Stream`].
 impl<Ctx, T, MValue, MSig>
     RegisterableHandler<Ctx, MSig, MValue, marker::MFuture<marker::MStream<MValue>>> for T
 where
@@ -320,57 +266,99 @@ where
     type Response = <<T::Return as Future>::Output as Stream>::Item;
 
     fn register(self, module: &mut RpcModule<Ctx>, method_name: String) {
-        let notif_method_name = format!("{method_name}_notif");
-        let unsub_method_name = format!("{method_name}_unsub");
+        register_subscription(module, method_name, self, |future| future);
+    }
+}
 
-        module
-            .register_subscription(
-                Box::leak(method_name.into_boxed_str()),
-                Box::leak(notif_method_name.into_boxed_str()),
-                Box::leak(unsub_method_name.into_boxed_str()),
-                move |params, pending, ctx, extensions| {
-                    let f = self.clone();
+fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
+    module: &mut RpcModule<Ctx>,
+    method_name: String,
+    handler: T,
+    into_future: impl Fn(T::Return) -> Fut + Copy + Send + Sync + 'static,
+) where
+    Ctx: 'static + Clone + Send + Sync,
+    T: QubitHandler<Ctx, MSig>,
+    T::Return: Send,
+    MValue: marker::ResponseMarker,
+    Fut: Future<Output = S> + Send,
+    S: Stream + Send,
+    S::Item: Send + ResponseValue<MValue>,
+{
+    let notif_method_name = format!("{method_name}_notif");
+    let unsub_method_name = format!("{method_name}_unsub");
 
-                    async move {
-                        let ctx =
-                            match Self::Ctx::from_request_extensions((*ctx).clone(), extensions)
-                                .await
-                            {
-                                Ok(ctx) => ctx,
-                                Err(e) => {
-                                    pending.reject(e).await;
+    module
+        .register_subscription(
+            Box::leak(method_name.into_boxed_str()),
+            Box::leak(notif_method_name.into_boxed_str()),
+            Box::leak(unsub_method_name.into_boxed_str()),
+            move |params, pending, ctx, mut extensions| {
+                let handler = handler.clone();
+                let shutdown = extensions.remove::<crate::dispatch::native::SubscriptionShutdown>();
+                async move {
+                    let subscribe = async move {
+                        let ctx = match T::Ctx::from_request_extensions((*ctx).clone(), extensions)
+                            .await
+                        {
+                            Ok(ctx) => ctx,
+                            Err(error) => {
+                                pending.reject(error).await;
+                                return SubscriptionCloseResponse::None;
+                            }
+                        };
+                        let stream = match handler.try_call(ctx, params) {
+                            Ok(stream) => stream,
+                            Err(error) => {
+                                pending.reject(error).await;
+                                return SubscriptionCloseResponse::None;
+                            }
+                        };
+                        let Ok(sink) = pending.accept().await else {
+                            return SubscriptionCloseResponse::None;
+                        };
+                        let produce = async {
+                            let mut count = 0_u64;
+                            let mut stream = pin!(into_future(stream).await);
+                            while let Some(item) = stream.next().await {
+                                let Ok(item) = serde_json::value::to_raw_value(&item.transform())
+                                else {
+                                    break;
+                                };
+                                if sink.send(item).await.is_err() {
                                     return SubscriptionCloseResponse::None;
                                 }
-                            };
-
-                        let sink = pending.accept().await.unwrap();
-
-                        // Track the number of items emitted through the subscription
-                        let mut count = 0;
-                        let subscription_id = sink.subscription_id();
-
-                        let mut stream = pin!(f.call(ctx, params).await);
-
-                        while let Some(item) = stream.next().await {
-                            let item = serde_json::value::to_raw_value(&item.transform()).unwrap();
-                            if let Some(DisconnectError(..)) = sink.send(item).await.err() {
-                                break;
-                            };
-                            count += 1;
+                                count += 1;
+                            }
+                            let summary =
+                                json!({"close_stream": sink.subscription_id(), "count": count});
+                            SubscriptionCloseResponse::Notif(SubscriptionMessage::from(
+                                serde_json::value::to_raw_value(&summary).unwrap(),
+                            ))
+                        };
+                        tokio::select! {
+                            biased;
+                            _ = sink.closed() => SubscriptionCloseResponse::None,
+                            response = produce => response,
                         }
-
-                        // Notify that stream is closing
-                        SubscriptionCloseResponse::Notif(SubscriptionMessage::from(
-                            serde_json::value::to_raw_value(
-                                &json!({ "close_stream": subscription_id, "count": count }),
-                            )
-                            .unwrap(),
-                        ))
+                    };
+                    // Raw modules have no socket shutdown signal. For native sockets
+                    // also interrupt context extraction before the handshake.
+                    let Some(shutdown) = shutdown else {
+                        return subscribe.await;
+                    };
+                    let Some(receiver) = shutdown.0.upgrade() else {
+                        return SubscriptionCloseResponse::None;
+                    };
+                    let mut cancel = (*receiver).clone();
+                    tokio::select! {
+                        biased;
+                        _ = cancel.changed() => SubscriptionCloseResponse::None,
+                        response = subscribe => response,
                     }
-                },
-            )
-            .unwrap();
-    }
+                }
+            },
+        )
+        .unwrap();
 }
 
 #[cfg(test)]
