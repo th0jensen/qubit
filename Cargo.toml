@@ -20,20 +20,23 @@ exclude = ["./client", "./example"]
 
 [dependencies]
 axum = "0.8"
+base64 = "0.22"
 futures = "0.3.31"
 http = "1.3"
 hyper = { version = "1.6", features = ["server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 jsonrpsee = { version = "0.25", features = ["server"] }
 serde = { version = "1.0.219", features = ["derive"] }
-serde_json = "1.0.140"
-tokio = { version = "1.44", features = ["rt", "rt-multi-thread"] }
+serde_json = { version = "1.0.140", features = ["raw_value"] }
+soketto = { version = "0.8", features = ["http"] }
+tokio = { version = "1.44", features = ["macros", "rt", "rt-multi-thread", "sync"] }
+tokio-util = { version = "0.7", features = ["compat"] }
 tower = { version = "0.5", features = ["util"] }
 ts-rs = { version = "12.0.1", features = [
   "serde-compat",
 ], default-features = false }
 qubit-macros = { version = "1.0.0-beta.1", path = "./crates/qubit-macros" }
 trait-variant = "0.1.2"
-serde_qs = "0.13.0"
 urlencoding = "2.1.3"
 derive_more = { version = "2.0.1", features = ["deref"] }
 linkme = "0.3.33"

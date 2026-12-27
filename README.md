@@ -115,6 +115,18 @@ const message = await api.hello_world.query();
 console.log("received from server:", message);
 ```
 
+## Native service in this checkout
+
+`router.as_rpc(ctx).into_service()` returns the service and its handle. Keep
+`let _guard = qubit::ShutdownGuard::new(handle);` in the serving scope to stop
+new RPC calls and drain accepted WebSocket calls on drop. Axum owns the listener.
+Drop all service clones before awaiting `stopped()` on a saved handle clone.
+
+GET accepts queries only, including in batches. Use POST or WebSocket for mutations.
+For zero arguments, omit `params` or send `[]`. Explicit `null` is invalid.
+Notifications have no reply (HTTP 204). The native service limits requests and
+batch replies to 10 MiB. An oversized batch reply does **not** cancel later writes.
+
 ## Examples
 
 Checkout all the examples in the [`examples`](./examples) directory.
