@@ -1,4 +1,5 @@
 import { http, type HttpOptions, type SocketOptions, type Transport, ws } from ".";
+import { subscription_rpc } from "../jsonrpc";
 
 export type MultiOptions = {
   ws?: SocketOptions;
@@ -25,8 +26,10 @@ export function multi(host: string, options?: MultiOptions) {
       lifetime.abort(new Error("Transport is closed"));
       ws_client.close();
     },
-    query: http_client.query,
-    mutate: http_client.mutate,
+    query: (id, payload, signal?: AbortSignal) =>
+      (payload[subscription_rpc] ? ws_client : http_client).query(id, payload, signal),
+    mutate: (id, payload, signal?: AbortSignal) =>
+      (payload[subscription_rpc] ? ws_client : http_client).mutate(id, payload, signal),
     subscribe: ws_client.subscribe,
     for_subscription: ws_client.for_subscription,
   } satisfies Transport;

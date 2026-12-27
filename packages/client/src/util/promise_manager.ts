@@ -12,9 +12,18 @@ export function create_promise_manager() {
 
   return {
     /** Send some payload, for a given ID */
-    wait_for: (id: string | number): Promise<RpcResponse<unknown>> => {
+    wait_for: (
+      id: string | number,
+      on_response?: (response: RpcResponse<unknown>) => void,
+    ): Promise<RpcResponse<unknown>> => {
       return new Promise((resolve, reject) => {
-        promises.set(id, { resolve, reject });
+        promises.set(id, {
+          resolve(response) {
+            on_response?.(response);
+            resolve(response);
+          },
+          reject,
+        });
       });
     },
 

@@ -224,6 +224,9 @@ importers:
       typescript:
         specifier: ^5.7.2
         version: 5.9.3
+      ws:
+        specifier: 8.21.3
+        version: 8.21.3
 
   packages/svelte:
     dependencies:

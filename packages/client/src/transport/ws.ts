@@ -1,5 +1,5 @@
 import type { Transport } from ".";
-import type { RpcRequest, RpcResponse } from "../jsonrpc";
+import { type RpcRequest, type RpcResponse, type SubscriptionScope, subscription_rpc } from "../jsonrpc";
 import { type SocketOptions, create_promise_manager, create_socket, create_subscription_manager } from "../util";
 
 export function ws(host: string, socket_options?: SocketOptions) {
@@ -33,9 +33,20 @@ export function ws(host: string, socket_options?: SocketOptions) {
   ): Promise<RpcResponse<any>> => {
     if (closed) throw closed;
     signal?.throwIfAborted();
+    const scope = payload[subscription_rpc];
     // Independent callers can reuse an ID. Only this socket owns the wire namespace.
     const wire_id = next_wire_id++;
-    const result = requests.wait_for(wire_id);
+    const result = requests.wait_for(
+      wire_id,
+      scope && !scope.stopping
+        ? (response) => {
+            if (response.type === "ok" && (typeof response.value === "number" || typeof response.value === "string")) {
+              scope.owner = socket.connection();
+              subscriptions.acknowledge(response.value);
+            }
+          }
+        : undefined,
+    );
     const abort = () => {
       socket.discard(wire_id);
       requests.reject(wire_id, signal?.reason);
@@ -44,6 +55,9 @@ export function ws(host: string, socket_options?: SocketOptions) {
     try {
       const data = JSON.stringify({ ...payload, id: wire_id });
       // A custom toJSON can synchronously abort or close the transport.
+      if (scope?.stopping && (!scope.owner || scope.owner !== socket.connection())) {
+        throw new Error("WebSocket disconnected");
+      }
       if (!closed && !signal?.aborted) socket.send(wire_id, data);
     } catch (error) {
       requests.reject(wire_id, error);
@@ -73,18 +87,18 @@ export function ws(host: string, socket_options?: SocketOptions) {
     query: send_request,
     mutate: send_request,
     subscribe,
-    for_subscription: () => {
-      let owner: WebSocket | undefined;
+    for_subscription(this: Transport) {
+      const scope: SubscriptionScope = {};
       return {
-        mutate: send_request,
+        mutate: (id, payload, signal) => this.mutate(id, { ...payload, [subscription_rpc]: scope }, signal),
         subscribe: (id, on_data) => {
-          owner = socket.connection();
-          return subscribe(id, on_data);
+          if (!scope.owner || scope.owner !== socket.connection()) throw new Error("WebSocket disconnected");
+          if (!this.subscribe) throw new Error("Transport does not support subscriptions");
+          return this.subscribe(id, on_data);
         },
-        query: (id, payload) => {
-          // Subscription IDs belong to the connection that acknowledged setup.
-          if (!owner || owner !== socket.connection()) return Promise.reject(new Error("WebSocket disconnected"));
-          return send_request(id, payload);
+        query: (id, payload, signal) => {
+          scope.stopping = true;
+          return this.query(id, { ...payload, [subscription_rpc]: scope }, signal);
         },
       };
     },

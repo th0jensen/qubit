@@ -173,7 +173,13 @@ test('multi sets up and tears down subscriptions on their own connection', async
     http.push(args);
     return Response.json({ jsonrpc: '2.0', id: 0, result: true });
   } } });
-  const api = build_client(transport);
+  const resume = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  let pause = true;
+  const api = build_client({ ...transport, async query(...args) {
+    if (pause) { entered.resolve(); await resume.promise; }
+    return transport.query(...args);
+  } });
   const seen = [];
   async function watch(peer, label) {
     const stop = api.watch.subscribe(label, { on_data: v => seen.push([label, v]) });
@@ -186,12 +192,15 @@ test('multi sets up and tears down subscriptions on their own connection', async
   const [first] = fixture.instances;
   first.dispatchEvent(new Event('open'));
   const old = await watch(first, 'first');
+  old();
+  await entered.promise;
   first.dispatchEvent(new Event('close'));
   t.mock.timers.tick(500);
   const second = fixture.instances[1];
   second.dispatchEvent(new Event('open'));
   const current = await watch(second, 'second');
-  old();
+  pause = false;
+  resume.resolve();
   await new Promise(setImmediate);
   second.message({ params: { subscription: 7, result: 'still live' } });
   current();

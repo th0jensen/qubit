@@ -8,20 +8,25 @@ type Subscription = { queue: unknown[]; handler?: SubscriptionHandler };
  * registered, all previous messages will be replayed.
  */
 export function create_subscription_manager() {
-  let subscriptions: Record<string | number, Subscription> = {};
+  // A retired ID has no handler or payload queue. Only a new setup acknowledgement
+  // (or explicit registration) may open that ID again on this connection.
+  const subscriptions = new Map<string | number, Subscription | null>();
 
   function get_subscription(id: string | number): Subscription {
-    let subscription = subscriptions[id];
+    let subscription = subscriptions.get(id);
     if (!subscription) {
-      subscription = subscriptions[id] = { queue: [] };
+      subscription = { queue: [] };
+      subscriptions.set(id, subscription);
     }
 
     return subscription;
   }
 
   return {
+    acknowledge: get_subscription,
     /** Handle an incoming message */
     handle: (message: RpcSubscriptionMessage<unknown>) => {
+      if (subscriptions.get(message.id) === null) return;
       // Fetch the subscription (creating it if it doesn't exist)
       const subscription = get_subscription(message.id);
 
@@ -50,7 +55,7 @@ export function create_subscription_manager() {
 
       // Empty out anything that's currently in the queue
       for (const value of subscription.queue) {
-        if (subscriptions[id] !== subscription) break;
+        if (subscriptions.get(id) !== subscription) break;
         handler(value);
       }
       subscription.queue = [];
@@ -58,10 +63,10 @@ export function create_subscription_manager() {
 
     /** Remove the given subscription. */
     remove: (id: string | number) => {
-      delete subscriptions[id];
+      subscriptions.set(id, null);
     },
     clear: () => {
-      subscriptions = {};
+      subscriptions.clear();
     },
   };
 }

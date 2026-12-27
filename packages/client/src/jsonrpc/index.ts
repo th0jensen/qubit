@@ -1,4 +1,9 @@
+// Local routing metadata survives object spread in decorators but never enters JSON.
+export const subscription_rpc = Symbol.for("@qubit-rs/client/subscription-rpc");
+export type SubscriptionScope = { owner?: WebSocket; stopping?: boolean };
+
 export type RpcRequest = {
+  [subscription_rpc]?: SubscriptionScope;
   jsonrpc: "2.0";
   method: string;
   id: string | number;
