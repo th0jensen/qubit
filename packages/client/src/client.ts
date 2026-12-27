@@ -58,7 +58,7 @@ type AtEdge<T, Yes, No> = T extends HasNestedObject<T> ? Yes : No;
 
 // JSON-RPC has no width tags. The generator flags results that can also
 // contain pointer-sized integers, otherwise u32 and float stay number.
-type RpcValue<T, Sizes extends boolean = false> = T extends bigint
+export type RpcValue<T, Sizes extends boolean = false> = T extends bigint
   ? number | bigint
   : T extends number
     ? true extends Sizes

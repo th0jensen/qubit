@@ -1,3 +1,16 @@
+# Type a JSON-RPC result
+
+Use `RpcOutput<Data>` for a variable or prop that receives a result from `http`, `ws`, or `multi`. JSON-RPC has no integer width tags, so even nested `bigint` fields become `number | bigint`. Ordinary `number` fields stay `number`.
+
+```ts
+import type { RpcOutput } from "@qubit-rs/client";
+import type { Data } from "./bindings";
+
+const data: RpcOutput<Data> = await api.data.query();
+```
+
+If the generated handler flags a pointer-sized result (for example, `Query<[], Data, true>`), use `RpcOutput<Data, true>` to widen numeric fields too. For tagged `plain_http`, use `Data` directly.
+
 # Cancel a query or mutation
 
 Pass `with_signal(signal)` **after the RPC arguments**. It also works as the only argument to a zero-argument procedure. Existing calls without a signal work as before.
