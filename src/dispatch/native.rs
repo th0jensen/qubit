@@ -1,15 +1,16 @@
 use std::{collections::HashMap, convert::Infallible, sync::Arc};
 
 use axum::body::Body;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use futures::{
     StreamExt,
     io::{BufReader, BufWriter},
 };
-use http::{Method, Request};
+use http::{Method, Request, StatusCode, header};
 use hyper_util::rt::TokioIo;
 use jsonrpsee::{
     BatchResponseBuilder, BoundedSubscriptions, ConnectionId, MethodResponse, MethodSink, Methods,
-    core::TEN_MB_SIZE_BYTES as LIMIT,
+    core::{TEN_MB_SIZE_BYTES as LIMIT, http_helpers::read_header_value},
     server::{
         ConnectionGuard, HttpBody, HttpResponse, StopHandle,
         http::{content_type_is_json, response},
@@ -170,14 +171,28 @@ pub(crate) async fn serve(
         subscriptions: None,
     };
     if soketto::handshake::http::is_upgrade_request(&req) {
+        if req.method() != Method::GET {
+            return Ok(http::Response::builder()
+                .status(StatusCode::METHOD_NOT_ALLOWED)
+                .header(header::ALLOW, "GET")
+                .body(HttpBody::empty())
+                .unwrap());
+        }
+        // Soketto checks only the encoded length, not the 16-byte nonce.
+        let valid_key = read_header_value(req.headers(), header::SEC_WEBSOCKET_KEY)
+            .is_some_and(|key| STANDARD.decode_slice(key, &mut [0; 16]) == Ok(16));
         let mut handshake = soketto::handshake::http::Server::new();
-        let reply = match handshake.receive_request(&req) {
-            Ok(reply) => reply,
-            Err(e) => {
-                return Ok(HttpResponse::new(HttpBody::from(format!(
-                    "WS upgrade handshake failed: {e}"
-                ))));
-            }
+        let reply = if valid_key
+            && read_header_value(req.headers(), header::SEC_WEBSOCKET_VERSION) == Some("13")
+            && let Ok(reply) = handshake.receive_request(&req)
+        {
+            reply
+        } else {
+            return Ok(http::Response::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .header(header::SEC_WEBSOCKET_VERSION, "13")
+                .body(HttpBody::empty())
+                .unwrap());
         };
         tokio::spawn(async move {
             let _permit = permit;

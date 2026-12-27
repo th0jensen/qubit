@@ -1453,6 +1453,7 @@ name = "qubit"
 version = "1.0.0-beta.3"
 dependencies = [
  "axum",
+ "base64",
  "derive_more",
  "dprint-plugin-typescript",
  "futures",

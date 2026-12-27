@@ -22,13 +22,15 @@ pub(crate) struct SubscriptionIds(Arc<Mutex<u64>>);
 #[derive(Debug)]
 struct ReservedId(u64);
 
+// Both the subscription ID and the completion count are JavaScript numbers.
+pub(crate) fn next_subscription_number(current: u64) -> Option<u64> {
+    current.checked_add(1).filter(|&next| next < 1 << 53)
+}
+
 impl SubscriptionIds {
     fn reserve(&self) -> Option<ReservedId> {
         let mut last = self.0.lock().unwrap();
-        if *last >= (1 << 53) - 1 {
-            return None;
-        }
-        *last += 1;
+        *last = next_subscription_number(*last)?;
         Some(ReservedId(*last))
     }
 }
@@ -134,6 +136,17 @@ impl Dispatch {
             None => MethodResponse::error(id, ErrorCode::MethodNotFound).with_extensions(ext),
         }
     }
+}
+
+#[test]
+fn subscription_numbers_cross_i32_but_never_round_or_wrap() {
+    assert_eq!(next_subscription_number(2_147_483_647), Some(2_147_483_648));
+    assert_eq!(
+        next_subscription_number(9_007_199_254_740_990),
+        Some(9_007_199_254_740_991)
+    );
+    assert_eq!(next_subscription_number(9_007_199_254_740_991), None);
+    assert_eq!(next_subscription_number(u64::MAX), None);
 }
 
 #[test]

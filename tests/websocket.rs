@@ -4,6 +4,55 @@ use std::sync::atomic::{AtomicU32, Ordering};
 #[path = "../examples/workers/src/events.rs"]
 mod events;
 
+#[tokio::test]
+async fn native_websocket_handshake_requires_get_and_a_valid_nonce() {
+    use axum::{
+        body::Body,
+        http::{Request, header},
+    };
+    use tower::ServiceExt;
+
+    let (service, _handle) = Router::new().as_rpc(()).into_service();
+    let app = axum::Router::new().fallback_service(service);
+    let key = "dGhlIHNhbXBsZSBub25jZQ==";
+    for (method, keys, version, expected) in [
+        ("GET", vec![key], "13", 101),
+        ("GET", vec!["short"], "13", 400),
+        ("GET", vec!["!!!!!!!!!!!!!!!!!!!!!!!!"], "13", 400),
+        ("GET", vec!["AAAAAAAAAAAAAAAAAAAAAAAA"], "13", 400),
+        ("GET", vec![], "13", 400),
+        ("GET", vec![key, key], "13", 400),
+        ("GET", vec![key], "12", 400),
+        ("POST", vec![key], "13", 405),
+    ] {
+        let mut request = Request::builder()
+            .method(method)
+            .header(header::CONNECTION, "keep-alive, Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header(header::SEC_WEBSOCKET_VERSION, version);
+        for key in keys {
+            request = request.header(header::SEC_WEBSOCKET_KEY, key);
+        }
+        let reply = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), expected);
+        if expected == 101 {
+            assert_eq!(
+                reply.headers()[header::SEC_WEBSOCKET_ACCEPT],
+                "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+            );
+        } else {
+            assert!(!reply.headers().contains_key(header::SEC_WEBSOCKET_ACCEPT));
+            if expected == 405 {
+                assert_eq!(reply.headers()[header::ALLOW], "GET");
+            }
+        }
+    }
+}
+
 enum End {
     Unsubscribe,
     UnsubscribeNotification,

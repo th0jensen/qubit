@@ -38,6 +38,7 @@ dprint-plugin-typescript = { version = "0.95", optional = true }
 
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
 axum = "0.8"
+base64 = "0.22"
 hyper = { version = "1.6", features = ["server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 soketto = { version = "0.8", features = ["http"] }

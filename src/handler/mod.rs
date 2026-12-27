@@ -362,10 +362,17 @@ fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
             };
 
             let produce = async {
-                let mut count = 0;
+                let mut count = 0_u64;
                 let mut stream = pin!(into_future(call()).await);
                 let failure = plain_json::NonFinite::default();
-                while let Some(item) = stream.next().await {
+                let error = loop {
+                    let Some(item) = stream.next().await else {
+                        break None;
+                    };
+                    // Never deliver an item the client cannot count exactly.
+                    let Some(next) = crate::dispatch::next_subscription_number(count) else {
+                        break Some(ErrorObjectOwned::from(crate::ErrorCode::InternalError));
+                    };
                     let item = {
                         let value = plain_json::Reply(item.transform(), false, failure.clone());
                         if separate_items {
@@ -380,26 +387,18 @@ fn register_subscription<Ctx, T, MSig, MValue, Fut, S>(
                     };
                     let Ok(item) = item else {
                         // Report only the public error, never the serializer's private cause.
-                        return SubscriptionMessage::from(
-                            serde_json::value::to_raw_value(&json!({
-                                "close_stream": sink.subscription_id(),
-                                "count": count,
-                                "error": failure.error(),
-                            }))
-                            .unwrap(),
-                        );
+                        break Some(failure.error());
                     };
                     if sink.send(item).await.is_err() {
-                        break;
+                        break None;
                     }
-                    count += 1;
+                    count = next;
+                };
+                let mut summary = json!({ "close_stream": sink.subscription_id(), "count": count });
+                if let Some(error) = error {
+                    summary["error"] = json!(error);
                 }
-                SubscriptionMessage::from(
-                    serde_json::value::to_raw_value(
-                        &json!({ "close_stream": sink.subscription_id(), "count": count }),
-                    )
-                    .unwrap(),
-                )
+                SubscriptionMessage::from(serde_json::value::to_raw_value(&summary).unwrap())
             };
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             return tokio::select! {
