@@ -37,6 +37,11 @@ async fn unary_decode_errors_are_private_and_do_not_write() {
         write(count, value)
     }
     let count = Arc::new(AtomicUsize::new(0));
+    let invalid = jsonrpsee::types::Params::new(Some("[8]"));
+    assert_eq!(
+        qubit::QubitHandler::<Arc<AtomicUsize>, _>::call(&write, count.clone(), invalid),
+        Err(qubit::ErrorCode::InvalidParams)
+    );
     let module = Router::new()
         .with_type::<Checked>()
         .handler(write)

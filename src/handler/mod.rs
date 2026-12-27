@@ -30,14 +30,13 @@ pub trait QubitHandler<Ctx, MSig>: 'static + Send + Sync + Clone {
     /// Return type of the handler.
     type Return;
 
-    /// Call the handler with the provided `Ctx` and [`Params`]. The handler implementation
-    /// must deserialise the parameters as required.
-    fn call(&self, ctx: Self::Ctx, params: Params) -> Self::Return;
+    /// Decode the arguments before invoking the handler. Return [`ErrorCode::InvalidParams`]
+    /// on decode failure without exposing deserializer diagnostics.
+    fn call(&self, ctx: Self::Ctx, params: Params) -> Result<Self::Return, ErrorCode>;
 
-    /// Unary dispatch uses this fallible entry point. Existing custom handlers
-    /// keep their `call` implementation by default.
+    /// RPC dispatch uses this entry point, which defaults to [`Self::call`].
     fn try_call(&self, ctx: Self::Ctx, params: Params) -> Result<Self::Return, ErrorCode> {
-        Ok(self.call(ctx, params))
+        self.call(ctx, params)
     }
 }
 
@@ -61,12 +60,7 @@ macro_rules! impl_handlers {
             type Params = ($($($params,)*)?);
             type Return = R;
 
-            fn call(&self, ctx: Self::Ctx, params: Params) -> Self::Return {
-                <Self as QubitHandler<Ctx, (($($ctx, $($params,)*)?), R)>>::try_call(self, ctx, params)
-                    .expect("invalid handler parameters")
-            }
-
-            fn try_call(
+            fn call(
                 &self,
                 #[allow(unused)] ctx: Self::Ctx,
                 params: Params
@@ -524,7 +518,7 @@ mod test {
             Params::new(Some(&serde_json::to_string(&params).unwrap())).into_owned(),
         );
 
-        assert_eq!(output, expected);
+        assert_eq!(output, Ok(expected));
     }
 
     /// Sample CTX.
