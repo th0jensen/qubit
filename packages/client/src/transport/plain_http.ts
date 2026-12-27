@@ -48,8 +48,9 @@ export function plain_http(base: string, options?: HttpOptions) {
             headers: { accept, "Content-Type": "application/json" },
             body: args,
           });
+    const mime = response.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
     if (!response.ok) {
-      if (response.headers.get("Content-Type")?.startsWith("application/json")) {
+      if (mime === "application/json") {
         const error = parse_json(await response.text());
         if (is_rpc_error(error)) {
           return { type: "error", id, value: error };
@@ -57,7 +58,6 @@ export function plain_http(base: string, options?: HttpOptions) {
       }
       throw new Error(`Plain HTTP request failed: ${response.status}`);
     }
-    const mime = response.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
     if (mime !== accept) throw new TypeError(`Expected plain HTTP Content-Type ${accept}`);
     return { type: "ok", id, value: JSON.parse(await response.text(), decode) };
   };

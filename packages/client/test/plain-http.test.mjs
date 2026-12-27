@@ -142,6 +142,20 @@ test('plain HTTP errors preserve integer tokens without applying success tags', 
   });
 });
 
+test('plain HTTP only decodes RPC errors for an exact JSON media type', async () => {
+  const error = { code: -32000, message: 'failed', data: { reason: 'busy' } };
+  for (const [type, expected] of [
+    ['application/json', error],
+    ['Application/JSON; charset=utf-8', error],
+    ['application/jsonp', /Plain HTTP request failed: 500/],
+  ]) {
+    const api = build_client(plain_http('/plain', { fetch: async () => Response.json(error, {
+      status: 500, headers: { 'Content-Type': type },
+    }) }));
+    await assert.rejects(api.lookup.query(), expected);
+  }
+});
+
 test('plain HTTP keeps malformed error responses separate from RPC errors', async () => {
   const statusError = /Plain HTTP request failed: 502/;
   for (const [type, body, expected] of [
